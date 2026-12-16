@@ -1,10 +1,95 @@
+# ---------------------------------------------------------------------------
 # Build artifacts
+# ---------------------------------------------------------------------------
 /target
 **/target
 **/*.rs.bk
+*.profraw
+*.profdata
 
-# Editor / OS files
+# Tauri / desktop bundles and generated installers
+**/bundle/
+**/*.msi
+**/*.deb
+**/*.rpm
+**/*.AppImage
+**/*.dmg
+**/*.app/
+
+# ---------------------------------------------------------------------------
+# Environment files and local configuration (never commit secrets)
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+.envrc
+.direnv/
+*.local
+*.local.toml
+config.local.*
+settings.local.*
+
+# ---------------------------------------------------------------------------
+# Credentials, keys and certificates
+# ---------------------------------------------------------------------------
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.secret
+*.secrets
+credentials
+credentials.*
+secrets
+secrets.*
+id_rsa
+id_ed25519
+*.kdbx
+
+# ---------------------------------------------------------------------------
+# Logs, databases and temporary files
+# ---------------------------------------------------------------------------
+*.log
+*.tmp
+*.temp
+*.bak
+*.orig
+*.rej
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+.cache/
+tmp/
+
+# ---------------------------------------------------------------------------
+# Editor and OS files
+# ---------------------------------------------------------------------------
 .DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
 .idea/
 .vscode/
 *.swp
+*.swo
+*~
+.project
+.classpath
+
+# ---------------------------------------------------------------------------
+# Node / frontend tooling (the UI is plain static files, kept for safety)
+# ---------------------------------------------------------------------------
+node_modules/
+dist/
+.vite/
+.npm/
+.pnpm-store/
+yarn-error.log
+npm-debug.log*
+pnpm-debug.log*
