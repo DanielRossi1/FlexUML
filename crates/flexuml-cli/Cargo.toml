@@ -1,0 +1,18 @@
+[package]
+name = "flexuml-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "flexuml"
+path = "src/main.rs"
+
+[dependencies]
+flexuml-domain.workspace = true
+flexuml-application.workspace = true
+flexuml-markdown.workspace = true
+flexuml-export.workspace = true
+flexuml-storage.workspace = true
+flexuml-samples.workspace = true
+serde_json.workspace = true

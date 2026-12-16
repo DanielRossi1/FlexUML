@@ -1,0 +1,11 @@
+[package]
+name = "flexuml-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flexuml-domain.workspace = true
+flexuml-application.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true

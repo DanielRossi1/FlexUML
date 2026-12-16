@@ -1,0 +1,25 @@
+[package]
+name = "flexuml-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "FlexUML desktop application (Tauri driving adapter + composition root)"
+
+[lib]
+name = "flexuml_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+flexuml-domain.workspace = true
+flexuml-application.workspace = true
+flexuml-markdown.workspace = true
+flexuml-export.workspace = true
+flexuml-storage.workspace = true
+flexuml-samples.workspace = true

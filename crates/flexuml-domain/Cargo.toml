@@ -1,0 +1,9 @@
+[package]
+name = "flexuml-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The domain crate is intentionally dependency-free: no UI, no filesystem,
+# no serialization library, no async runtime. This is the heart of the hexagon.
+[dependencies]

@@ -1,0 +1,10 @@
+# Build artifacts
+/target
+**/target
+**/*.rs.bk
+
+# Editor / OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,155 @@
+//! Driven adapter: exports diagrams to Mermaid and PlantUML.
+
+mod mermaid;
+mod plantuml;
+mod util;
+
+use flexuml_application::{AppError, DiagramExporter, ExportFormat};
+use flexuml_domain::Diagram;
+
+/// Composite exporter adapter implementing the [`DiagramExporter`] port.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CompositeExporter;
+
+impl CompositeExporter {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn export_mermaid(&self, diagram: &Diagram) -> String {
+        mermaid::export(diagram)
+    }
+
+    pub fn export_plantuml(&self, diagram: &Diagram) -> String {
+        plantuml::export(diagram)
+    }
+}
+
+impl DiagramExporter for CompositeExporter {
+    fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError> {
+        Ok(match format {
+            ExportFormat::Mermaid => self.export_mermaid(diagram),
+            ExportFormat::PlantUml => self.export_plantuml(diagram),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flexuml_domain::{DiagramKind, Element, Relationship};
+
+    fn class_diagram() -> Diagram {
+        Diagram::new(DiagramKind::Class, "Ordini")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "Customer", 0.0, 0.0)
+                    .with_attributes(["+ id: UUID"])
+                    .with_methods(["+ placeOrder(): Order"]),
+                Element::with_catalog_size("b", "interface", "Payable", 300.0, 0.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "association", "a", "b")
+                    .with_label("pays")
+                    .with_source_multiplicity("1")
+                    .with_target_multiplicity("0..*"),
+                Relationship::new("r2", "realization", "a", "b"),
+            ])
+    }
+
+    #[test]
+    fn mermaid_class_diagram_is_valid_looking() {
+        let output = CompositeExporter.export_mermaid(&class_diagram());
+        assert!(output.starts_with("classDiagram\n"));
+        assert!(output.contains("class Customer"));
+        assert!(output.contains("<<interface>>"));
+        assert!(output.contains("Customer \"1\" -- \"0..*\" Payable : pays"));
+        assert!(output.contains("Customer ..|> Payable"));
+    }
+
+    #[test]
+    fn plantuml_class_diagram_is_valid_looking() {
+        let output = CompositeExporter.export_plantuml(&class_diagram());
+        assert!(output.starts_with("@startuml\n"));
+        assert!(output.ends_with("@enduml\n"));
+        assert!(output.contains("class \"Customer\" as Customer {"));
+        assert!(output.contains("interface \"Payable\" as Payable"));
+        assert!(output.contains("Customer \"1\" -- \"0..*\" Payable : pays"));
+        assert!(output.contains("Customer ..|> Payable"));
+    }
+
+    #[test]
+    fn sequence_diagrams_export_messages_in_order() {
+        let diagram = Diagram::new(DiagramKind::Sequence, "Checkout")
+            .with_elements([
+                Element::with_catalog_size("a", "lifeline", "Client", 0.0, 0.0),
+                Element::with_catalog_size("b", "lifeline", "Server", 250.0, 0.0),
+            ])
+            .with_relationships([
+                Relationship::new("m2", "message_reply", "b", "a")
+                    .with_label("ok")
+                    .with_order(2),
+                Relationship::new("m1", "message_sync", "a", "b")
+                    .with_label("checkout()")
+                    .with_order(1),
+            ]);
+        let mermaid = CompositeExporter.export_mermaid(&diagram);
+        let mermaid_call = mermaid.find("Client->>Server: checkout()").unwrap();
+        let mermaid_reply = mermaid.find("Server-->>Client: ok").unwrap();
+        assert!(mermaid_call < mermaid_reply);
+
+        let plantuml = CompositeExporter.export_plantuml(&diagram);
+        let call = plantuml.find("Client -> Server : checkout()").unwrap();
+        let reply = plantuml.find("Server --> Client : ok").unwrap();
+        assert!(call < reply);
+    }
+
+    #[test]
+    fn every_diagram_kind_exports_to_both_formats() {
+        for kind in DiagramKind::ALL {
+            let diagram = Diagram::new(kind, "Titolo di prova");
+            let mermaid = CompositeExporter.export_mermaid(&diagram);
+            let plantuml = CompositeExporter.export_plantuml(&diagram);
+            assert!(!mermaid.trim().is_empty(), "empty Mermaid for {kind:?}");
+            assert!(
+                plantuml.starts_with("@startuml\n") && plantuml.ends_with("@enduml\n"),
+                "bad PlantUML wrapper for {kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn state_diagram_maps_pseudostates_to_star_syntax() {
+        let diagram = Diagram::new(DiagramKind::StateMachine, "Ciclo")
+            .with_elements([
+                Element::with_catalog_size("i", "initial_pseudo", "", 0.0, 0.0),
+                Element::with_catalog_size("s", "state", "Attivo", 100.0, 0.0),
+                Element::with_catalog_size("f", "final_state", "", 300.0, 0.0),
+            ])
+            .with_relationships([
+                Relationship::new("t1", "transition", "i", "s"),
+                Relationship::new("t2", "transition", "s", "f").with_label("stop"),
+            ]);
+        let mermaid = CompositeExporter.export_mermaid(&diagram);
+        assert!(mermaid.contains("[*] --> Attivo"));
+        assert!(mermaid.contains("Attivo --> [*] : stop"));
+        let plantuml = CompositeExporter.export_plantuml(&diagram);
+        assert!(plantuml.contains("[*] --> Attivo"));
+        assert!(plantuml.contains("Attivo --> [*] : stop"));
+    }
+
+    #[test]
+    fn timing_diagram_generates_time_markers() {
+        let diagram = Diagram::new(DiagramKind::Timing, "Latenza")
+            .with_elements([
+                Element::with_catalog_size("lane", "timing_lifeline", "Rete", 0.0, 100.0),
+                Element::with_catalog_size("s1", "timing_state", "Idle", 100.0, 110.0)
+                    .with_parent("lane"),
+                Element::with_catalog_size("s2", "timing_state", "Busy", 360.0, 110.0)
+                    .with_parent("lane"),
+            ]);
+        let plantuml = CompositeExporter.export_plantuml(&diagram);
+        assert!(plantuml.contains("robust \"Rete\" as Rete"));
+        assert!(plantuml.contains("@100\nRete is Idle"));
+        assert!(plantuml.contains("@360\nRete is Busy"));
+    }
+}

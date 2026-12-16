@@ -1,0 +1,566 @@
+//! UML sketch model: diagrams, elements, relationships and their layout.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::catalog::{
+    element_allowed, find_element, find_relationship, relationship_allowed, DiagramKind,
+    ElementSpec, RelationshipSpec,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ElementKind(String);
+
+impl ElementKind {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn spec(&self) -> Option<&'static ElementSpec> {
+        find_element(&self.0)
+    }
+}
+
+impl From<&str> for ElementKind {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl fmt::Display for ElementKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RelationshipKind(String);
+
+impl RelationshipKind {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn spec(&self) -> Option<&'static RelationshipSpec> {
+        find_relationship(&self.0)
+    }
+}
+
+impl From<&str> for RelationshipKind {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl fmt::Display for RelationshipKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Element {
+    pub id: String,
+    pub kind: ElementKind,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub stereotype: Option<String>,
+    /// Attributes / slots / internal activities, one entry per line.
+    pub attributes: Vec<String>,
+    /// Operations, one entry per line (class-like elements).
+    pub methods: Vec<String>,
+    /// Optional accent colour (hex string such as `#6366f1`).
+    pub color: Option<String>,
+    /// Optional containment reference (e.g. a part inside a structured classifier).
+    pub parent: Option<String>,
+    /// Extensible adapter/UI properties (e.g. `operator` for a sequence fragment).
+    pub props: BTreeMap<String, String>,
+}
+
+impl Element {
+    pub fn new(
+        id: impl Into<String>,
+        kind: impl Into<ElementKind>,
+        name: impl Into<String>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.into(),
+            x,
+            y,
+            width,
+            height,
+            stereotype: None,
+            attributes: Vec::new(),
+            methods: Vec::new(),
+            color: None,
+            parent: None,
+            props: BTreeMap::new(),
+        }
+    }
+
+    /// Creates an element with the catalogue's default size for its kind.
+    pub fn with_catalog_size(
+        id: impl Into<String>,
+        kind: impl Into<ElementKind>,
+        name: impl Into<String>,
+        x: f64,
+        y: f64,
+    ) -> Self {
+        let kind = kind.into();
+        let (width, height) = kind
+            .spec()
+            .map(|spec| (spec.width, spec.height))
+            .unwrap_or((200.0, 100.0));
+        Self::new(id, kind, name, x, y, width, height)
+    }
+
+    pub fn with_stereotype(mut self, stereotype: impl Into<String>) -> Self {
+        self.stereotype = Some(stereotype.into());
+        self
+    }
+
+    pub fn with_attributes<I, S>(mut self, attributes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.attributes = attributes.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_methods<I, S>(mut self, methods: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.methods = methods.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn with_color(mut self, color: impl Into<String>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+
+    pub fn with_parent(mut self, parent: impl Into<String>) -> Self {
+        self.parent = Some(parent.into());
+        self
+    }
+
+    pub fn with_prop(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.props.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn matches(&self) -> bool {
+        self.kind
+            .spec()
+            .map(|spec| spec.compartments)
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relationship {
+    pub id: String,
+    pub kind: RelationshipKind,
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
+    pub source_multiplicity: Option<String>,
+    pub target_multiplicity: Option<String>,
+    pub stereotype: Option<String>,
+    /// Message order in sequence diagrams (lower values are drawn first).
+    pub order: Option<u32>,
+    pub props: BTreeMap<String, String>,
+}
+
+impl Relationship {
+    pub fn new(
+        id: impl Into<String>,
+        kind: impl Into<RelationshipKind>,
+        from: impl Into<String>,
+        to: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: kind.into(),
+            from: from.into(),
+            to: to.into(),
+            label: None,
+            source_multiplicity: None,
+            target_multiplicity: None,
+            stereotype: None,
+            order: None,
+            props: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn with_source_multiplicity(mut self, multiplicity: impl Into<String>) -> Self {
+        self.source_multiplicity = Some(multiplicity.into());
+        self
+    }
+
+    pub fn with_target_multiplicity(mut self, multiplicity: impl Into<String>) -> Self {
+        self.target_multiplicity = Some(multiplicity.into());
+        self
+    }
+
+    pub fn with_stereotype(mut self, stereotype: impl Into<String>) -> Self {
+        self.stereotype = Some(stereotype.into());
+        self
+    }
+
+    pub fn with_order(mut self, order: u32) -> Self {
+        self.order = Some(order);
+        self
+    }
+
+    pub fn with_prop(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.props.insert(key.into(), value.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Diagram {
+    pub id: String,
+    pub title: String,
+    pub kind: DiagramKind,
+    /// Free-form Markdown description stored in the body of the `.md` file.
+    pub description: String,
+    pub elements: Vec<Element>,
+    pub relationships: Vec<Relationship>,
+}
+
+impl Diagram {
+    pub fn new(kind: DiagramKind, title: impl Into<String>) -> Self {
+        Self {
+            id: "diagram".to_owned(),
+            title: title.into(),
+            kind,
+            description: String::new(),
+            elements: Vec::new(),
+            relationships: Vec::new(),
+        }
+    }
+
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    pub fn with_elements<I>(mut self, elements: I) -> Self
+    where
+        I: IntoIterator<Item = Element>,
+    {
+        self.elements = elements.into_iter().collect();
+        self
+    }
+
+    pub fn with_relationships<I>(mut self, relationships: I) -> Self
+    where
+        I: IntoIterator<Item = Relationship>,
+    {
+        self.relationships = relationships.into_iter().collect();
+        self
+    }
+
+    pub fn push_element(&mut self, element: Element) {
+        self.elements.push(element);
+    }
+
+    pub fn push_relationship(&mut self, relationship: Relationship) {
+        self.relationships.push(relationship);
+    }
+
+    pub fn element(&self, id: &str) -> Option<&Element> {
+        self.elements.iter().find(|element| element.id == id)
+    }
+
+    pub fn element_mut(&mut self, id: &str) -> Option<&mut Element> {
+        self.elements.iter_mut().find(|element| element.id == id)
+    }
+
+    pub fn relationship(&self, id: &str) -> Option<&Relationship> {
+        self.relationships
+            .iter()
+            .find(|relationship| relationship.id == id)
+    }
+
+    /// Sequence diagrams order messages explicitly; other diagrams keep insertion order.
+    pub fn sorted_messages(&self) -> Vec<&Relationship> {
+        let mut messages: Vec<&Relationship> = self.relationships.iter().collect();
+        messages.sort_by(|a, b| {
+            let order_a = a.order.unwrap_or(u32::MAX);
+            let order_b = b.order.unwrap_or(u32::MAX);
+            order_a.cmp(&order_b).then_with(|| a.id.cmp(&b.id))
+        });
+        messages
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationIssue {
+    pub path: String,
+    pub message: String,
+}
+
+impl ValidationIssue {
+    fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ValidationIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+impl std::error::Error for ValidationIssue {}
+
+fn finite(value: f64) -> bool {
+    value.is_finite()
+}
+
+impl Diagram {
+    /// Validates UML semantics and sketch geometry. Returns every issue found
+    /// so that hand-edited Markdown can be fixed in one pass.
+    pub fn validate(&self) -> Result<(), Vec<ValidationIssue>> {
+        let mut issues = Vec::new();
+
+        if self.title.trim().is_empty() {
+            issues.push(ValidationIssue::new("title", "il titolo non può essere vuoto"));
+        }
+        if self.id.trim().is_empty() {
+            issues.push(ValidationIssue::new("id", "l'identificativo non può essere vuoto"));
+        }
+
+        let mut element_ids: BTreeSet<&str> = BTreeSet::new();
+        for (index, element) in self.elements.iter().enumerate() {
+            let path = format!("elements[{index}] ({})", element.id);
+            if element.id.trim().is_empty() {
+                issues.push(ValidationIssue::new(&path, "id mancante"));
+            } else if !element_ids.insert(element.id.as_str()) {
+                issues.push(ValidationIssue::new(&path, "id duplicato"));
+            }
+
+            match element.kind.spec() {
+                None => issues.push(ValidationIssue::new(
+                    &path,
+                    format!("tipo di elemento sconosciuto `{}`", element.kind),
+                )),
+                Some(spec) => {
+                    if !element_allowed(self.kind, element.kind.as_str()) {
+                        issues.push(ValidationIssue::new(
+                            &path,
+                            format!(
+                                "`{}` non è valido in un diagramma di tipo `{}`",
+                                element.kind,
+                                self.kind.id()
+                            ),
+                        ));
+                    }
+                    if element.name.trim().is_empty() && !spec.default_name.is_empty() {
+                        issues.push(ValidationIssue::new(&path, "nome mancante"));
+                    }
+                }
+            }
+
+            if !finite(element.x) || !finite(element.y) {
+                issues.push(ValidationIssue::new(&path, "coordinate non valide"));
+            }
+            if !finite(element.width) || element.width < 8.0 || element.width > 20000.0 {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    "larghezza non valida (minimo 8, massimo 20000)",
+                ));
+            }
+            if !finite(element.height) || element.height < 8.0 || element.height > 20000.0 {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    "altezza non valida (minimo 8, massimo 20000)",
+                ));
+            }
+
+            if let Some(parent) = &element.parent {
+                if parent == &element.id {
+                    issues.push(ValidationIssue::new(&path, "un elemento non può essere figlio di sé stesso"));
+                } else if !self.elements.iter().any(|candidate| &candidate.id == parent) {
+                    issues.push(ValidationIssue::new(
+                        &path,
+                        format!("elemento contenitore `{parent}` inesistente"),
+                    ));
+                }
+            }
+        }
+
+        let mut relationship_ids: BTreeSet<&str> = BTreeSet::new();
+        for (index, relationship) in self.relationships.iter().enumerate() {
+            let path = format!("relationships[{index}] ({})", relationship.id);
+            if relationship.id.trim().is_empty() {
+                issues.push(ValidationIssue::new(&path, "id mancante"));
+            } else if !relationship_ids.insert(relationship.id.as_str()) {
+                issues.push(ValidationIssue::new(&path, "id duplicato"));
+            }
+
+            match relationship.kind.spec() {
+                None => issues.push(ValidationIssue::new(
+                    &path,
+                    format!("tipo di relazione sconosciuto `{}`", relationship.kind),
+                )),
+                Some(spec) => {
+                    if !relationship_allowed(self.kind, relationship.kind.as_str()) {
+                        issues.push(ValidationIssue::new(
+                            &path,
+                            format!(
+                                "`{}` non è valido in un diagramma di tipo `{}`",
+                                relationship.kind,
+                                self.kind.id()
+                            ),
+                        ));
+                    }
+                    if relationship.from == relationship.to && !spec.allow_self {
+                        issues.push(ValidationIssue::new(
+                            &path,
+                            format!("`{}` non può collegare un elemento a sé stesso", relationship.kind),
+                        ));
+                    }
+                }
+            }
+
+            if !element_ids.contains(relationship.from.as_str()) {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    format!("elemento di partenza `{}` inesistente", relationship.from),
+                ));
+            }
+            if !element_ids.contains(relationship.to.as_str()) {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    format!("elemento di arrivo `{}` inesistente", relationship.to),
+                ));
+            }
+        }
+
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_a_simple_class_diagram() {
+        let diagram = Diagram::new(DiagramKind::Class, "Ordini")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "Cliente", 10.0, 10.0),
+                Element::with_catalog_size("b", "class", "Ordine", 300.0, 10.0),
+            ])
+            .with_relationships([Relationship::new("r1", "association", "a", "b")
+                .with_source_multiplicity("1")
+                .with_target_multiplicity("0..*")]);
+        assert!(diagram.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_unknown_relationship_endpoints() {
+        let diagram = Diagram::new(DiagramKind::Class, "Rotto")
+            .with_elements([Element::with_catalog_size("a", "class", "A", 0.0, 0.0)])
+            .with_relationships([Relationship::new("r1", "association", "a", "missing")]);
+        let issues = diagram.validate().unwrap_err();
+        assert!(issues.iter().any(|issue| issue.message.contains("inesistente")));
+    }
+
+    #[test]
+    fn rejects_elements_from_other_diagram_kinds() {
+        let diagram = Diagram::new(DiagramKind::UseCase, "U")
+            .with_elements([Element::with_catalog_size("a", "class", "A", 0.0, 0.0)]);
+        let issues = diagram.validate().unwrap_err();
+        assert!(issues.iter().any(|issue| issue.message.contains("non è valido")));
+    }
+
+    #[test]
+    fn rejects_self_generalization() {
+        let diagram = Diagram::new(DiagramKind::Class, "C")
+            .with_elements([Element::with_catalog_size("a", "class", "A", 0.0, 0.0)])
+            .with_relationships([Relationship::new("r", "generalization", "a", "a")]);
+        assert!(diagram.validate().is_err());
+    }
+
+    #[test]
+    fn allows_self_message_and_sorts_by_order() {
+        let diagram = Diagram::new(DiagramKind::Sequence, "S")
+            .with_elements([Element::with_catalog_size("l", "lifeline", "A", 0.0, 0.0)])
+            .with_relationships([
+                Relationship::new("r2", "message_sync", "l", "l").with_order(2),
+                Relationship::new("r1", "message_reply", "l", "l").with_order(1),
+            ]);
+        assert!(diagram.validate().is_ok());
+        let ids: Vec<&str> = diagram
+            .sorted_messages()
+            .into_iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["r1", "r2"]);
+    }
+
+    #[test]
+    fn every_diagram_kind_has_valid_catalog_entries() {
+        for kind in DiagramKind::ALL {
+            let spec = kind.spec();
+            assert_eq!(spec.kind, kind);
+            assert!(!spec.elements.is_empty(), "{kind:?} has no elements");
+            assert!(
+                !spec.relationships.is_empty(),
+                "{kind:?} has no relationships"
+            );
+            for element in spec.elements {
+                assert!(find_element(element).is_some(), "unknown element {element}");
+            }
+            for relationship in spec.relationships {
+                assert!(
+                    find_relationship(relationship).is_some(),
+                    "unknown relationship {relationship}"
+                );
+            }
+            assert!(spec.relationships.contains(&spec.default_relationship));
+        }
+    }
+}

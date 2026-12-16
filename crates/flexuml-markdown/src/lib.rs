@@ -1,0 +1,621 @@
+//! Driven adapter: canonical FlexUML Markdown codec.
+//!
+//! A FlexUML document is a normal Markdown file:
+//!
+//! ````markdown
+//! ---
+//! flexuml: 1
+//! type: class
+//! title: Sistema di ordini
+//! ---
+//!
+//! # Sistema di ordini
+//!
+//! Descrizione libera in Markdown.
+//!
+//! ```flexuml
+//! id: diagram-...
+//! elements:
+//!   - id: customer
+//!     kind: class
+//!     ...
+//! relationships:
+//!   - ...
+//! ```
+//! ````
+//!
+//! Frontmatter carries document metadata and the diagram type; the Markdown
+//! body carries the human description; the fenced YAML block is the lossless
+//! sketch model (elements, relationships and layout). Humans and LLMs can edit
+//! any part by hand and FlexUML will load it back bidirectionally.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use flexuml_application::{AppError, MarkdownCodec};
+use flexuml_domain::{
+    Diagram, DiagramKind, Element, ElementKind, Relationship, RelationshipKind,
+};
+use serde::de::{self, Deserializer, Visitor};
+use serde::{Deserialize, Serialize};
+use serde_yaml::Value;
+
+pub const FORMAT_VERSION: u32 = 1;
+pub const FENCE_LANGUAGE: &str = "flexuml";
+
+/// Errors produced while decoding a Markdown document. Kept separate from
+/// `AppError` so the codec can also be used directly (tests, tooling).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkdownError {
+    MissingFrontMatter,
+    InvalidFrontMatter(String),
+    UnsupportedVersion(u32),
+    UnknownDiagramType(String),
+    MissingModelBlock,
+    UnterminatedModelBlock,
+    InvalidModelBlock(String),
+}
+
+impl fmt::Display for MarkdownError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MarkdownError::MissingFrontMatter => write!(
+                f,
+                "frontmatter YAML mancante: il file deve iniziare con una riga `---`"
+            ),
+            MarkdownError::InvalidFrontMatter(message) => {
+                write!(f, "frontmatter YAML non valido: {message}")
+            }
+            MarkdownError::UnsupportedVersion(version) => write!(
+                f,
+                "versione del formato FlexUML non supportata: {version} (supportata: {FORMAT_VERSION})"
+            ),
+            MarkdownError::UnknownDiagramType(kind) => write!(
+                f,
+                "tipo di diagramma sconosciuto `{kind}` (validi: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing)"
+            ),
+            MarkdownError::MissingModelBlock => write!(
+                f,
+                "blocco di codice ```{FENCE_LANGUAGE} mancante nel corpo Markdown"
+            ),
+            MarkdownError::UnterminatedModelBlock => {
+                write!(f, "blocco ```{FENCE_LANGUAGE} non chiuso (manca la riga ``` finale)")
+            }
+            MarkdownError::InvalidModelBlock(message) => {
+                write!(f, "blocco ```{FENCE_LANGUAGE} non valido: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for MarkdownError {}
+
+impl From<MarkdownError> for AppError {
+    fn from(error: MarkdownError) -> Self {
+        AppError::Codec(error.to_string())
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct FrontMatter {
+    flexuml: u32,
+    #[serde(rename = "type")]
+    kind: String,
+    title: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ModelBlock {
+    #[serde(default = "default_diagram_id")]
+    id: String,
+    #[serde(default)]
+    elements: Vec<ElementBlock>,
+    #[serde(default)]
+    relationships: Vec<RelationshipBlock>,
+}
+
+fn default_diagram_id() -> String {
+    "diagram".to_owned()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ElementBlock {
+    id: String,
+    kind: String,
+    name: String,
+    #[serde(deserialize_with = "de_f64_lenient")]
+    x: f64,
+    #[serde(deserialize_with = "de_f64_lenient")]
+    y: f64,
+    #[serde(deserialize_with = "de_f64_lenient")]
+    width: f64,
+    #[serde(deserialize_with = "de_f64_lenient")]
+    height: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    stereotype: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attributes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    methods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    parent: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    props: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RelationshipBlock {
+    id: String,
+    kind: String,
+    from: String,
+    to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    source_multiplicity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    target_multiplicity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    stereotype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32_lenient")]
+    order: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    props: BTreeMap<String, String>,
+}
+
+fn de_f64_lenient<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct F64Visitor;
+    impl Visitor<'_> for F64Visitor {
+        type Value = f64;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("un numero (es. 120 o 120.5)")
+        }
+        fn visit_f64<E>(self, value: f64) -> Result<f64, E> {
+            Ok(value)
+        }
+        fn visit_i64<E>(self, value: i64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+        fn visit_u64<E>(self, value: u64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
+            value
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| E::custom(format!("numero non valido `{value}`")))
+        }
+    }
+    deserializer.deserialize_any(F64Visitor)
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientScalar {
+    String(String),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Bool(bool),
+}
+
+fn de_opt_string_lenient<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value: Option<LenientScalar> = Option::deserialize(deserializer)?;
+    Ok(value.map(|scalar| match scalar {
+        LenientScalar::String(text) => text,
+        LenientScalar::Int(number) => number.to_string(),
+        LenientScalar::UInt(number) => number.to_string(),
+        LenientScalar::Float(number) => {
+            if number.fract() == 0.0 {
+                format!("{number:.0}")
+            } else {
+                number.to_string()
+            }
+        }
+        LenientScalar::Bool(flag) => flag.to_string(),
+    }))
+}
+
+fn de_opt_u32_lenient<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value: Option<LenientScalar> = Option::deserialize(deserializer)?;
+    match value {
+        None => Ok(None),
+        Some(LenientScalar::UInt(number)) => u32::try_from(number)
+            .map(Some)
+            .map_err(|_| de::Error::custom(format!("ordine fuori intervallo: {number}"))),
+        Some(LenientScalar::Int(number)) => u32::try_from(number)
+            .map(Some)
+            .map_err(|_| de::Error::custom(format!("ordine non valido: {number}"))),
+        Some(LenientScalar::String(text)) => text
+            .trim()
+            .parse::<u32>()
+            .map(Some)
+            .map_err(|_| de::Error::custom(format!("ordine non valido: `{text}`"))),
+        Some(_) => Err(de::Error::custom("ordine non valido")),
+    }
+}
+
+/// The Markdown codec adapter.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FlexMarkdownCodec;
+
+impl FlexMarkdownCodec {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Encodes a diagram to the canonical Markdown representation.
+    pub fn encode_diagram(&self, diagram: &Diagram) -> Result<String, MarkdownError> {
+        let front = FrontMatter {
+            flexuml: FORMAT_VERSION,
+            kind: diagram.kind.id().to_owned(),
+            title: diagram.title.clone(),
+        };
+        let front_yaml = serde_yaml::to_string(&front)
+            .map_err(|error| MarkdownError::InvalidFrontMatter(error.to_string()))?;
+
+        let block = ModelBlock {
+            id: if diagram.id.trim().is_empty() {
+                default_diagram_id()
+            } else {
+                diagram.id.clone()
+            },
+            elements: diagram
+                .elements
+                .iter()
+                .map(|element| ElementBlock {
+                    id: element.id.clone(),
+                    kind: element.kind.as_str().to_owned(),
+                    name: element.name.clone(),
+                    x: element.x,
+                    y: element.y,
+                    width: element.width,
+                    height: element.height,
+                    stereotype: element.stereotype.clone(),
+                    attributes: element.attributes.clone(),
+                    methods: element.methods.clone(),
+                    color: element.color.clone(),
+                    parent: element.parent.clone(),
+                    props: element.props.clone(),
+                })
+                .collect(),
+            relationships: diagram
+                .relationships
+                .iter()
+                .map(|relationship| RelationshipBlock {
+                    id: relationship.id.clone(),
+                    kind: relationship.kind.as_str().to_owned(),
+                    from: relationship.from.clone(),
+                    to: relationship.to.clone(),
+                    label: relationship.label.clone(),
+                    source_multiplicity: relationship.source_multiplicity.clone(),
+                    target_multiplicity: relationship.target_multiplicity.clone(),
+                    stereotype: relationship.stereotype.clone(),
+                    order: relationship.order,
+                    props: relationship.props.clone(),
+                })
+                .collect(),
+        };
+        let block_yaml = serde_yaml::to_string(&block)
+            .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))?;
+
+        let heading = format!("# {}", diagram.title.replace(['\r', '\n'], " ").trim());
+        let description = diagram.description.trim();
+        let mut output = String::new();
+        output.push_str("---\n");
+        output.push_str(front_yaml.trim_end());
+        output.push('\n');
+        output.push_str("---\n\n");
+        output.push_str(&heading);
+        output.push_str("\n\n");
+        if !description.is_empty() {
+            output.push_str(description);
+            output.push_str("\n\n");
+        }
+        output.push_str("```");
+        output.push_str(FENCE_LANGUAGE);
+        output.push('\n');
+        output.push_str(block_yaml.trim_end());
+        output.push('\n');
+        output.push_str("```\n");
+        Ok(output)
+    }
+
+    /// Decodes a Markdown document into a domain diagram.
+    pub fn decode_diagram(&self, markdown: &str) -> Result<Diagram, MarkdownError> {
+        let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
+        let text = normalized.strip_prefix('\u{feff}').unwrap_or(&normalized);
+
+        let (front_text, body) = split_front_matter(text)?;
+        let front: FrontMatter = serde_yaml::from_str(front_text)
+            .map_err(|error| MarkdownError::InvalidFrontMatter(error.to_string()))?;
+        if front.flexuml != FORMAT_VERSION {
+            return Err(MarkdownError::UnsupportedVersion(front.flexuml));
+        }
+        let kind = DiagramKind::from_id(front.kind.trim())
+            .ok_or_else(|| MarkdownError::UnknownDiagramType(front.kind.clone()))?;
+
+        let (block_text, description) = extract_model_block(body)?;
+        let block: ModelBlock = serde_yaml::from_str(&block_text)
+            .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))?;
+
+        let diagram = Diagram {
+            id: block.id,
+            title: front.title,
+            kind,
+            description,
+            elements: block
+                .elements
+                .into_iter()
+                .map(|element| Element {
+                    id: element.id,
+                    kind: ElementKind::new(element.kind),
+                    name: element.name,
+                    x: element.x,
+                    y: element.y,
+                    width: element.width,
+                    height: element.height,
+                    stereotype: element.stereotype,
+                    attributes: element.attributes,
+                    methods: element.methods,
+                    color: element.color,
+                    parent: element.parent,
+                    props: element.props,
+                })
+                .collect(),
+            relationships: block
+                .relationships
+                .into_iter()
+                .map(|relationship| Relationship {
+                    id: relationship.id,
+                    kind: RelationshipKind::new(relationship.kind),
+                    from: relationship.from,
+                    to: relationship.to,
+                    label: relationship.label,
+                    source_multiplicity: relationship.source_multiplicity,
+                    target_multiplicity: relationship.target_multiplicity,
+                    stereotype: relationship.stereotype,
+                    order: relationship.order,
+                    props: relationship.props,
+                })
+                .collect(),
+        };
+        Ok(diagram)
+    }
+}
+
+impl MarkdownCodec for FlexMarkdownCodec {
+    fn encode(&self, diagram: &Diagram) -> Result<String, AppError> {
+        self.encode_diagram(diagram).map_err(AppError::from)
+    }
+
+    fn decode(&self, markdown: &str) -> Result<Diagram, AppError> {
+        self.decode_diagram(markdown).map_err(AppError::from)
+    }
+}
+
+fn split_front_matter(text: &str) -> Result<(&str, &str), MarkdownError> {
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+        .ok_or(MarkdownError::MissingFrontMatter)?;
+
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\n', '\r']);
+        if trimmed.trim() == "---" {
+            let front = &rest[..offset];
+            let body = &rest[offset + line.len()..];
+            return Ok((front, body));
+        }
+        offset += line.len();
+    }
+    Err(MarkdownError::MissingFrontMatter)
+}
+
+/// Returns the YAML inside the first ```flexuml fence and the Markdown
+/// description (body text without the first H1 heading and the model block).
+fn extract_model_block(body: &str) -> Result<(String, String), MarkdownError> {
+    let lines: Vec<&str> = body.split('\n').collect();
+    let mut start: Option<usize> = None;
+    let mut end: Option<usize> = None;
+
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if start.is_none() {
+            let is_open = trimmed
+                .strip_prefix("```")
+                .map(|rest| rest.trim_start().starts_with(FENCE_LANGUAGE))
+                .unwrap_or(false);
+            if is_open {
+                start = Some(index);
+            }
+        } else if line.trim() == "```" {
+            end = Some(index);
+            break;
+        }
+    }
+
+    let (Some(start), Some(end)) = (start, end) else {
+        return if start.is_some() {
+            Err(MarkdownError::UnterminatedModelBlock)
+        } else {
+            Err(MarkdownError::MissingModelBlock)
+        };
+    };
+
+    let block_text = lines[start + 1..end].join("\n");
+    let mut remaining: Vec<&str> = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        if index == start || index == end || (index > start && index < end) {
+            continue;
+        }
+        remaining.push(line);
+    }
+
+    // Drop the title heading (first line that starts with "# ").
+    if let Some(position) = remaining
+        .iter()
+        .position(|line| line.trim_start().starts_with("# "))
+    {
+        remaining.remove(position);
+    }
+
+    let description = remaining.join("\n").trim().to_owned();
+    Ok((block_text, description))
+}
+
+/// Helper to build a `Value`-based YAML summary (used by tests and tooling).
+pub fn yaml_snapshot(diagram: &Diagram) -> Result<Value, MarkdownError> {
+    let markdown = FlexMarkdownCodec.encode_diagram(diagram)?;
+    let (_, body) = split_front_matter(&markdown)?;
+    let (block, _) = extract_model_block(body)?;
+    serde_yaml::from_str(&block).map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_diagram() -> Diagram {
+        Diagram::new(DiagramKind::Class, "Sistema di ordini: \"v1\"")
+            .with_id("diagram-test")
+            .with_description("Diagramma del **dominio** ordini.\n\nSeconda riga.")
+            .with_elements([
+                Element::new("customer", "class", "Customer", 80.0, 100.0, 230.0, 150.0)
+                    .with_stereotype("entity")
+                    .with_attributes(["+ id: UUID", "+ name: String"])
+                    .with_methods(["+ placeOrder(): Order"])
+                    .with_color("#6366f1"),
+                Element::new("order", "class", "Order", 460.0, 100.0, 240.0, 160.0)
+                    .with_attributes(["- total: Money"]),
+            ])
+            .with_relationships([Relationship::new("r1", "association", "customer", "order")
+                .with_label("places")
+                .with_source_multiplicity("1")
+                .with_target_multiplicity("0..*")])
+    }
+
+    #[test]
+    fn encode_produces_markdown_document() {
+        let markdown = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        assert!(markdown.starts_with("---\nflexuml: 1\ntype: class\ntitle:"));
+        assert!(markdown.contains("# Sistema di ordini"));
+        assert!(markdown.contains("```flexuml\n"));
+        assert!(markdown.contains("kind: association"));
+        assert!(markdown.ends_with("```\n"));
+    }
+
+    #[test]
+    fn roundtrip_is_lossless() {
+        let original = sample_diagram();
+        let markdown = FlexMarkdownCodec.encode_diagram(&original).unwrap();
+        let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+        assert_eq!(original, decoded);
+        // Encoding twice is stable.
+        let again = FlexMarkdownCodec.encode_diagram(&decoded).unwrap();
+        assert_eq!(markdown, again);
+    }
+
+    #[test]
+    fn every_diagram_kind_roundtrips_frontmatter() {
+        for kind in DiagramKind::ALL {
+            let diagram = Diagram::new(kind, "Titolo").with_id("d");
+            let markdown = FlexMarkdownCodec.encode_diagram(&diagram).unwrap();
+            let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+            assert_eq!(decoded.kind, kind);
+        }
+    }
+
+    #[test]
+    fn accepts_hand_edited_yaml_with_integers_and_missing_optional_fields() {
+        let markdown = r#"---
+flexuml: 1
+type: usecase
+title: "Acquisti online"
+---
+
+# Acquisti online
+
+Versione modificata a mano.
+
+```flexuml
+id: hand-made
+elements:
+  - id: cliente
+    kind: actor
+    name: Cliente
+    x: 40
+    y: 120
+    width: 90
+    height: 120
+  - id: acquista
+    kind: use_case
+    name: Acquista
+    x: 320
+    y: 130
+    width: 200
+    height: 84
+relationships:
+  - id: r1
+    kind: association
+    from: cliente
+    to: acquista
+    target_multiplicity: 1..*
+```
+"#;
+        let diagram = FlexMarkdownCodec.decode_diagram(markdown).unwrap();
+        assert_eq!(diagram.kind, DiagramKind::UseCase);
+        assert_eq!(diagram.title, "Acquisti online");
+        assert_eq!(diagram.description, "Versione modificata a mano.");
+        assert_eq!(diagram.elements.len(), 2);
+        assert_eq!(diagram.elements[0].x, 40.0);
+        assert_eq!(
+            diagram.relationships[0].target_multiplicity.as_deref(),
+            Some("1..*")
+        );
+        assert!(diagram.validate().is_ok());
+    }
+
+    #[test]
+    fn accepts_crlf_and_bom() {
+        let markdown = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        let windows = format!("\u{feff}{}", markdown.replace('\n', "\r\n"));
+        let decoded = FlexMarkdownCodec.decode_diagram(&windows).unwrap();
+        assert_eq!(decoded, sample_diagram());
+    }
+
+    #[test]
+    fn reports_helpful_errors() {
+        assert_eq!(
+            FlexMarkdownCodec.decode_diagram("# solo markdown").unwrap_err(),
+            MarkdownError::MissingFrontMatter
+        );
+        let missing_block = "---\nflexuml: 1\ntype: class\ntitle: X\n---\n\n# X\n";
+        assert_eq!(
+            FlexMarkdownCodec.decode_diagram(missing_block).unwrap_err(),
+            MarkdownError::MissingModelBlock
+        );
+        let bad_kind = "---\nflexuml: 1\ntype: gantt\ntitle: X\n---\n\n```flexuml\nid: x\n```\n";
+        assert_eq!(
+            FlexMarkdownCodec.decode_diagram(bad_kind).unwrap_err(),
+            MarkdownError::UnknownDiagramType("gantt".into())
+        );
+        let version = "---\nflexuml: 9\ntype: class\ntitle: X\n---\n";
+        assert_eq!(
+            FlexMarkdownCodec.decode_diagram(version).unwrap_err(),
+            MarkdownError::UnsupportedVersion(9)
+        );
+    }
+}

@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="it" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FlexUML — UML sketches in Markdown</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- ============================= WELCOME ============================= -->
+    <section id="welcome" class="screen welcome">
+      <div class="welcome-decor decor-a"></div>
+      <div class="welcome-decor decor-b"></div>
+      <div class="welcome-decor decor-c"></div>
+
+      <header class="welcome-nav">
+        <div class="brand">
+          <span class="brand-mark" data-logo></span>
+          <span class="brand-name">FlexUML</span>
+          <span class="pill">v0.1 · Hexagonal</span>
+        </div>
+        <div class="welcome-nav-actions">
+          <button id="welcome-open" class="btn btn-outline" data-icon="folder">Apri file .md</button>
+          <button id="welcome-theme" class="icon-btn" data-icon="sun" title="Cambia tema"></button>
+        </div>
+      </header>
+
+      <main class="welcome-main">
+        <div class="hero">
+          <div class="hero-badge">
+            <span class="hero-dot"></span>
+            UML 2.5 · 14 diagrammi · Markdown bidirezionale
+          </div>
+          <h1>Disegna UML.<br /><span class="grad">Salva Markdown.</span></h1>
+          <p>
+            FlexUML è un editor visuale desktop per creare schizzi UML trascinando elementi sulla tela.
+            Ogni diagramma vive in un file <code>.md</code> leggibile, modificabile a mano e da agenti AI.
+          </p>
+          <div class="hero-stats">
+            <div class="stat"><strong>14</strong><span>tipi di diagramma</span></div>
+            <div class="stat-sep"></div>
+            <div class="stat"><strong>52</strong><span>elementi UML</span></div>
+            <div class="stat-sep"></div>
+            <div class="stat"><strong>29</strong><span>relazioni</span></div>
+            <div class="stat-sep"></div>
+            <div class="stat"><strong>2</strong><span>export: Mermaid &amp; PlantUML</span></div>
+          </div>
+        </div>
+
+        <div id="recent-section" class="recent-section hidden">
+          <div class="section-head">
+            <h2>Documenti recenti</h2>
+            <span>Riapri rapidamente un file Markdown</span>
+          </div>
+          <div id="recent-list" class="recent-list"></div>
+        </div>
+
+        <div class="section-head">
+          <h2>Scegli un diagramma</h2>
+          <span>Clicca una scheda per iniziare da zero oppure apri un esempio completo</span>
+        </div>
+        <div id="diagram-grid" class="diagram-grid"></div>
+
+        <div class="markdown-strip">
+          <div class="markdown-strip-copy">
+            <span class="strip-kicker">Sotto il cofano</span>
+            <h3>Markdown con frontmatter YAML e blocco <code>flexuml</code></h3>
+            <p>
+              Metadati e tipo nel frontmatter, descrizione nel corpo Markdown, modello e layout dello sketch
+              nel blocco <code>flexuml</code>. Round-trip bidirezionale garantito, esportabile in Mermaid e PlantUML.
+            </p>
+          </div>
+          <pre class="markdown-preview"><span class="tok-front">---</span>
+<span class="tok-key">flexuml:</span> 1
+<span class="tok-key">type:</span> class
+<span class="tok-key">title:</span> Sistema di ordini
+<span class="tok-front">---</span>
+
+<span class="tok-h1"># Sistema di ordini</span>
+
+<span class="tok-fence">```flexuml</span>
+<span class="tok-key">elements:</span>
+  - <span class="tok-key">id:</span> cliente
+    <span class="tok-key">kind:</span> class
+    <span class="tok-key">name:</span> Cliente
+<span class="tok-fence">```</span></pre>
+        </div>
+      </main>
+
+      <footer class="welcome-footer">
+        <span>FlexUML · Tauri 2 + Rust · Architettura esagonale (Ports &amp; Adapters)</span>
+        <span>Tutto in locale, nessun server.</span>
+      </footer>
+    </section>
+
+    <!-- ============================= EDITOR ============================= -->
+    <section id="editor" class="screen editor hidden">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-home" class="brand-btn" title="Torna alla schermata iniziale">
+            <span class="brand-mark small" data-logo></span>
+            <span class="brand-name">FlexUML</span>
+          </button>
+          <div class="title-wrap">
+            <input id="doc-title" class="doc-title" type="text" maxlength="120" aria-label="Titolo del diagramma" spellcheck="false" />
+            <span id="doc-type-badge" class="type-badge"></span>
+            <span id="dirty-dot" class="dirty-dot hidden" title="Modifiche non salvate"></span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-new" class="btn btn-ghost" data-icon="plus">Nuovo</button>
+          <button id="btn-open" class="btn btn-ghost" data-icon="folder">Apri</button>
+          <button id="btn-save" class="btn btn-primary" data-icon="save">Salva</button>
+          <button id="btn-export" class="btn btn-ghost" data-icon="share">Esporta</button>
+          <span class="divider"></span>
+          <button id="btn-undo" class="icon-btn" data-icon="undo" title="Annulla (Ctrl+Z)"></button>
+          <button id="btn-redo" class="icon-btn" data-icon="redo" title="Ripeti (Ctrl+Shift+Z)"></button>
+          <button id="btn-theme" class="icon-btn" data-icon="sun" title="Cambia tema"></button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="sidebar" id="sidebar">
+          <div class="sidebar-head">
+            <span>Elementi</span>
+            <span class="sidebar-count" id="element-count-badge"></span>
+          </div>
+          <div id="palette-elements" class="palette-grid"></div>
+          <div class="sidebar-head"><span>Relazioni</span></div>
+          <div id="palette-relations" class="relation-list"></div>
+          <div class="sidebar-hint" id="sidebar-hint">
+            Trascina un elemento sulla tela oppure cliccalo. Seleziona una relazione e collega due elementi
+            (anche trascinando dai punti di connessione).
+          </div>
+        </aside>
+
+        <main class="canvas-area">
+          <div class="canvas-wrap" id="canvas-wrap">
+            <svg id="canvas" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Tela del diagramma UML"></svg>
+            <div class="empty-hint" id="empty-hint">
+              <div class="empty-icon" data-icon="sparkles"></div>
+              <strong>La tela è vuota</strong>
+              <span>Trascina un elemento dalla palette per iniziare, oppure apri un esempio dalla schermata iniziale.</span>
+            </div>
+            <div class="connect-banner hidden" id="connect-banner"></div>
+            <div class="zoom-controls">
+              <button id="zoom-out" class="zoom-btn" data-icon="minus" title="Riduci zoom"></button>
+              <span id="zoom-label" class="zoom-label">100%</span>
+              <button id="zoom-in" class="zoom-btn" data-icon="plus" title="Aumenta zoom"></button>
+              <span class="zoom-sep"></span>
+              <button id="zoom-fit" class="zoom-btn wide" title="Adatta alla tela (Ctrl+0)">Adatta</button>
+            </div>
+          </div>
+        </main>
+
+        <aside class="inspector" id="inspector">
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-tab="props" role="tab">Proprietà</button>
+            <button class="tab" data-tab="markdown" role="tab">Markdown</button>
+          </div>
+          <div id="tab-props" class="tab-panel"></div>
+          <div id="tab-markdown" class="tab-panel hidden">
+            <div class="md-head">
+              <div>
+                <h3>Markdown bidirezionale</h3>
+                <p>Modifica il file e premi <strong>Applica</strong>: FlexUML lo rilegge e ricostruisce lo sketch.</p>
+              </div>
+            </div>
+            <div class="md-actions">
+              <button id="md-apply" class="btn btn-primary btn-small" data-icon="check">Applica</button>
+              <button id="md-refresh" class="btn btn-outline btn-small" data-icon="refresh">Rigenera</button>
+              <button id="md-copy" class="btn btn-ghost btn-small" data-icon="copy">Copia</button>
+            </div>
+            <div id="md-error" class="md-error hidden"></div>
+            <textarea id="md-editor" class="md-editor" spellcheck="false" aria-label="Sorgente Markdown del diagramma"></textarea>
+            <p class="md-foot">Formato <code>flexuml: 1</code> · frontmatter YAML + blocco <code>```flexuml</code></p>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="statusbar">
+        <div class="status-left">
+          <span id="status-kind"></span>
+          <span class="status-dot">·</span>
+          <span id="status-stats"></span>
+          <span class="status-dot">·</span>
+          <span id="status-hint">Pronto</span>
+        </div>
+        <div class="status-right">
+          <span id="status-path">Non salvato</span>
+        </div>
+      </footer>
+    </section>
+
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-root"></div>
+  </div>
+
+  <script>
+    // Surface runtime errors instead of failing silently (also helps when
+    // testing the static UI in a headless browser).
+    (function () {
+      // Dev/test hook: with ?gate=<ms> the load event is held until a slow
+      // probe image resolves, so headless screenshots capture the booted UI.
+      if (/[?&]gate=/.test(location.search)) {
+        var gate = document.createElement("img");
+        gate.src = "/__gate" + location.search.replace(/^[^?]*/, "");
+        gate.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+        document.documentElement.appendChild(gate);
+      }
+      function showError(title, detail) {
+        var box = document.getElementById("boot-error");
+        if (!box) {
+          box = document.createElement("div");
+          box.id = "boot-error";
+          box.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:999;background:#7f1d1d;color:#fff;padding:12px 14px;border-radius:10px;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;max-height:40vh;overflow:auto;box-shadow:0 10px 30px rgba(0,0,0,.35)";
+          document.body.appendChild(box);
+        }
+        box.textContent += (box.textContent ? "\n" : "") + title + ": " + detail;
+      }
+      window.addEventListener("error", function (e) {
+        showError("Errore", (e.message || "errore script") + (e.filename ? " @ " + e.filename.split("/").pop() + ":" + e.lineno : ""));
+      });
+      window.addEventListener("unhandledrejection", function (e) {
+        showError("Promise rifiutata", String((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
+      });
+    })();
+  </script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

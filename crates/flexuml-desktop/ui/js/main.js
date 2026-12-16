@@ -1,0 +1,2390 @@
+// FlexUML — frontend application (driving adapter UI).
+// Owns view state, interactions and panels; all domain operations are
+// delegated to the backend through the bridge (Tauri commands or mock).
+
+import { applyIcons, icon, escapeHtml as esc } from "./icons.js";
+import { welcomeThumb } from "./thumbs.js";
+import {
+  BACK_LAYER_KINDS, isLifeline, isMessage, elementById, selectionRect,
+  anchorPoint, diagramBounds, elementFrontMarkup, elementBackMarkup,
+  relationshipMarkup, relationshipLabelMarkup, sequenceLayout, paletteGlyph,
+  relationshipGlyph, lifelineHeaderHeight,
+} from "./shapes.js";
+import {
+  api, runtime, chooseOpenPath, chooseSavePath, copyToClipboard, fileNameOf, baseNameOf,
+} from "./bridge.js";
+
+// ---------------------------------------------------------------------------
+// DOM references & state
+// ---------------------------------------------------------------------------
+
+const $ = (sel) => document.querySelector(sel);
+
+const els = {
+  welcome: $("#welcome"),
+  editor: $("#editor"),
+  welcomeGrid: $("#diagram-grid"),
+  recentSection: $("#recent-section"),
+  recentList: $("#recent-list"),
+  welcomeOpen: $("#welcome-open"),
+  welcomeTheme: $("#welcome-theme"),
+  btnHome: $("#btn-home"),
+  btnNew: $("#btn-new"),
+  btnOpen: $("#btn-open"),
+  btnSave: $("#btn-save"),
+  btnExport: $("#btn-export"),
+  btnUndo: $("#btn-undo"),
+  btnRedo: $("#btn-redo"),
+  btnTheme: $("#btn-theme"),
+  docTitle: $("#doc-title"),
+  docTypeBadge: $("#doc-type-badge"),
+  dirtyDot: $("#dirty-dot"),
+  paletteElements: $("#palette-elements"),
+  paletteRelations: $("#palette-relations"),
+  elementCountBadge: $("#element-count-badge"),
+  canvasWrap: $("#canvas-wrap"),
+  canvas: $("#canvas"),
+  emptyHint: $("#empty-hint"),
+  connectBanner: $("#connect-banner"),
+  zoomLabel: $("#zoom-label"),
+  zoomIn: $("#zoom-in"),
+  zoomOut: $("#zoom-out"),
+  zoomFit: $("#zoom-fit"),
+  propsPanel: $("#tab-props"),
+  markdownPanel: $("#tab-markdown"),
+  mdEditor: $("#md-editor"),
+  mdApply: $("#md-apply"),
+  mdRefresh: $("#md-refresh"),
+  mdCopy: $("#md-copy"),
+  mdError: $("#md-error"),
+  statusKind: $("#status-kind"),
+  statusStats: $("#status-stats"),
+  statusHint: $("#status-hint"),
+  statusPath: $("#status-path"),
+  modalRoot: $("#modal-root"),
+  toastRoot: $("#toast-root"),
+  tabs: Array.from(document.querySelectorAll(".tab")),
+};
+
+const S = {
+  catalog: null,
+  kindMap: {},
+  elementSpecs: {},
+  relSpecs: {},
+  screen: "welcome",
+  diagram: null,
+  selection: { type: "diagram", id: null },
+  filePath: null,
+  dirty: false,
+  undo: [],
+  redo: [],
+  view: { x: -400, y: -300, zoom: 1 },
+  activeTab: "props",
+  mdDirty: false,
+  lastMarkdown: "",
+  connectMode: null,
+  connectPointer: null,
+  hoverTargetId: null,
+  activeRelKind: null,
+  draggingPaletteKind: null,
+  interaction: null,
+  lastPointerWorld: null,
+};
+
+const PRESET_COLORS = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#ef4444", "#64748b"];
+
+const modalStack = [];
+let mdRefreshTimer = null;
+let mdToken = 0;
+let renderQueued = false;
+let spacePressed = false;
+let activeTextSnapshot = null;
+let activeTextSnapshotTarget = null;
+let titleSnapshot = null;
+
+// ---------------------------------------------------------------------------
+// Generic helpers
+// ---------------------------------------------------------------------------
+
+function currentSpec() {
+  return S.diagram ? S.kindMap[S.diagram.kind] : null;
+}
+
+function normalizeDiagram(d) {
+  const out = d && typeof d === "object" ? d : {};
+  return {
+    id: String(out.id || ""),
+    title: String(out.title ?? ""),
+    kind: String(out.kind || ""),
+    description: String(out.description ?? ""),
+    elements: Array.isArray(out.elements)
+      ? out.elements.map((el) => ({
+          id: String(el.id),
+          kind: String(el.kind),
+          name: String(el.name ?? ""),
+          x: Number(el.x) || 0,
+          y: Number(el.y) || 0,
+          width: Number(el.width) || 10,
+          height: Number(el.height) || 10,
+          stereotype: el.stereotype != null && String(el.stereotype).trim() !== "" ? String(el.stereotype) : null,
+          attributes: Array.isArray(el.attributes) ? el.attributes.map(String) : [],
+          methods: Array.isArray(el.methods) ? el.methods.map(String) : [],
+          color: el.color != null && String(el.color).trim() !== "" ? String(el.color) : null,
+          parent: el.parent != null && String(el.parent).trim() !== "" ? String(el.parent) : null,
+          props: el.props && typeof el.props === "object" ? { ...el.props } : {},
+        }))
+      : [],
+    relationships: Array.isArray(out.relationships)
+      ? out.relationships.map((rel) => ({
+          id: String(rel.id),
+          kind: String(rel.kind),
+          from: String(rel.from),
+          to: String(rel.to),
+          label: rel.label != null && String(rel.label).trim() !== "" ? String(rel.label) : null,
+          sourceMultiplicity: rel.sourceMultiplicity != null && String(rel.sourceMultiplicity).trim() !== "" ? String(rel.sourceMultiplicity) : null,
+          targetMultiplicity: rel.targetMultiplicity != null && String(rel.targetMultiplicity).trim() !== "" ? String(rel.targetMultiplicity) : null,
+          stereotype: rel.stereotype != null && String(rel.stereotype).trim() !== "" ? String(rel.stereotype) : null,
+          order: rel.order === null || rel.order === undefined || Number.isNaN(Number(rel.order)) ? null : Number(rel.order),
+          props: rel.props && typeof rel.props === "object" ? { ...rel.props } : {},
+        }))
+      : [],
+  };
+}
+
+function elementLabel(kind) {
+  return S.elementSpecs[kind]?.label || kind;
+}
+function relationLabel(kind) {
+  return S.relSpecs[kind]?.label || kind;
+}
+function diagramKindLabel(kind) {
+  return S.kindMap[kind]?.label || kind;
+}
+
+function uniqueId(prefix, existing) {
+  let base = String(prefix || "id").replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "id";
+  let n = 1;
+  let candidate = `${base}-${n}`;
+  while (existing.has(candidate)) { n += 1; candidate = `${base}-${n}`; }
+  return candidate;
+}
+
+function slugify(text) {
+  return String(text || "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "diagramma";
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function isEditingTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function linesFromText(value) {
+  return String(value ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+function validateDiagramForSave(diagram) {
+  if (!diagram) return "Nessun diagramma aperto.";
+  if (!String(diagram.title).trim()) return "Il titolo del diagramma non può essere vuoto.";
+  const spec = S.kindMap[diagram.kind];
+  if (!spec) return `Tipo di diagramma sconosciuto: ${diagram.kind}`;
+  if (!String(diagram.id).trim()) return "L'identificativo del diagramma non può essere vuoto.";
+  const allowedElements = new Set(spec.elements.map((e) => e.id));
+  const allowedRelations = new Set(spec.relationships.map((r) => r.id));
+  const elementIds = new Set();
+  for (const el of diagram.elements) {
+    if (!el.id.trim()) return "Un elemento non ha un identificativo.";
+    if (elementIds.has(el.id)) return `Identificativo elemento duplicato: ${el.id}`;
+    elementIds.add(el.id);
+    if (!allowedElements.has(el.kind)) return `L'elemento «${el.kind}» non è valido nel diagramma «${spec.label}».`;
+    const elSpec = S.elementSpecs[el.kind];
+    if (elSpec && elSpec.defaultName && !String(el.name).trim()) return `L'elemento «${elSpec.label}» (${el.id}) non ha un nome.`;
+    if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) return `Coordinate non valide per l'elemento ${el.id}.`;
+    if (!(el.width >= 8) || el.width > 20000 || !(el.height >= 8) || el.height > 20000) return `Dimensioni non valide per l'elemento ${el.id} (minimo 8).`;
+    if (el.parent) {
+      if (el.parent === el.id) return `L'elemento ${el.id} non può essere figlio di sé stesso.`;
+      if (!diagram.elements.some((c) => c.id === el.parent)) return `Contenitore «${el.parent}» inesistente per l'elemento ${el.id}.`;
+    }
+  }
+  const relIds = new Set();
+  for (const rel of diagram.relationships) {
+    if (!rel.id.trim()) return "Una relazione non ha un identificativo.";
+    if (relIds.has(rel.id)) return `Identificativo relazione duplicato: ${rel.id}`;
+    relIds.add(rel.id);
+    if (!allowedRelations.has(rel.kind)) return `La relazione «${rel.kind}» non è valida nel diagramma «${spec.label}».`;
+    const relSpec = S.relSpecs[rel.kind];
+    if (rel.from === rel.to && relSpec && !relSpec.allowSelf) return `La relazione «${relSpec.label}» non può collegare un elemento a sé stesso.`;
+    if (!elementIds.has(rel.from)) return `Elemento di partenza «${rel.from}» inesistente (${rel.id}).`;
+    if (!elementIds.has(rel.to)) return `Elemento di destinazione «${rel.to}» inesistente (${rel.id}).`;
+  }
+  return null;
+}
+
+function snapshotDiagram() {
+  return JSON.stringify(S.diagram);
+}
+
+function pushUndo(snapshot = snapshotDiagram()) {
+  S.undo.push(snapshot);
+  if (S.undo.length > 90) S.undo.shift();
+  S.redo = [];
+  updateUndoButtons();
+}
+
+function markDirty() {
+  S.dirty = true;
+  updateDirtyUI();
+}
+
+function updateUndoButtons() {
+  els.btnUndo.disabled = S.undo.length === 0;
+  els.btnRedo.disabled = S.redo.length === 0;
+}
+
+function updateDirtyUI() {
+  els.dirtyDot.classList.toggle("hidden", !(S.dirty && S.screen === "editor"));
+  updateStatus();
+}
+
+function syncTopbar() {
+  if (!S.diagram) return;
+  els.docTitle.value = S.diagram.title;
+  els.docTypeBadge.textContent = diagramKindLabel(S.diagram.kind);
+}
+
+function updateStatus() {
+  if (!S.diagram) {
+    els.statusKind.textContent = "";
+    els.statusStats.textContent = "";
+    els.statusPath.textContent = "";
+    return;
+  }
+  els.statusKind.textContent = diagramKindLabel(S.diagram.kind);
+  els.statusStats.textContent = `${S.diagram.elements.length} elementi · ${S.diagram.relationships.length} relazioni`;
+  els.statusPath.textContent = S.filePath || "Non salvato";
+  const hint = S.connectMode
+    ? "Connessione in corso…"
+    : S.selection.type === "element"
+      ? "Trascina per spostare · maniglie per ridimensionare · cerchi per collegare"
+      : S.selection.type === "relationship"
+        ? "Relazione selezionata · Canc per eliminare"
+        : "Trascina dalla palette · rotella per scorrere · Ctrl+rotella per lo zoom";
+  els.statusHint.textContent = hint;
+}
+
+function showScreen(name) {
+  S.screen = name;
+  els.welcome.classList.toggle("hidden", name !== "welcome");
+  els.editor.classList.toggle("hidden", name !== "editor");
+  updateDirtyUI();
+}
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+function applyTheme(theme) {
+  const resolved = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", resolved);
+  localStorage.setItem("flexuml.theme", resolved);
+  for (const btn of [els.btnTheme, els.welcomeTheme]) {
+    if (!btn) continue;
+    btn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 18);
+    btn.title = resolved === "dark" ? "Passa al tema chiaro" : "Passa al tema scuro";
+  }
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute("data-theme");
+  applyTheme(current === "dark" ? "light" : "dark");
+}
+
+// ---------------------------------------------------------------------------
+// Toasts & modals
+// ---------------------------------------------------------------------------
+
+function toast(message, type = "info") {
+  const node = document.createElement("div");
+  node.className = `toast ${type}`;
+  const iconName = type === "success" ? "check" : type === "error" ? "alert" : "info";
+  node.innerHTML = `<span class="t-icon">${icon(iconName, 17)}</span><span>${esc(message)}</span>`;
+  els.toastRoot.appendChild(node);
+  setTimeout(() => {
+    node.classList.add("out");
+    setTimeout(() => node.remove(), 220);
+  }, type === "error" ? 4600 : 3000);
+}
+
+function openModal(innerHtml, { onClose } = {}) {
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  backdrop.innerHTML = innerHtml;
+  let closed = false;
+  const entry = {
+    backdrop,
+    close(reason = "close") {
+      if (closed) return;
+      closed = true;
+      backdrop.remove();
+      const index = modalStack.indexOf(entry);
+      if (index >= 0) modalStack.splice(index, 1);
+      if (onClose) onClose(reason);
+    },
+  };
+  backdrop.addEventListener("mousedown", (event) => {
+    if (event.target === backdrop) entry.close("backdrop");
+  });
+  els.modalRoot.appendChild(backdrop);
+  modalStack.push(entry);
+  applyIcons(backdrop);
+  return entry;
+}
+
+function closeTopModal(reason = "escape") {
+  const top = modalStack[modalStack.length - 1];
+  if (top) top.close(reason);
+}
+
+// ---------------------------------------------------------------------------
+// Welcome screen & recent files
+// ---------------------------------------------------------------------------
+
+function welcomeCardIcon(kind) {
+  const map = {
+    class: "rows", object: "square", component: "hexagon", composite: "layers",
+    package: "folder", deployment: "grid", profile: "sparkles", usecase: "circle",
+    activity: "branch", state: "refresh", sequence: "arrow", communication: "chat",
+    "interaction-overview": "diagram", timing: "waveform",
+  };
+  return map[kind] || "diagram";
+}
+
+function renderWelcome() {
+  const diagrams = S.catalog?.diagrams || [];
+  els.welcomeGrid.innerHTML = diagrams.map((spec) => `
+    <article class="dcard" data-kind="${spec.id}">
+      <div class="dcard-thumb">${welcomeThumb(spec.id)}</div>
+      <div class="dcard-head">
+        <span class="dcard-title">${esc(spec.label)}</span>
+        <span class="dcard-icon">${icon(welcomeCardIcon(spec.id), 15)}</span>
+      </div>
+      <p class="dcard-desc">${esc(spec.description)}</p>
+      <div class="dcard-actions">
+        <button class="btn btn-outline btn-small" data-new-kind="${spec.id}">Nuovo</button>
+        <button class="btn btn-primary btn-small" data-example-kind="${spec.id}">Esempio</button>
+      </div>
+    </article>`).join("");
+}
+
+const RECENT_KEY = "flexuml.recent";
+
+function readRecents() {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+    return Array.isArray(list) ? list.filter((item) => item && item.path) : [];
+  } catch { return []; }
+}
+
+function writeRecents(list) {
+  localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
+}
+
+function rememberRecent() {
+  if (!S.filePath || !S.diagram) return;
+  const list = readRecents().filter((item) => item.path !== S.filePath);
+  list.unshift({
+    path: S.filePath,
+    title: S.diagram.title || fileNameOf(S.filePath),
+    kind: S.diagram.kind,
+    label: diagramKindLabel(S.diagram.kind),
+  });
+  writeRecents(list);
+}
+
+function renderRecent() {
+  const list = readRecents();
+  if (!list.length) {
+    els.recentSection.classList.add("hidden");
+    els.recentList.innerHTML = "";
+    return;
+  }
+  els.recentSection.classList.remove("hidden");
+  els.recentList.innerHTML = list.map((item) => `
+    <button class="recent-chip" data-recent-path="${esc(item.path)}" title="${esc(item.path)}">
+      <span class="dcard-icon">${icon("file", 15)}</span>
+      <span class="recent-body">
+        <span class="recent-title">${esc(item.title)}</span>
+        <span class="recent-meta">
+          <span class="recent-type">${esc(item.label || diagramKindLabel(item.kind))}</span>
+          <span class="recent-path">${esc(fileNameOf(item.path))}</span>
+        </span>
+      </span>
+    </button>`).join("");
+}
+
+async function openRecent(path) {
+  try {
+    const opened = await api.openDocument(path);
+    loadIntoEditor({ diagram: opened.diagram, markdown: opened.markdown, path: opened.path || path, dirty: false });
+    rememberRecent();
+  } catch (error) {
+    writeRecents(readRecents().filter((item) => item.path !== path));
+    renderRecent();
+    toast(`Impossibile aprire il file: ${String(error)}`, "error");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Palette
+// ---------------------------------------------------------------------------
+
+function renderPalette() {
+  const spec = currentSpec();
+  if (!spec) {
+    els.paletteElements.innerHTML = "";
+    els.paletteRelations.innerHTML = "";
+    return;
+  }
+  els.elementCountBadge.textContent = `${spec.elements.length} disponibili`;
+  els.paletteElements.innerHTML = spec.elements.map((entry) => {
+    const es = S.elementSpecs[entry.id] || entry;
+    if (!es || !es.id) return "";
+    return `<button class="pal-item" draggable="true" data-add-kind="${es.id}" title="Trascina sulla tela o clicca per aggiungere: ${esc(es.label)}">
+      <span class="pi-icon">${paletteGlyph(es.id)}</span>
+      <span>${esc(es.label)}</span>
+    </button>`;
+  }).join("");
+  renderRelationsPalette();
+}
+
+function renderRelationsPalette() {
+  const spec = currentSpec();
+  if (!spec) return;
+  els.paletteRelations.innerHTML = spec.relationships.map((entry) => {
+    const rs = S.relSpecs[entry.id] || entry;
+    if (!rs || !rs.id) return "";
+    const active = S.activeRelKind === entry.id;
+    return `<button class="rel-item${active ? " active" : ""}" data-rel-kind="${rs.id}" title="${esc(rs.label)}: clicca e poi collega due elementi">
+      ${relationshipGlyph(rs.id)}<span>${esc(rs.label)}</span>
+    </button>`;
+  }).join("");
+}
+
+function activateRelation(kind) {
+  if (!S.relSpecs[kind]) return;
+  if (S.connectMode && S.connectMode.kind === kind) {
+    cancelConnect();
+    renderRelationsPalette();
+    return;
+  }
+  S.connectMode = null;
+  S.activeRelKind = kind;
+  S.connectMode = { kind, sourceId: null };
+  updateConnectBanner();
+  renderRelationsPalette();
+  updateStatus();
+  requestRender();
+}
+
+// ---------------------------------------------------------------------------
+// File flows
+// ---------------------------------------------------------------------------
+
+function defaultDocumentName() {
+  const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagramma");
+  return `${base || "diagramma"}.md`;
+}
+
+function hideMdError() {
+  els.mdError.classList.add("hidden");
+  els.mdError.textContent = "";
+}
+
+function showMdError(message) {
+  els.mdError.textContent = String(message);
+  els.mdError.classList.remove("hidden");
+}
+
+function loadIntoEditor({ diagram, markdown, path = null, dirty = false }) {
+  S.diagram = normalizeDiagram(diagram);
+  S.lastMarkdown = markdown || "";
+  S.filePath = path;
+  S.dirty = dirty;
+  S.selection = { type: "diagram", id: null };
+  S.undo = [];
+  S.redo = [];
+  S.mdDirty = false;
+  S.connectMode = null;
+  S.connectPointer = null;
+  S.hoverTargetId = null;
+  S.interaction = null;
+  S.draggingPaletteKind = null;
+  S.activeRelKind = currentSpec()?.defaultRelationship || null;
+  S.activeTab = "props";
+  hideMdError();
+  els.mdEditor.value = S.lastMarkdown;
+  els.mdEditor.scrollTop = 0;
+  setActiveTab("props", { refresh: false });
+  showScreen("editor");
+  syncTopbar();
+  renderPalette();
+  renderInspector();
+  updateConnectBanner();
+  updateDirtyUI();
+  updateUndoButtons();
+  fitView();
+}
+
+function confirmUnsaved() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const modal = openModal(`
+      <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <div class="modal-head">
+          <div>
+            <h2 id="confirm-title">Modifiche non salvate</h2>
+            <p>Il diagramma corrente contiene modifiche non ancora scritte su file.</p>
+          </div>
+        </div>
+        <div class="modal-body confirm-body">
+          Vuoi salvare le modifiche a <strong>${esc(S.diagram?.title || "questo diagramma")}</strong> prima di continuare?
+        </div>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-choice="cancel">Annulla</button>
+          <span class="spacer"></span>
+          <button class="btn btn-outline" data-choice="discard">Non salvare</button>
+          <button class="btn btn-primary" data-choice="save">Salva</button>
+        </div>
+      </div>`, { onClose: () => finish("cancel") });
+    modal.backdrop.querySelectorAll("[data-choice]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const choice = btn.dataset.choice;
+        finish(choice);
+        modal.close("choice");
+      });
+    });
+  });
+}
+
+async function openNew(kind, { example = false } = {}) {
+  if (!S.kindMap[kind]) return;
+  if (S.screen === "editor" && S.dirty) {
+    const choice = await confirmUnsaved();
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      const ok = await saveFileFlow();
+      if (!ok) return;
+    }
+  }
+  try {
+    let diagram, markdown = null, path = null;
+    if (example) {
+      const result = await api.getExample(kind);
+      diagram = result.diagram;
+      markdown = result.markdown;
+    } else {
+      diagram = await api.newDiagram(kind, null);
+      markdown = await api.encodeMarkdown(diagram);
+    }
+    loadIntoEditor({ diagram, markdown, path, dirty: false });
+    if (example) toast(`Esempio «${diagram.title}» caricato: personalizzalo e salvalo come .md`, "info");
+  } catch (error) {
+    toast(String(error), "error");
+  }
+}
+
+async function openPath(path) {
+  try {
+    const opened = await api.openDocument(path);
+    loadIntoEditor({ diagram: opened.diagram, markdown: opened.markdown, path: opened.path || path, dirty: false });
+    rememberRecent();
+    toast(`Aperto ${fileNameOf(path)}`, "success");
+  } catch (error) {
+    toast(String(error), "error");
+  }
+}
+
+async function openFileFlow() {
+  if (S.screen === "editor" && S.dirty) {
+    const choice = await confirmUnsaved();
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      const ok = await saveFileFlow();
+      if (!ok) return;
+    }
+  }
+  let path = null;
+  try {
+    path = await chooseOpenPath();
+  } catch (error) {
+    toast(String(error), "error");
+    return;
+  }
+  if (path) await openPath(path);
+}
+
+async function saveFileFlow(forceDialog = false) {
+  if (!S.diagram) return false;
+  const error = validateDiagramForSave(S.diagram);
+  if (error) {
+    toast(error, "error");
+    if (error.includes("titolo")) els.docTitle.focus();
+    return false;
+  }
+  let path = forceDialog || !S.filePath ? null : S.filePath;
+  if (!path) {
+    try {
+      path = await chooseSavePath(defaultDocumentName(), "document");
+    } catch (dialogError) {
+      toast(String(dialogError), "error");
+      return false;
+    }
+    if (!path) return false;
+  }
+  try {
+    const saved = await api.saveDocument(path, S.diagram);
+    S.filePath = saved.path;
+    S.lastMarkdown = saved.markdown;
+    S.dirty = false;
+    if (S.activeTab === "markdown" && !S.mdDirty) els.mdEditor.value = saved.markdown;
+    rememberRecent();
+    updateDirtyUI();
+    updateStatus();
+    toast(`Salvato in ${fileNameOf(saved.path)}`, "success");
+    return true;
+  } catch (saveError) {
+    toast(String(saveError), "error");
+    return false;
+  }
+}
+
+async function goHome() {
+  if (S.dirty) {
+    const choice = await confirmUnsaved();
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      const ok = await saveFileFlow();
+      if (!ok) return;
+    }
+  }
+  S.diagram = null;
+  S.selection = { type: "diagram", id: null };
+  S.filePath = null;
+  S.dirty = false;
+  S.undo = [];
+  S.redo = [];
+  S.connectMode = null;
+  S.mdDirty = false;
+  S.interaction = null;
+  S.activeTab = "props";
+  setActiveTab("props", { refresh: false });
+  renderRecent();
+  showScreen("welcome");
+  updateUndoButtons();
+}
+
+function openNewModal() {
+  const cards = (S.catalog?.diagrams || []).map((spec) => `
+    <button class="new-card" data-modal-kind="${spec.id}">
+      <strong>${icon(welcomeCardIcon(spec.id), 15)}${esc(spec.label)}</strong>
+      <span>${esc(spec.description)}</span>
+    </button>`).join("");
+  const modal = openModal(`
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="new-title">Nuovo diagramma</h2>
+          <p>Scegli uno dei 14 tipi UML 2.5: potrai aggiungere elementi dalla palette.</p>
+        </div>
+        <button class="icon-btn" data-modal-close title="Chiudi">${icon("close", 18)}</button>
+      </div>
+      <div class="modal-body"><div class="new-grid">${cards}</div></div>
+    </div>`);
+  modal.backdrop.querySelector("[data-modal-close]")?.addEventListener("click", () => modal.close());
+  modal.backdrop.querySelectorAll("[data-modal-kind]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.modalKind;
+      modal.close("pick");
+      openNew(kind, { example: false });
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Canvas rendering
+// ---------------------------------------------------------------------------
+
+const SVG_DEFS = `<defs>
+  <filter id="el-shadow" x="-20%" y="-20%" width="140%" height="150%">
+    <feDropShadow dx="0" dy="2" stdDeviation="2.1" flood-color="#0f172a" flood-opacity="0.13"/>
+  </filter>
+  <filter id="el-shadow-lift" x="-25%" y="-25%" width="150%" height="160%">
+    <feDropShadow dx="0" dy="7" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.22"/>
+  </filter>
+  <filter id="el-shadow-soft" x="-25%" y="-25%" width="150%" height="160%">
+    <feDropShadow dx="0" dy="1" stdDeviation="1.3" flood-color="#0f172a" flood-opacity="0.1"/>
+  </filter>
+</defs>`;
+
+function canvasSize() {
+  const rect = els.canvasWrap.getBoundingClientRect();
+  return { w: Math.max(1, rect.width), h: Math.max(1, rect.height) };
+}
+
+function screenToWorld(clientX, clientY) {
+  const rect = els.canvasWrap.getBoundingClientRect();
+  return {
+    x: S.view.x + (clientX - rect.left) / S.view.zoom,
+    y: S.view.y + (clientY - rect.top) / S.view.zoom,
+  };
+}
+
+function requestRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    renderCanvas();
+  });
+}
+
+function defaultLabelsMap() {
+  const map = {};
+  for (const [id, spec] of Object.entries(S.relSpecs)) {
+    if (spec.defaultLabel) map[id] = spec.defaultLabel;
+  }
+  return map;
+}
+
+function updateZoomLabel() {
+  els.zoomLabel.textContent = `${Math.round(S.view.zoom * 100)}%`;
+}
+
+function renderCanvas() {
+  if (!els.canvas) return;
+  const { w, h } = canvasSize();
+  const zoom = S.view.zoom;
+  els.canvas.setAttribute("viewBox", `${S.view.x} ${S.view.y} ${w / zoom} ${h / zoom}`);
+  els.canvasWrap.style.backgroundSize = `${22 * zoom}px ${22 * zoom}px`;
+  els.canvasWrap.style.backgroundPosition = `${-S.view.x * zoom}px ${-S.view.y * zoom}px`;
+  updateZoomLabel();
+  const diagram = S.diagram;
+  if (!diagram) {
+    els.canvas.innerHTML = SVG_DEFS;
+    return;
+  }
+  const seqLayout = diagram.kind === "sequence" ? sequenceLayout(diagram) : null;
+  const ctx = {
+    selected: S.selection,
+    defaultLabels: defaultLabelsMap(),
+    sequenceLayout: seqLayout,
+  };
+  const back = diagram.elements
+    .filter((el) => BACK_LAYER_KINDS.has(el.kind) || isLifeline(el))
+    .sort((a, b) => (b.width * b.height) - (a.width * a.height));
+  const front = diagram.elements.filter((el) => !BACK_LAYER_KINDS.has(el.kind));
+  const edgeCtx = { ...ctx, skipLabels: true };
+  let markup = SVG_DEFS;
+  markup += `<g class="layer-back">${back.map((el) => elementBackMarkup(el, ctx)).join("")}</g>`;
+  markup += `<g class="layer-edges">${diagram.relationships.map((rel) => relationshipMarkup(rel, diagram, edgeCtx)).join("")}</g>`;
+  markup += `<g class="layer-nodes">${front.map((el) => elementFrontMarkup(el, ctx)).join("")}</g>`;
+  markup += `<g class="layer-labels">${diagram.relationships.map((rel) => relationshipLabelMarkup(rel, diagram, ctx)).join("")}</g>`;
+  markup += selectionOverlayMarkup();
+  els.canvas.innerHTML = markup;
+  els.emptyHint.classList.toggle("hidden", diagram.elements.length > 0);
+}
+
+function selectionOverlayMarkup() {
+  const zoom = S.view.zoom;
+  let out = "";
+  const sel = S.selection;
+  if (sel.type === "element" && S.diagram) {
+    const el = elementById(S.diagram, sel.id);
+    if (el) {
+      const r = selectionRect(el);
+      const p = 4 / zoom;
+      out += `<rect class="sel-outline" x="${r.x - p}" y="${r.y - p}" width="${r.w + 2 * p}" height="${r.h + 2 * p}" rx="8"/>`;
+      if (!isLifeline(el)) {
+        const hs = 4.2 / zoom;
+        const handles = [
+          [r.x, r.y, "nw"], [r.x + r.w / 2, r.y, "n"], [r.x + r.w, r.y, "ne"],
+          [r.x + r.w, r.y + r.h / 2, "e"], [r.x + r.w, r.y + r.h, "se"],
+          [r.x + r.w / 2, r.y + r.h, "s"], [r.x, r.y + r.h, "sw"], [r.x, r.y + r.h / 2, "w"],
+        ];
+        for (const [hx, hy, dir] of handles) {
+          out += `<rect class="sel-handle" data-handle="${dir}" x="${hx - hs}" y="${hy - hs}" width="${hs * 2}" height="${hs * 2}" rx="${hs * 0.35}"/>`;
+        }
+      }
+      const pr = 4.8 / zoom;
+      const ports = [
+        [r.x + r.w / 2, r.y, "n"], [r.x + r.w, r.y + r.h / 2, "e"],
+        [r.x + r.w / 2, r.y + r.h, "s"], [r.x, r.y + r.h / 2, "w"],
+      ];
+      for (const [px, py, dir] of ports) {
+        out += `<circle class="port-handle" data-port="${dir}" cx="${px}" cy="${py}" r="${pr}"><title>Trascina per collegare</title></circle>`;
+      }
+    }
+  }
+  if (S.connectMode) {
+    const src = S.connectMode.sourceId ? elementById(S.diagram, S.connectMode.sourceId) : null;
+    if (src) {
+      const r = selectionRect(src);
+      const p = 5 / zoom;
+      out += `<rect class="connect-source-ring" x="${r.x - p}" y="${r.y - p}" width="${r.w + 2 * p}" height="${r.h + 2 * p}" rx="9"/>`;
+    }
+    const target = S.hoverTargetId ? elementById(S.diagram, S.hoverTargetId) : null;
+    if (target && src && target.id !== src.id) {
+      const r = selectionRect(target);
+      const p = 5 / zoom;
+      out += `<rect class="connect-target-hover" x="${r.x - p}" y="${r.y - p}" width="${r.w + 2 * p}" height="${r.h + 2 * p}" rx="9"/>`;
+    }
+    if (src && S.connectPointer) {
+      const start = anchorPoint(src, S.connectPointer);
+      let end = S.connectPointer;
+      if (target && target.id !== src.id) end = anchorPoint(target, start);
+      out += `<line class="edge-temp" x1="${start.x}" y1="${start.y}" x2="${end.x}" y2="${end.y}"/>`;
+      out += `<circle cx="${end.x}" cy="${end.y}" r="${4 / zoom}" fill="var(--c-accent)"/>`;
+    }
+  }
+  return out;
+}
+
+function updateConnectBanner() {
+  const banner = els.connectBanner;
+  if (!S.connectMode) {
+    banner.classList.add("hidden");
+    banner.innerHTML = "";
+    els.canvasWrap.classList.remove("connecting");
+    return;
+  }
+  banner.classList.remove("hidden");
+  els.canvasWrap.classList.add("connecting");
+  const label = relationLabel(S.connectMode.kind);
+  let text;
+  if (!S.connectMode.sourceId) text = `Crea «${label}»: seleziona l'elemento di partenza`;
+  else if (S.connectMode.drag) text = `Crea «${label}»: rilascia sull'elemento di destinazione`;
+  else text = `Crea «${label}»: seleziona l'elemento di destinazione`;
+  banner.innerHTML = `<span class="cb-dot"></span><span>${esc(text)}</span><button class="btn btn-ghost btn-small" id="connect-cancel">Annulla</button>`;
+}
+
+function cancelConnect() {
+  S.connectMode = null;
+  S.connectPointer = null;
+  S.hoverTargetId = null;
+  updateConnectBanner();
+  updateStatus();
+  requestRender();
+}
+
+function hitTestElement(point, { excludeId = null } = {}) {
+  if (!S.diagram) return null;
+  const elements = S.diagram.elements;
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const el = elements[i];
+    if (BACK_LAYER_KINDS.has(el.kind)) continue;
+    if (excludeId && el.id === excludeId) continue;
+    const r = selectionRect(el);
+    if (point.x >= r.x - 4 && point.x <= r.x + r.w + 4 && point.y >= r.y - 4 && point.y <= r.y + r.h + 4) return el;
+  }
+  return null;
+}
+
+function findTimingLaneAt(point) {
+  if (!S.diagram) return null;
+  return S.diagram.elements.find((el) => el.kind === "timing_lifeline"
+    && point.x >= el.x && point.x <= el.x + el.width
+    && point.y >= el.y && point.y <= el.y + el.height) || null;
+}
+
+// ---------------------------------------------------------------------------
+// View: zoom, pan, fit
+// ---------------------------------------------------------------------------
+
+function fitView() {
+  const { w, h } = canvasSize();
+  if (!S.diagram || !S.diagram.elements.length) {
+    S.view = { x: -w / 2, y: -h / 2, zoom: 1 };
+    renderCanvas();
+    return;
+  }
+  const bounds = diagramBounds(S.diagram);
+  if (!bounds) {
+    S.view = { x: -w / 2, y: -h / 2, zoom: 1 };
+    renderCanvas();
+    return;
+  }
+  const pad = 72;
+  const zoom = clamp(
+    Math.min((w - pad * 2) / Math.max(bounds.width, 1), (h - pad * 2) / Math.max(bounds.height, 1)),
+    0.2, 1.35,
+  );
+  const cx = bounds.x + bounds.width / 2;
+  const cy = bounds.y + bounds.height / 2;
+  S.view = { zoom, x: cx - w / (2 * zoom), y: cy - h / (2 * zoom) };
+  renderCanvas();
+}
+
+function zoomAt(clientX, clientY, factor) {
+  const rect = els.canvasWrap.getBoundingClientRect();
+  const before = screenToWorld(clientX, clientY);
+  const zoom = clamp(S.view.zoom * factor, 0.2, 3.5);
+  S.view.zoom = zoom;
+  S.view.x = before.x - (clientX - rect.left) / zoom;
+  S.view.y = before.y - (clientY - rect.top) / zoom;
+  renderCanvas();
+}
+
+function zoomBy(factor) {
+  const rect = els.canvasWrap.getBoundingClientRect();
+  zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+}
+
+function zoomTo100() {
+  const rect = els.canvasWrap.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  zoomAt(cx, cy, 1 / S.view.zoom);
+}
+
+// ---------------------------------------------------------------------------
+// Selection & diagram mutations
+// ---------------------------------------------------------------------------
+
+function selectElement(id) {
+  S.selection = { type: "element", id };
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+}
+
+function selectRelationship(id) {
+  S.selection = { type: "relationship", id };
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+}
+
+function selectDiagram() {
+  S.selection = { type: "diagram", id: null };
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+}
+
+function updateInspectorGeometry(el) {
+  const set = (id, value) => {
+    const input = document.getElementById(id);
+    if (input && document.activeElement !== input) input.value = Math.round(value * 100) / 100;
+  };
+  set("f-x", el.x);
+  set("f-y", el.y);
+  set("f-w", el.width);
+  set("f-h", el.height);
+}
+
+function addElement(kind, drop = null) {
+  if (!S.diagram) return null;
+  const spec = currentSpec();
+  const es = S.elementSpecs[kind];
+  if (!spec || !es || !spec.elements.some((e) => e.id === kind)) return null;
+  const { w, h } = canvasSize();
+  const zoom = S.view.zoom;
+  const cx = S.view.x + w / (2 * zoom);
+  const cy = S.view.y + h / (2 * zoom);
+  let x, y, parent = null;
+  if (drop) {
+    x = drop.x - es.width / 2;
+    y = drop.y - es.height / 2;
+  } else {
+    const offset = (S.diagram.elements.length % 6) * 18;
+    x = cx - es.width / 2 + offset;
+    y = cy - es.height / 2 + offset;
+  }
+  if (S.diagram.kind === "sequence" && (kind === "lifeline" || kind.endsWith("_lifeline")) && kind !== "timing_lifeline") {
+    const lifelines = S.diagram.elements.filter(isLifeline);
+    if (lifelines.length) {
+      const right = Math.max(...lifelines.map((el) => el.x + el.width));
+      x = right + 36;
+      y = lifelines[0].y;
+    } else {
+      y = 60;
+    }
+  }
+  if (kind === "timing_state") {
+    const lanes = S.diagram.elements.filter((el) => el.kind === "timing_lifeline");
+    if (lanes.length) {
+      let lane = drop ? findTimingLaneAt(drop) : null;
+      if (!lane) lane = lanes[0];
+      parent = lane.id;
+      if (!drop) {
+        const siblings = S.diagram.elements.filter((e) => e.kind === "timing_state" && e.parent === lane.id);
+        const right = siblings.length ? Math.max(...siblings.map((e) => e.x + e.width + 14)) : lane.x + 170;
+        x = right;
+      }
+      y = lane.y + (lane.height - es.height) / 2;
+      if (x + es.width > lane.x + lane.width - 6) x = lane.x + lane.width - es.width - 6;
+      if (x < lane.x + 150) x = lane.x + 150;
+    }
+  }
+  if (kind === "timing_lifeline" && !drop) {
+    const lanes = S.diagram.elements.filter((e) => e.kind === "timing_lifeline");
+    if (lanes.length) {
+      const bottom = Math.max(...lanes.map((e) => e.y + e.height));
+      x = lanes[0].x;
+      y = bottom + 34;
+    }
+  }
+  pushUndo();
+  const existing = new Set(S.diagram.elements.map((el) => el.id));
+  const id = uniqueId(kind, existing);
+  const el = {
+    id, kind, name: es.defaultName || "",
+    x: Math.round(x), y: Math.round(y),
+    width: es.width, height: es.height,
+    stereotype: null, attributes: [], methods: [], color: null, parent, props: {},
+  };
+  S.diagram.elements.push(el);
+  S.selection = { type: "element", id };
+  markDirty();
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+  scheduleMdRefresh();
+  return el;
+}
+
+function createRelationship(kind, fromId, toId) {
+  if (!S.diagram) return null;
+  const relSpec = S.relSpecs[kind];
+  const spec = currentSpec();
+  if (!relSpec || !spec || !spec.relationships.some((r) => r.id === kind)) return null;
+  if (fromId === toId && !relSpec.allowSelf) {
+    toast(`«${relSpec.label}» non ammette auto-collegamenti`, "error");
+    return null;
+  }
+  const from = elementById(S.diagram, fromId);
+  const to = elementById(S.diagram, toId);
+  if (!from || !to) return null;
+  pushUndo();
+  const existing = new Set(S.diagram.relationships.map((rel) => rel.id));
+  const id = uniqueId(kind.startsWith("message_") ? "msg" : kind, existing);
+  let order = null;
+  if (kind.startsWith("message_")) {
+    const maxOrder = S.diagram.relationships
+      .filter((r) => r.kind.startsWith("message_"))
+      .reduce((max, r) => Math.max(max, r.order ?? 0), 0);
+    order = maxOrder + 1;
+  }
+  const rel = {
+    id, kind, from: fromId, to: toId,
+    label: null, sourceMultiplicity: null, targetMultiplicity: null,
+    stereotype: null, order, props: {},
+  };
+  S.diagram.relationships.push(rel);
+  S.connectMode = null;
+  S.connectPointer = null;
+  S.hoverTargetId = null;
+  S.selection = { type: "relationship", id };
+  updateConnectBanner();
+  markDirty();
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+  scheduleMdRefresh();
+  return rel;
+}
+
+function deleteSelected() {
+  if (!S.diagram) return;
+  const sel = S.selection;
+  if (sel.type === "element") {
+    const el = elementById(S.diagram, sel.id);
+    if (!el) return;
+    pushUndo();
+    S.diagram.elements = S.diagram.elements.filter((item) => item.id !== sel.id);
+    S.diagram.relationships = S.diagram.relationships.filter((rel) => rel.from !== sel.id && rel.to !== sel.id);
+    for (const item of S.diagram.elements) if (item.parent === sel.id) item.parent = null;
+    S.selection = { type: "diagram", id: null };
+  } else if (sel.type === "relationship") {
+    const rel = S.diagram.relationships.find((item) => item.id === sel.id);
+    if (!rel) return;
+    pushUndo();
+    S.diagram.relationships = S.diagram.relationships.filter((item) => item.id !== sel.id);
+    S.selection = { type: "diagram", id: null };
+  } else {
+    return;
+  }
+  markDirty();
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+function duplicateSelected() {
+  if (!S.diagram || S.selection.type !== "element") return;
+  const el = elementById(S.diagram, S.selection.id);
+  if (!el) return;
+  pushUndo();
+  const existing = new Set(S.diagram.elements.map((item) => item.id));
+  const id = uniqueId(el.kind, existing);
+  const clone = JSON.parse(JSON.stringify(el));
+  clone.id = id;
+  clone.x = Math.round(el.x + 26);
+  clone.y = Math.round(el.y + 26);
+  clone.parent = null;
+  S.diagram.elements.push(clone);
+  S.selection = { type: "element", id };
+  markDirty();
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+function nudgeSelected(event) {
+  if (!S.diagram || S.selection.type !== "element") return;
+  const el = elementById(S.diagram, S.selection.id);
+  if (!el) return;
+  const step = event.shiftKey ? 10 : 1;
+  let dx = 0, dy = 0;
+  if (event.key === "ArrowLeft") dx = -step;
+  else if (event.key === "ArrowRight") dx = step;
+  else if (event.key === "ArrowUp") dy = -step;
+  else if (event.key === "ArrowDown") dy = step;
+  else return;
+  event.preventDefault();
+  pushUndo();
+  el.x += dx;
+  el.y += dy;
+  for (const child of S.diagram.elements) {
+    if (child.parent === el.id) { child.x += dx; child.y += dy; }
+  }
+  markDirty();
+  renderCanvas();
+  updateInspectorGeometry(el);
+  scheduleMdRefresh();
+}
+
+function undo() {
+  if (!S.undo.length || !S.diagram) return;
+  S.redo.push(snapshotDiagram());
+  S.diagram = normalizeDiagram(JSON.parse(S.undo.pop()));
+  ensureValidSelection();
+  S.connectMode = null;
+  updateConnectBanner();
+  markDirty();
+  updateUndoButtons();
+  syncTopbar();
+  renderRelationsPalette();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+function redo() {
+  if (!S.redo.length || !S.diagram) return;
+  S.undo.push(snapshotDiagram());
+  S.diagram = normalizeDiagram(JSON.parse(S.redo.pop()));
+  ensureValidSelection();
+  S.connectMode = null;
+  updateConnectBanner();
+  markDirty();
+  updateUndoButtons();
+  syncTopbar();
+  renderRelationsPalette();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+function ensureValidSelection() {
+  const sel = S.selection;
+  if (sel.type === "element" && !elementById(S.diagram, sel.id)) S.selection = { type: "diagram", id: null };
+  if (sel.type === "relationship" && !S.diagram.relationships.some((r) => r.id === sel.id)) S.selection = { type: "diagram", id: null };
+}
+
+// ---------------------------------------------------------------------------
+// Canvas pointer interactions
+// ---------------------------------------------------------------------------
+
+function clickConnect(targetId) {
+  const mode = S.connectMode;
+  if (!mode) return;
+  if (!mode.sourceId) {
+    if (!targetId) { cancelConnect(); return; }
+    mode.sourceId = targetId;
+    mode.drag = false;
+    S.connectPointer = null;
+    S.hoverTargetId = null;
+    updateConnectBanner();
+    renderRelationsPalette();
+    updateStatus();
+    renderCanvas();
+    return;
+  }
+  if (!targetId) { cancelConnect(); return; }
+  if (targetId === mode.sourceId && !S.relSpecs[mode.kind]?.allowSelf) {
+    toast(`«${relationLabel(mode.kind)}» non ammette auto-collegamenti`, "error");
+    return;
+  }
+  createRelationship(mode.kind, mode.sourceId, targetId);
+  renderRelationsPalette();
+  renderCanvas();
+}
+
+function startPan(event, fromEmpty) {
+  S.interaction = {
+    type: "pan",
+    startClient: { x: event.clientX, y: event.clientY },
+    viewStart: { ...S.view },
+    moved: false,
+    fromEmpty,
+  };
+}
+
+function onCanvasPointerDown(event) {
+  if (!S.diagram || S.screen !== "editor" || modalStack.length) return;
+  if (event.button === 1 || (event.button === 0 && spacePressed)) {
+    event.preventDefault();
+    startPan(event, false);
+    return;
+  }
+  if (event.button !== 0) return;
+  const world = screenToWorld(event.clientX, event.clientY);
+  S.lastPointerWorld = world;
+  const target = event.target;
+
+  if (S.connectMode) {
+    event.preventDefault();
+    let clickedId = null;
+    const node = target.closest && target.closest("[data-el-id]");
+    if (node) clickedId = node.getAttribute("data-el-id");
+    else if (target.closest && target.closest("[data-port]") && S.selection.type === "element") clickedId = S.selection.id;
+    clickConnect(clickedId);
+    return;
+  }
+
+  const portEl = target.closest && target.closest("[data-port]");
+  if (portEl && S.selection.type === "element") {
+    event.preventDefault();
+    const sourceId = S.selection.id;
+    const kind = S.activeRelKind || currentSpec()?.defaultRelationship;
+    if (!kind) return;
+    S.connectMode = { kind, sourceId, drag: true };
+    S.connectPointer = world;
+    S.hoverTargetId = null;
+    S.interaction = { type: "connect-drag", kind, sourceId };
+    updateConnectBanner();
+    updateStatus();
+    renderCanvas();
+    return;
+  }
+
+  const handleEl = target.closest && target.closest("[data-handle]");
+  if (handleEl && S.selection.type === "element") {
+    const el = elementById(S.diagram, S.selection.id);
+    if (!el) return;
+    event.preventDefault();
+    S.interaction = {
+      type: "resize",
+      handle: handleEl.getAttribute("data-handle"),
+      id: el.id,
+      startWorld: world,
+      orig: { x: el.x, y: el.y, w: el.width, h: el.height },
+      snapshot: snapshotDiagram(),
+      changed: false,
+    };
+    return;
+  }
+
+  const node = target.closest && target.closest("[data-el-id]");
+  if (node) {
+    event.preventDefault();
+    const id = node.getAttribute("data-el-id");
+    const el = elementById(S.diagram, id);
+    if (!el) return;
+    selectElement(id);
+    const origins = new Map();
+    origins.set(el.id, { x: el.x, y: el.y });
+    for (const child of S.diagram.elements) {
+      if (child.parent === el.id) origins.set(child.id, { x: child.x, y: child.y });
+    }
+    S.interaction = {
+      type: "drag", id, startWorld: world,
+      snapshot: snapshotDiagram(), origins, changed: false,
+    };
+    return;
+  }
+
+  const edge = target.closest && target.closest("[data-rel-id]");
+  if (edge) {
+    event.preventDefault();
+    selectRelationship(edge.getAttribute("data-rel-id"));
+    return;
+  }
+
+  startPan(event, true);
+}
+
+function onWindowPointerMove(event) {
+  if (S.screen !== "editor" || !S.diagram) return;
+  if (S.connectMode && !S.interaction) {
+    const world = screenToWorld(event.clientX, event.clientY);
+    S.connectPointer = world;
+    const allowSelf = !!S.relSpecs[S.connectMode.kind]?.allowSelf;
+    const hover = S.connectMode.sourceId
+      ? hitTestElement(world, { excludeId: allowSelf ? null : S.connectMode.sourceId })
+      : null;
+    const nextHover = hover ? hover.id : null;
+    if (nextHover !== S.hoverTargetId) S.hoverTargetId = nextHover;
+    requestRender();
+    return;
+  }
+  const it = S.interaction;
+  if (!it) return;
+
+  if (it.type === "pan") {
+    const dxPx = event.clientX - it.startClient.x;
+    const dyPx = event.clientY - it.startClient.y;
+    if (!it.moved && Math.hypot(dxPx, dyPx) < 3) return;
+    if (!it.moved) {
+      it.moved = true;
+      els.canvasWrap.classList.add("panning");
+    }
+    S.view.x = it.viewStart.x - dxPx / S.view.zoom;
+    S.view.y = it.viewStart.y - dyPx / S.view.zoom;
+    requestRender();
+    return;
+  }
+
+  if (it.type === "drag") {
+    const world = screenToWorld(event.clientX, event.clientY);
+    const dx = world.x - it.startWorld.x;
+    const dy = world.y - it.startWorld.y;
+    if (!it.changed) {
+      if (Math.hypot(dx, dy) * S.view.zoom < 2.5) return;
+      pushUndo(it.snapshot);
+      it.changed = true;
+    }
+    for (const [id, origin] of it.origins) {
+      const el = elementById(S.diagram, id);
+      if (!el) continue;
+      el.x = Math.round(origin.x + dx);
+      el.y = Math.round(origin.y + dy);
+    }
+    const primary = elementById(S.diagram, it.id);
+    if (primary) updateInspectorGeometry(primary);
+    requestRender();
+    return;
+  }
+
+  if (it.type === "resize") {
+    const world = screenToWorld(event.clientX, event.clientY);
+    const dx = world.x - it.startWorld.x;
+    const dy = world.y - it.startWorld.y;
+    if (!it.changed) {
+      if (Math.hypot(dx, dy) * S.view.zoom < 1.5) return;
+      pushUndo(it.snapshot);
+      it.changed = true;
+    }
+    const el = elementById(S.diagram, it.id);
+    if (!el) return;
+    const { orig, handle } = it;
+    const minH = ["fork_node", "join_node", "fork_bar", "join_bar"].includes(el.kind) ? 8 : 24;
+    let x = orig.x, y = orig.y, w = orig.w, h = orig.h;
+    if (handle.includes("e")) w = Math.max(24, orig.w + dx);
+    if (handle.includes("s")) h = Math.max(minH, orig.h + dy);
+    if (handle.includes("w")) { const nw = Math.max(24, orig.w - dx); x = orig.x + (orig.w - nw); w = nw; }
+    if (handle.includes("n")) { const nh = Math.max(minH, orig.h - dy); y = orig.y + (orig.h - nh); h = nh; }
+    el.x = Math.round(x);
+    el.y = Math.round(y);
+    el.width = Math.max(8, Math.round(w));
+    el.height = Math.max(8, Math.round(h));
+    updateInspectorGeometry(el);
+    requestRender();
+    return;
+  }
+
+  if (it.type === "connect-drag") {
+    const world = screenToWorld(event.clientX, event.clientY);
+    S.connectPointer = world;
+    const allowSelf = !!S.relSpecs[it.kind]?.allowSelf;
+    const hover = hitTestElement(world, { excludeId: allowSelf ? null : it.sourceId });
+    const nextHover = hover ? hover.id : null;
+    if (nextHover !== S.hoverTargetId) S.hoverTargetId = nextHover;
+    requestRender();
+  }
+}
+
+function onWindowPointerUp() {
+  const it = S.interaction;
+  if (!it) return;
+  S.interaction = null;
+  if (it.type === "pan") {
+    els.canvasWrap.classList.remove("panning");
+    if (it.fromEmpty && !it.moved) selectDiagram();
+    return;
+  }
+  if (it.type === "drag" || it.type === "resize") {
+    if (it.changed) {
+      markDirty();
+      scheduleMdRefresh();
+      renderCanvas();
+    }
+    return;
+  }
+  if (it.type === "connect-drag") {
+    const target = S.hoverTargetId;
+    const rel = target ? createRelationship(it.kind, it.sourceId, target) : null;
+    if (!rel) cancelConnect();
+    renderRelationsPalette();
+    renderCanvas();
+  }
+}
+
+function onCanvasWheel(event) {
+  if (S.screen !== "editor" || !S.diagram) return;
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    const factor = Math.exp(-event.deltaY * 0.0018);
+    zoomAt(event.clientX, event.clientY, factor);
+  } else {
+    const horizontal = event.shiftKey && event.deltaX === 0;
+    const dx = horizontal ? event.deltaY : event.deltaX;
+    const dy = horizontal ? 0 : event.deltaY;
+    S.view.x += dx / S.view.zoom;
+    S.view.y += dy / S.view.zoom;
+    requestRender();
+  }
+}
+
+function onCanvasDragOver(event) {
+  if (!S.diagram) return;
+  const types = event.dataTransfer ? Array.from(event.dataTransfer.types || []) : [];
+  if (S.draggingPaletteKind || types.includes("application/x-flexuml-element") || types.includes("text/plain")) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
+}
+
+function onCanvasDrop(event) {
+  if (!S.diagram) return;
+  event.preventDefault();
+  let kind = S.draggingPaletteKind;
+  try {
+    kind = event.dataTransfer.getData("application/x-flexuml-element")
+      || event.dataTransfer.getData("text/plain") || kind;
+  } catch { /* ignore */ }
+  S.draggingPaletteKind = null;
+  if (!kind) return;
+  const world = screenToWorld(event.clientX, event.clientY);
+  addElement(kind, world);
+}
+
+function onCanvasDoubleClick(event) {
+  if (!S.diagram) return;
+  const node = event.target.closest && event.target.closest("[data-el-id]");
+  if (node) {
+    selectElement(node.getAttribute("data-el-id"));
+    setActiveTab("props");
+    requestAnimationFrame(() => {
+      const input = document.getElementById("f-name");
+      if (input) { input.focus(); input.select(); }
+    });
+    return;
+  }
+  const edge = event.target.closest && event.target.closest("[data-rel-id]");
+  if (edge) {
+    selectRelationship(edge.getAttribute("data-rel-id"));
+    setActiveTab("props");
+    requestAnimationFrame(() => {
+      const input = document.getElementById("f-rel-label");
+      if (input) { input.focus(); input.select(); }
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts
+// ---------------------------------------------------------------------------
+
+function onKeyDown(event) {
+  if (modalStack.length) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeTopModal("escape");
+    }
+    return;
+  }
+  const mod = event.ctrlKey || event.metaKey;
+  const key = event.key.toLowerCase();
+
+  if (event.code === "Space" && S.screen === "editor" && !isEditingTarget(event.target)) {
+    spacePressed = true;
+    els.canvas.classList.add("pan-mode");
+    event.preventDefault();
+    return;
+  }
+  if (mod && key === "s") {
+    event.preventDefault();
+    if (S.screen === "editor") saveFileFlow(event.shiftKey);
+    return;
+  }
+  if (mod && key === "o") {
+    event.preventDefault();
+    openFileFlow();
+    return;
+  }
+  if (mod && key === "n") {
+    event.preventDefault();
+    if (S.screen === "editor") openNewModal();
+    return;
+  }
+  if (S.screen !== "editor") return;
+  if (mod && key === "e") {
+    event.preventDefault();
+    openExportModal();
+    return;
+  }
+  if (isEditingTarget(event.target)) return;
+  if (mod && key === "z") {
+    event.preventDefault();
+    if (event.shiftKey) redo(); else undo();
+    return;
+  }
+  if (mod && key === "y") {
+    event.preventDefault();
+    redo();
+    return;
+  }
+  if (mod && key === "d") {
+    event.preventDefault();
+    duplicateSelected();
+    return;
+  }
+  if (mod && (event.key === "0" || event.code === "Digit0")) {
+    event.preventDefault();
+    fitView();
+    return;
+  }
+  if (mod && (event.key === "=" || event.key === "+")) {
+    event.preventDefault();
+    zoomBy(1.15);
+    return;
+  }
+  if (mod && event.key === "-") {
+    event.preventDefault();
+    zoomBy(1 / 1.15);
+    return;
+  }
+  if (event.key === "Escape") {
+    if (S.connectMode) cancelConnect();
+    else if (S.selection.type !== "diagram") selectDiagram();
+    return;
+  }
+  if (event.key === "Delete" || event.key === "Backspace") {
+    if (S.selection.type !== "diagram") {
+      event.preventDefault();
+      deleteSelected();
+    }
+    return;
+  }
+  if (event.key.startsWith("Arrow")) {
+    nudgeSelected(event);
+  }
+}
+
+function onKeyUp(event) {
+  if (event.code === "Space") {
+    spacePressed = false;
+    els.canvas.classList.remove("pan-mode");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Inspector (properties panel)
+// ---------------------------------------------------------------------------
+
+const PSEUDO_NO_TEXT = new Set([
+  "initial_node", "final_node", "flow_final_node", "fork_node", "join_node",
+  "fork_bar", "join_bar", "initial_pseudo", "final_state", "choice_pseudo",
+  "history_pseudo",
+]);
+const FRAGMENT_OPERATORS = ["alt", "opt", "loop", "par", "critical", "neg", "ref", "break", "assert", "ignore", "consider"];
+const REL_NO_MULTIPLICITY = /^(message_|timing_transition|flow|control_flow|object_flow|transition|communication_path|deployment|manifest|include|extend|extension|generalization|realization|dependency|usage|import|access|merge)$/;
+
+function elementIconName(kind) {
+  if (/lifeline/.test(kind) || kind === "actor") return "arrow";
+  if (kind === "note") return "file";
+  if (/state|initial|final|choice|history/.test(kind)) return "circle";
+  if (/fork|join/.test(kind)) return "minus";
+  if (/decision|merge|choice/.test(kind)) return "diamond";
+  if (/interface/.test(kind) || kind === "use_case") return "circle";
+  if (kind === "package" || kind === "profile") return "folder";
+  if (kind === "component" || kind === "port") return "hexagon";
+  if (kind === "node" || kind === "device" || kind === "execution_environment") return "grid";
+  if (kind === "fragment" || kind === "partition" || kind === "system_boundary") return "frame";
+  if (kind === "timing_state") return "waveform";
+  return "square";
+}
+
+function pushUndoSnapshot(snap) {
+  S.undo.push(snap);
+  if (S.undo.length > 90) S.undo.shift();
+  S.redo = [];
+  updateUndoButtons();
+}
+
+function bindLive(input, apply, { event = "input", coalesce = true } = {}) {
+  if (!input) return;
+  let snap = snapshotDiagram();
+  let pushed = false;
+  if (coalesce) {
+    input.addEventListener("focus", () => { snap = snapshotDiagram(); pushed = false; });
+  }
+  input.addEventListener(event, () => {
+    if (!pushed) {
+      pushUndoSnapshot(snap);
+      pushed = true;
+      if (!coalesce) { snap = snapshotDiagram(); pushed = false; }
+    }
+    try {
+      apply(input);
+    } catch (error) {
+      toast(String(error), "error");
+      return;
+    }
+    markDirty();
+    renderCanvas();
+    scheduleMdRefresh();
+    updateStatus();
+  });
+}
+
+function linesTextareaValue(arr) {
+  return (arr || []).join("\n");
+}
+
+function renderInspector() {
+  const panel = els.propsPanel;
+  if (!S.diagram) {
+    panel.innerHTML = "";
+    return;
+  }
+  const sel = S.selection;
+  if (sel.type === "element") {
+    const el = elementById(S.diagram, sel.id);
+    if (el) { renderElementInspector(panel, el); return; }
+    S.selection = { type: "diagram", id: null };
+  }
+  if (sel.type === "relationship") {
+    const rel = S.diagram.relationships.find((r) => r.id === sel.id);
+    if (rel) { renderRelationshipInspector(panel, rel); return; }
+    S.selection = { type: "diagram", id: null };
+  }
+  renderDiagramInspector(panel);
+}
+
+function renderDiagramInspector(panel) {
+  const d = S.diagram;
+  const spec = currentSpec();
+  panel.innerHTML = `
+    <div class="insp-head">
+      <span class="ih-icon">${icon(welcomeCardIcon(d.kind), 17)}</span>
+      <div>
+        <div class="ih-title">${esc(spec?.label || d.kind)}</div>
+        <div class="ih-sub">${esc(d.id)}</div>
+      </div>
+    </div>
+    <div class="diagram-summary">
+      <div class="summary-card">
+        <div class="sc-label">Descrizione</div>
+        <div class="field" style="margin:8px 0 0">
+          <textarea id="f-description" class="textarea" rows="3" placeholder="Aggiungi una descrizione Markdown del diagramma…">${esc(d.description || "")}</textarea>
+        </div>
+      </div>
+      <div class="summary-stats">
+        <div class="summary-stat"><strong>${d.elements.length}</strong><span>elementi</span></div>
+        <div class="summary-stat"><strong>${d.relationships.length}</strong><span>relazioni</span></div>
+      </div>
+      <div class="summary-card">
+        <div class="sc-label">Suggerimenti</div>
+        <div class="sc-desc">${esc(spec?.description || "")}</div>
+      </div>
+      <div>
+        <div class="insp-section-title">Scorciatoie</div>
+        <div class="shortcut-list">
+          <div class="shortcut-row"><span>Sposta tela</span><span><span class="kbd">Spazio</span> + trascina</span></div>
+          <div class="shortcut-row"><span>Zoom</span><span class="kbd">Ctrl</span> + rotella</div>
+          <div class="shortcut-row"><span>Adatta alla tela</span><span class="kbd">Ctrl+0</span></div>
+          <div class="shortcut-row"><span>Annulla / Ripeti</span><span><span class="kbd">Ctrl+Z</span> <span class="kbd">Ctrl+Y</span></span></div>
+          <div class="shortcut-row"><span>Duplica elemento</span><span class="kbd">Ctrl+D</span></div>
+          <div class="shortcut-row"><span>Elimina selezione</span><span class="kbd">Canc</span></div>
+          <div class="shortcut-row"><span>Salva / Apri / Esporta</span><span><span class="kbd">Ctrl+S</span> <span class="kbd">Ctrl+O</span> <span class="kbd">Ctrl+E</span></span></div>
+        </div>
+      </div>
+      <div class="insp-actions">
+        <button class="btn btn-outline btn-small" id="btn-export-insp">${icon("share", 15)}<span>Esporta…</span></button>
+      </div>
+    </div>`;
+  const desc = panel.querySelector("#f-description");
+  bindLive(desc, (input) => { d.description = input.value; });
+  panel.querySelector("#btn-export-insp")?.addEventListener("click", () => openExportModal());
+}
+
+function colorPickerMarkup(current) {
+  const value = current || "";
+  return `
+    <div class="field">
+      <label>Colore di accento</label>
+      <div class="color-row">
+        <input type="color" class="color-swatch" id="f-color" value="${/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#4f46e5"}" title="Scegli colore" />
+        <div class="color-presets">
+          ${PRESET_COLORS.map((c) => `<button type="button" class="color-dot${value.toLowerCase() === c.toLowerCase() ? " active" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`).join("")}
+          <button type="button" class="btn btn-ghost btn-small" id="f-color-reset" title="Rimuovi colore personalizzato">Predefinito</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function bindColorControls(panel, apply) {
+  const colorInput = panel.querySelector("#f-color");
+  if (colorInput) {
+    bindLive(colorInput, (input) => apply(input.value), { event: "input", coalesce: true });
+  }
+  panel.querySelectorAll("[data-color]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pushUndo();
+      apply(btn.dataset.color);
+      markDirty();
+      renderInspector();
+      renderCanvas();
+      scheduleMdRefresh();
+    });
+  });
+  panel.querySelector("#f-color-reset")?.addEventListener("click", () => {
+    pushUndo();
+    apply(null);
+    markDirty();
+    renderInspector();
+    renderCanvas();
+    scheduleMdRefresh();
+  });
+}
+
+function renderElementInspector(panel, el) {
+  const es = S.elementSpecs[el.kind] || {};
+  const kindLabel = es.label || el.kind;
+  const isNote = el.kind === "note";
+  const noName = PSEUDO_NO_TEXT.has(el.kind);
+  const showStereotype = !isNote && !noName && !["timing_state", "timing_lifeline", "system_boundary", "partition"].includes(el.kind);
+  const showCompartments = !isNote && (es.compartments || ["enum", "object"].includes(el.kind));
+  const isFragment = el.kind === "fragment";
+  const isTimingState = el.kind === "timing_state";
+  const laneOptions = isTimingState
+    ? S.diagram.elements.filter((item) => item.kind === "timing_lifeline")
+    : [];
+  const isLifelineEl = isLifeline(el);
+
+  const fields = [];
+  if (!noName) {
+    if (isNote) {
+      fields.push(`<div class="field"><label for="f-name">Testo della nota</label><textarea id="f-name" class="textarea" rows="4" placeholder="Scrivi una nota…">${esc(el.name || "")}</textarea></div>`);
+    } else {
+      fields.push(`<div class="field"><label for="f-name">Nome</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="${esc(isFragment ? "Guardia (es. [pagamento riuscito])" : "Nome elemento")}" /></div>`);
+    }
+  }
+  if (isFragment) {
+    const op = el.props?.operator || "alt";
+    fields.push(`<div class="field"><label for="f-operator">Operatore del frammento</label>
+      <select id="f-operator" class="select">${FRAGMENT_OPERATORS.map((o) => `<option value="${o}"${o === op ? " selected" : ""}>${o}</option>`).join("")}</select></div>`);
+  }
+  if (showStereotype) {
+    fields.push(`<div class="field"><label for="f-stereotype">Stereotipo</label><input id="f-stereotype" class="input" type="text" value="${esc(el.stereotype || "")}" placeholder="es. «entity»" /></div>`);
+  }
+  if (isTimingState && laneOptions.length) {
+    fields.push(`<div class="field"><label for="f-parent">Linea temporale</label>
+      <select id="f-parent" class="select">${laneOptions.map((lane) => `<option value="${esc(lane.id)}"${lane.id === el.parent ? " selected" : ""}>${esc(lane.name || lane.id)}</option>`).join("")}</select>
+      <span class="hint">La lane determina l'area in cui viene disegnato lo stato.</span></div>`);
+  }
+  fields.push(colorPickerMarkup(el.color));
+
+  if (showCompartments) {
+    const enumLike = el.kind === "enum";
+    fields.push(`<div class="field"><label for="f-attributes">${enumLike ? "Valori dell'enumerazione" : el.kind === "object" ? "Slot (nome: valore)" : "Attributi"}</label>
+      <textarea id="f-attributes" class="textarea" rows="4" placeholder="${enumLike ? "VALORE_1\nVALORE_2" : "- id: UUID\n+ nome: String"}">${esc(linesTextareaValue(el.attributes))}</textarea>
+      <span class="hint">Una riga per membro. Visibilità UML: <code>+</code> pubblico, <code>-</code> privato, <code>#</code> protetto.</span></div>`);
+    if (!enumLike) {
+      fields.push(`<div class="field"><label for="f-methods">Metodi / operazioni</label>
+        <textarea id="f-methods" class="textarea" rows="4" placeholder="+ calcolaTotale(): Money">${esc(linesTextareaValue(el.methods))}</textarea></div>`);
+    }
+  }
+
+  panel.innerHTML = `
+    <div class="insp-head">
+      <span class="ih-icon">${icon(elementIconName(el.kind), 17)}</span>
+      <div>
+        <div class="ih-title">${esc(kindLabel)}</div>
+        <div class="ih-sub">${esc(el.id)} · ${isBackElementKind(el.kind) ? "livello sfondo" : "elemento"}</div>
+      </div>
+    </div>
+    ${fields.join("")}
+    <div class="section-sep"></div>
+    <div class="insp-section-title">Geometria</div>
+    ${isLifelineEl ? `<p class="hint" style="margin:0 0 4px;color:var(--text-muted);font-size:11.5px">Per le lifeline modifica posizione e larghezza; l'altezza è calcolata automaticamente.</p>` : ""}
+    <div class="field-row">
+      <div class="field"><label for="f-x">X</label><input id="f-x" class="input" type="number" step="1" value="${Math.round(el.x)}" /></div>
+      <div class="field"><label for="f-y">Y</label><input id="f-y" class="input" type="number" step="1" value="${Math.round(el.y)}" /></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label for="f-w">Larghezza</label><input id="f-w" class="input" type="number" step="1" min="8" value="${Math.round(el.width)}" /></div>
+      ${isLifelineEl ? "" : `<div class="field"><label for="f-h">Altezza</label><input id="f-h" class="input" type="number" step="1" min="8" value="${Math.round(el.height)}" /></div>`}
+    </div>
+    <div class="insp-actions">
+      <button class="btn btn-outline btn-small" id="f-duplicate">${icon("copy", 15)}<span>Duplica</span></button>
+      <button class="btn btn-outline btn-small danger" id="f-delete">${icon("trash", 15)}<span>Elimina</span></button>
+    </div>`;
+
+  // Bind name / stereotype / fragment operator
+  panel.querySelector("#f-name")?.addEventListener("input", (event) => {
+    const snapshot = activeTextSnapshot && activeTextSnapshotTarget === event.target ? activeTextSnapshot : null;
+    if (snapshot && !event.target.dataset.undoPushed) {
+      pushUndoSnapshot(snapshot);
+      event.target.dataset.undoPushed = "1";
+    }
+    el.name = event.target.value;
+    markDirty();
+    requestRender();
+    scheduleMdRefresh();
+  });
+  const nameInput = panel.querySelector("#f-name");
+  if (nameInput) {
+    nameInput.addEventListener("focus", () => {
+      activeTextSnapshot = snapshotDiagram();
+      activeTextSnapshotTarget = nameInput;
+      delete nameInput.dataset.undoPushed;
+    });
+  }
+  panel.querySelector("#f-operator")?.addEventListener("change", (event) => {
+    pushUndo();
+    el.props = { ...(el.props || {}), operator: event.target.value };
+    markDirty();
+    renderCanvas();
+    scheduleMdRefresh();
+  });
+  bindLive(panel.querySelector("#f-stereotype"), (input) => {
+    el.stereotype = input.value.trim() || null;
+  });
+  bindLive(panel.querySelector("#f-parent"), (select) => {
+    el.parent = select.value || null;
+  }, { event: "change", coalesce: false });
+  bindColorControls(panel, (color) => { el.color = color; });
+
+  if (showCompartments) {
+    bindLive(panel.querySelector("#f-attributes"), (input) => {
+      el.attributes = linesFromText(input.value);
+    });
+    bindLive(panel.querySelector("#f-methods"), (input) => {
+      el.methods = linesFromText(input.value);
+    });
+  }
+
+  const geom = (id, apply) => {
+    const input = panel.querySelector(id);
+    if (!input) return;
+    bindLive(input, (node) => {
+      const value = Number(node.value);
+      if (!Number.isFinite(value)) return;
+      apply(value);
+    });
+  };
+  geom("#f-x", (v) => { el.x = v; });
+  geom("#f-y", (v) => { el.y = v; });
+  geom("#f-w", (v) => { el.width = Math.max(24, v); });
+  geom("#f-h", (v) => { el.height = Math.max(8, v); });
+
+  panel.querySelector("#f-duplicate")?.addEventListener("click", () => duplicateSelected());
+  panel.querySelector("#f-delete")?.addEventListener("click", () => deleteSelected());
+}
+
+function isBackElementKind(kind) {
+  return BACK_LAYER_KINDS.has(kind) || kind === "timing_lifeline";
+}
+
+function renderRelationshipInspector(panel, rel) {
+  const rs = S.relSpecs[rel.kind] || {};
+  const isMsg = rel.kind.startsWith("message_");
+  const isTiming = rel.kind === "timing_transition";
+  const showMult = !REL_NO_MULTIPLICITY.test(rel.kind) && rel.from !== rel.to;
+  const showStereotype = !isMsg && !isTiming;
+  const elementOptions = S.diagram.elements
+    .filter((el) => !BACK_LAYER_KINDS.has(el.kind) || el.id === rel.from || el.id === rel.to)
+    .map((el) => ({ id: el.id, label: `${el.name || elementLabel(el.kind)} (${el.kind})` }));
+  const fromOptions = elementOptions.map((opt) => `<option value="${esc(opt.id)}"${opt.id === rel.from ? " selected" : ""}>${esc(opt.label)}</option>`).join("");
+  const toOptions = elementOptions.map((opt) => `<option value="${esc(opt.id)}"${opt.id === rel.to ? " selected" : ""}>${esc(opt.label)}</option>`).join("");
+
+  const fields = [];
+  if (!isTiming) {
+    fields.push(`<div class="field"><label for="f-rel-label">${isMsg ? "Messaggio" : "Etichetta"}</label>
+      <input id="f-rel-label" class="input" type="text" value="${esc(rel.label || "")}" placeholder="${isMsg ? "es. elabora ordine()" : esc(rs.defaultLabel || rs.label || "")}" /></div>`);
+  }
+  if (isMsg) {
+    fields.push(`<div class="field"><label for="f-rel-order">Ordine in sequenza</label>
+      <input id="f-rel-order" class="input" type="number" step="1" min="0" value="${rel.order ?? ""}" placeholder="auto" />
+      <span class="hint">I messaggi vengono disegnati dall'alto verso il basso in base a questo numero.</span></div>`);
+  }
+  if (showMult) {
+    fields.push(`<div class="field-row">
+      <div class="field"><label for="f-rel-sm">Molteplicità origine</label><input id="f-rel-sm" class="input" type="text" value="${esc(rel.sourceMultiplicity || "")}" placeholder="1" /></div>
+      <div class="field"><label for="f-rel-tm">Molteplicità destinazione</label><input id="f-rel-tm" class="input" type="text" value="${esc(rel.targetMultiplicity || "")}" placeholder="0..*" /></div>
+    </div>`);
+  }
+  if (showStereotype) {
+    fields.push(`<div class="field"><label for="f-rel-stereotype">Stereotipo</label><input id="f-rel-stereotype" class="input" type="text" value="${esc(rel.stereotype || "")}" placeholder="es. «include»" /></div>`);
+  }
+  if (!isTiming) {
+    fields.push(`<div class="field-row">
+      <div class="field"><label for="f-rel-from">Da</label><select id="f-rel-from" class="select">${fromOptions}</select></div>
+      <div class="field"><label for="f-rel-to">A</label><select id="f-rel-to" class="select">${toOptions}</select></div>
+    </div>`);
+  }
+
+  panel.innerHTML = `
+    <div class="insp-head">
+      <span class="ih-icon">${icon("link", 17)}</span>
+      <div>
+        <div class="ih-title">${esc(rs.label || rel.kind)}</div>
+        <div class="ih-sub">${esc(rel.id)} · relazione</div>
+      </div>
+    </div>
+    ${fields.join("")}
+    <div class="insp-actions">
+      <button class="btn btn-outline btn-small danger" id="f-rel-delete">${icon("trash", 15)}<span>Elimina relazione</span></button>
+    </div>`;
+
+  bindLive(panel.querySelector("#f-rel-label"), (input) => {
+    rel.label = input.value.trim() || null;
+  });
+  bindLive(panel.querySelector("#f-rel-order"), (input) => {
+    const value = input.value.trim();
+    rel.order = value === "" ? null : Math.max(0, Math.round(Number(value)));
+  });
+  bindLive(panel.querySelector("#f-rel-sm"), (input) => {
+    rel.sourceMultiplicity = input.value.trim() || null;
+  });
+  bindLive(panel.querySelector("#f-rel-tm"), (input) => {
+    rel.targetMultiplicity = input.value.trim() || null;
+  });
+  bindLive(panel.querySelector("#f-rel-stereotype"), (input) => {
+    rel.stereotype = input.value.trim() || null;
+  });
+  bindLive(panel.querySelector("#f-rel-from"), (select) => {
+    if (select.value === rel.to && !rs.allowSelf) throw "Questa relazione non ammette auto-collegamenti";
+    rel.from = select.value;
+  }, { event: "change", coalesce: false });
+  bindLive(panel.querySelector("#f-rel-to"), (select) => {
+    if (select.value === rel.from && !rs.allowSelf) throw "Questa relazione non ammette auto-collegamenti";
+    rel.to = select.value;
+  }, { event: "change", coalesce: false });
+  panel.querySelector("#f-rel-delete")?.addEventListener("click", () => deleteSelected());
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional Markdown tab
+// ---------------------------------------------------------------------------
+
+function scheduleMdRefresh() {
+  clearTimeout(mdRefreshTimer);
+  mdRefreshTimer = setTimeout(() => {
+    if (S.activeTab === "markdown") refreshMarkdownFromDiagram({ force: false });
+    else regenerateMarkdownQuietly();
+  }, 220);
+}
+
+async function regenerateMarkdownQuietly() {
+  if (!S.diagram) return;
+  const token = ++mdToken;
+  try {
+    const md = await api.encodeMarkdown(S.diagram);
+    if (token !== mdToken) return;
+    S.lastMarkdown = md;
+    if (!S.mdDirty) els.mdEditor.value = md;
+  } catch { /* transient */ }
+}
+
+async function refreshMarkdownFromDiagram({ force = true } = {}) {
+  if (!S.diagram) return;
+  const token = ++mdToken;
+  try {
+    const md = await api.encodeMarkdown(S.diagram);
+    if (token !== mdToken) return;
+    S.lastMarkdown = md;
+    if (force || !S.mdDirty) {
+      els.mdEditor.value = md;
+      S.mdDirty = false;
+      hideMdError();
+    }
+  } catch (error) {
+    showMdError(String(error));
+  }
+}
+
+async function applyMarkdownFromEditor() {
+  if (!S.diagram) return;
+  const text = els.mdEditor.value;
+  const token = ++mdToken;
+  try {
+    const parsed = normalizeDiagram(await api.parseMarkdown(text));
+    if (token !== mdToken) return;
+    if (parsed.kind !== S.diagram.kind) {
+      showMdError(`Il diagramma è di tipo «${parsed.kind}», ma l'editor corrente è «${S.diagram.kind}». Apri un nuovo documento del tipo corretto.`);
+      return;
+    }
+    const current = S.diagram;
+    if (!parsed.id) parsed.id = current.id;
+    pushUndo();
+    S.diagram = parsed;
+    S.selection = { type: "diagram", id: null };
+    S.connectMode = null;
+    S.connectPointer = null;
+    S.hoverTargetId = null;
+    S.mdDirty = false;
+    S.activeRelKind = currentSpec()?.defaultRelationship || S.activeRelKind;
+    hideMdError();
+    markDirty();
+    syncTopbar();
+    renderPalette();
+    renderInspector();
+    updateConnectBanner();
+    updateUndoButtons();
+    fitView();
+    toast("Markdown applicato: sketch aggiornato", "success");
+  } catch (error) {
+    showMdError(String(error));
+  }
+}
+
+function setActiveTab(tab, { refresh = true } = {}) {
+  S.activeTab = tab;
+  els.tabs.forEach((btn) => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  els.propsPanel.classList.toggle("hidden", tab !== "props");
+  els.markdownPanel.classList.toggle("hidden", tab !== "markdown");
+  if (tab === "markdown" && refresh) {
+    refreshMarkdownFromDiagram({ force: !S.mdDirty });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Export modal
+// ---------------------------------------------------------------------------
+
+function exportDefaultName(format) {
+  const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagramma");
+  return `${base || "diagramma"}.${format === "mermaid" ? "mmd" : "puml"}`;
+}
+
+function openExportModal() {
+  if (!S.diagram) return;
+  let format = "mermaid";
+  const modal = openModal(`
+    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="export-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="export-title">Esporta diagramma</h2>
+          <p>Genera il codice Mermaid o PlantUML dal modello corrente (senza perdere il layout FlexUML).</p>
+        </div>
+        <button class="icon-btn" data-modal-close title="Chiudi">${icon("close", 18)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="export-tabs" role="tablist">
+          <button class="export-tab active" data-format="mermaid">${icon("code", 15)}<span>Mermaid</span></button>
+          <button class="export-tab" data-format="plantuml">${icon("code", 15)}<span>PlantUML</span></button>
+        </div>
+        <pre class="export-preview" id="export-preview">Generazione in corso…</pre>
+        <p class="export-note" id="export-note"></p>
+      </div>
+      <div class="modal-foot">
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" data-modal-close>Chiudi</button>
+        <button class="btn btn-outline" id="export-copy">${icon("copy", 15)}<span>Copia</span></button>
+        <button class="btn btn-primary" id="export-save">${icon("download", 15)}<span>Salva file…</span></button>
+      </div>
+    </div>`);
+
+  const preview = modal.backdrop.querySelector("#export-preview");
+  const note = modal.backdrop.querySelector("#export-note");
+  let latestRequest = 0;
+  let lastText = "";
+
+  const load = async () => {
+    const request = ++latestRequest;
+    preview.textContent = "Generazione in corso…";
+    note.textContent = "";
+    try {
+      const text = await api.exportDiagram(S.diagram, format);
+      if (request !== latestRequest) return;
+      lastText = text;
+      preview.textContent = text;
+      note.textContent = format === "mermaid"
+        ? "Mermaid è ideale per documentazione, GitHub e wiki. Il layout grafico FlexUML non viene trasferito."
+        : "PlantUML produce diagrammi completi lato server o con l'estensione PlantUML. Il layout grafico FlexUML non viene trasferito.";
+    } catch (error) {
+      if (request !== latestRequest) return;
+      lastText = "";
+      preview.textContent = `// Errore di esportazione\n${String(error)}`;
+      note.textContent = "Correggi il diagramma e riprova.";
+    }
+  };
+
+  modal.backdrop.querySelectorAll("[data-format]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      format = btn.dataset.format;
+      modal.backdrop.querySelectorAll("[data-format]").forEach((b) => b.classList.toggle("active", b === btn));
+      load();
+    });
+  });
+  modal.backdrop.querySelectorAll("[data-modal-close]").forEach((btn) => btn.addEventListener("click", () => modal.close()));
+  modal.backdrop.querySelector("#export-copy").addEventListener("click", async () => {
+    if (!lastText) { toast("Nessun contenuto da copiare", "error"); return; }
+    const ok = await copyToClipboard(lastText);
+    toast(ok ? "Codice copiato negli appunti" : "Impossibile copiare negli appunti", ok ? "success" : "error");
+  });
+  modal.backdrop.querySelector("#export-save").addEventListener("click", async () => {
+    if (!lastText) { toast("Nessun contenuto da salvare", "error"); return; }
+    try {
+      const path = await chooseSavePath(exportDefaultName(format), format);
+      if (!path) return;
+      const saved = await api.saveExportFile(path, S.diagram, format);
+      toast(`Esportato in ${fileNameOf(saved)}`, "success");
+    } catch (error) {
+      toast(String(error), "error");
+    }
+  });
+  load();
+}
+
+// ---------------------------------------------------------------------------
+// Event wiring
+// ---------------------------------------------------------------------------
+
+function onTitleFocus() {
+  titleSnapshot = snapshotDiagram();
+  delete els.docTitle.dataset.undoPushed;
+}
+
+function onTitleInput() {
+  if (!S.diagram) return;
+  if (titleSnapshot && !els.docTitle.dataset.undoPushed) {
+    pushUndoSnapshot(titleSnapshot);
+    els.docTitle.dataset.undoPushed = "1";
+  }
+  S.diagram.title = els.docTitle.value;
+  markDirty();
+  scheduleMdRefresh();
+}
+
+function wireEvents() {
+  // Welcome
+  els.welcomeGrid.addEventListener("click", (event) => {
+    const newBtn = event.target.closest("[data-new-kind]");
+    if (newBtn) { openNew(newBtn.dataset.newKind, { example: false }); return; }
+    const exampleBtn = event.target.closest("[data-example-kind]");
+    if (exampleBtn) { openNew(exampleBtn.dataset.exampleKind, { example: true }); return; }
+    const card = event.target.closest(".dcard");
+    if (!card) return;
+    const title = card.querySelector(".dcard-title")?.textContent || "";
+    if (title) openNew(card.dataset.kind, { example: false });
+  });
+  els.recentList.addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-recent-path]");
+    if (chip) openRecent(chip.dataset.recentPath);
+  });
+  els.welcomeOpen.addEventListener("click", () => openFileFlow());
+  els.welcomeTheme.addEventListener("click", () => toggleTheme());
+
+  // Topbar
+  els.btnHome.addEventListener("click", () => goHome());
+  els.btnNew.addEventListener("click", () => openNewModal());
+  els.btnOpen.addEventListener("click", () => openFileFlow());
+  els.btnSave.addEventListener("click", () => saveFileFlow(false));
+  els.btnExport.addEventListener("click", () => openExportModal());
+  els.btnUndo.addEventListener("click", () => undo());
+  els.btnRedo.addEventListener("click", () => redo());
+  els.btnTheme.addEventListener("click", () => toggleTheme());
+  els.docTitle.addEventListener("focus", onTitleFocus);
+  els.docTitle.addEventListener("input", onTitleInput);
+  els.docTitle.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); els.docTitle.blur(); }
+  });
+  els.docTitle.addEventListener("blur", () => { titleSnapshot = null; });
+
+  // Palette
+  els.paletteElements.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-add-kind]");
+    if (item) addElement(item.dataset.addKind, null);
+  });
+  els.paletteElements.addEventListener("dragstart", (event) => {
+    const item = event.target.closest("[data-add-kind]");
+    if (!item) return;
+    const kind = item.dataset.addKind;
+    S.draggingPaletteKind = kind;
+    try {
+      event.dataTransfer.setData("application/x-flexuml-element", kind);
+      event.dataTransfer.setData("text/plain", kind);
+      event.dataTransfer.effectAllowed = "copy";
+    } catch { /* ignore */ }
+  });
+  els.paletteElements.addEventListener("dragend", () => { S.draggingPaletteKind = null; });
+  els.paletteRelations.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-rel-kind]");
+    if (item) activateRelation(item.dataset.relKind);
+  });
+
+  // Canvas
+  els.canvas.addEventListener("pointerdown", onCanvasPointerDown);
+  els.canvas.addEventListener("wheel", onCanvasWheel, { passive: false });
+  els.canvas.addEventListener("dragover", onCanvasDragOver);
+  els.canvas.addEventListener("drop", onCanvasDrop);
+  els.canvas.addEventListener("dblclick", onCanvasDoubleClick);
+  els.canvasWrap.addEventListener("wheel", (event) => { if (event.target === els.canvasWrap) onCanvasWheel(event); }, { passive: false });
+  els.connectBanner.addEventListener("click", (event) => {
+    if (event.target.closest("#connect-cancel")) {
+      cancelConnect();
+      renderRelationsPalette();
+    }
+  });
+
+  // Zoom
+  els.zoomIn.addEventListener("click", () => zoomBy(1.2));
+  els.zoomOut.addEventListener("click", () => zoomBy(1 / 1.2));
+  els.zoomFit.addEventListener("click", () => fitView());
+
+  // Tabs
+  els.tabs.forEach((btn) => btn.addEventListener("click", () => setActiveTab(btn.dataset.tab)));
+
+  // Markdown tab
+  els.mdEditor.addEventListener("input", () => {
+    S.mdDirty = true;
+    mdToken += 1;
+    hideMdError();
+  });
+  els.mdEditor.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      applyMarkdownFromEditor();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      const start = els.mdEditor.selectionStart;
+      const end = els.mdEditor.selectionEnd;
+      els.mdEditor.value = `${els.mdEditor.value.slice(0, start)}  ${els.mdEditor.value.slice(end)}`;
+      els.mdEditor.selectionStart = els.mdEditor.selectionEnd = start + 2;
+      S.mdDirty = true;
+    }
+  });
+  els.mdApply.addEventListener("click", () => applyMarkdownFromEditor());
+  els.mdRefresh.addEventListener("click", () => refreshMarkdownFromDiagram({ force: true }).then(() => toast("Markdown rigenerato dal diagramma", "info")));
+  els.mdCopy.addEventListener("click", async () => {
+    const ok = await copyToClipboard(els.mdEditor.value);
+    toast(ok ? "Markdown copiato negli appunti" : "Impossibile copiare negli appunti", ok ? "success" : "error");
+  });
+
+  // Global
+  window.addEventListener("pointermove", onWindowPointerMove);
+  window.addEventListener("pointerup", onWindowPointerUp);
+  window.addEventListener("pointercancel", onWindowPointerUp);
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", () => {
+    spacePressed = false;
+    els.canvas.classList.remove("pan-mode");
+  });
+  window.addEventListener("resize", () => requestRender());
+  window.addEventListener("beforeunload", (event) => {
+    if (S.dirty && S.screen === "editor") {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+
+function handleHashRoute() {
+  const hash = (location.hash || "").replace(/^#/, "").trim();
+  if (!hash) return false;
+  const [route, arg] = hash.split("/");
+  const kind = decodeURIComponent(arg || "");
+  if (!kind || !S.kindMap[kind]) return false;
+  if (route === "example") {
+    openNew(kind, { example: true }).then(() => {
+      if (location.hash.includes("markdown")) setActiveTab("markdown");
+    });
+    return true;
+  }
+  if (route === "new") { openNew(kind, { example: false }); return true; }
+  return false;
+}
+
+async function boot() {
+  const storedTheme = localStorage.getItem("flexuml.theme");
+  const preferred = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  applyTheme(storedTheme || preferred);
+  applyIcons(document);
+  wireEvents();
+
+  try {
+    const catalog = await api.getCatalog();
+    S.catalog = catalog;
+    for (const spec of catalog.diagrams || []) {
+      S.kindMap[spec.id] = spec;
+      for (const el of spec.elements || []) S.elementSpecs[el.id] = el;
+      for (const rel of spec.relationships || []) S.relSpecs[rel.id] = rel;
+    }
+  } catch (error) {
+    toast(`Impossibile caricare il catalogo: ${String(error)}`, "error");
+  }
+
+  renderWelcome();
+  renderRecent();
+  updateUndoButtons();
+  updateZoomLabel();
+  renderCanvas();
+  applyIcons(document);
+
+  // Debug / automation hooks (used by headless UI checks)
+  window.__flexuml = {
+    state: () => S,
+    open: (kind, example = true) => openNew(kind, { example }),
+    select: (id) => selectElement(id),
+    setTab: (tab) => setActiveTab(tab),
+    openExport: () => openExportModal(),
+    save: () => saveFileFlow(false),
+  };
+
+  if (!handleHashRoute() && runtime.isTauri) {
+    // Desktop: start from the welcome screen.
+  }
+  if (!runtime.isTauri) {
+    document.documentElement.dataset.runtime = "mock";
+  }
+}
+
+boot();

@@ -1,0 +1,1182 @@
+{
+  "diagrams": [
+    {
+      "defaultRelationship": "association",
+      "description": "Classi, interfacce, enum e relazioni strutturali.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "NuovaClasse",
+          "height": 150.0,
+          "id": "class",
+          "label": "Classe",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Interfaccia",
+          "height": 130.0,
+          "id": "interface",
+          "label": "Interfaccia",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "ClasseAstratta",
+          "height": 150.0,
+          "id": "abstract_class",
+          "label": "Classe astratta",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Enumerazione",
+          "height": 140.0,
+          "id": "enum",
+          "label": "Enumerazione",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "class",
+      "label": "Diagramma delle classi",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "directed_association",
+          "label": "Associazione direzionata"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "aggregation",
+          "label": "Aggregazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "composition",
+          "label": "Composizione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "generalization",
+          "label": "Generalizzazione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "realization",
+          "label": "Realizzazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "«use»",
+          "id": "usage",
+          "label": "Uso"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "link",
+      "description": "Istanze e link in un momento specifico.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "nuovoOggetto",
+          "height": 140.0,
+          "id": "object",
+          "label": "Oggetto",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "object",
+      "label": "Diagramma degli oggetti",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "link",
+          "label": "Link"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "association",
+      "description": "Componenti, interfacce fornite/richieste e dipendenze.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Componente",
+          "height": 100.0,
+          "id": "component",
+          "label": "Componente",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Interfaccia",
+          "height": 96.0,
+          "id": "provided_interface",
+          "label": "Interfaccia fornita",
+          "width": 110.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Interfaccia",
+          "height": 96.0,
+          "id": "required_interface",
+          "label": "Interfaccia richiesta",
+          "width": 110.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "porta",
+          "height": 54.0,
+          "id": "port",
+          "label": "Porta",
+          "width": 54.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Artefatto",
+          "height": 90.0,
+          "id": "artifact",
+          "label": "Artefatto",
+          "width": 180.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "component",
+      "label": "Diagramma dei componenti",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "composition",
+          "label": "Composizione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "realization",
+          "label": "Realizzazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "«use»",
+          "id": "usage",
+          "label": "Uso"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "connector",
+          "label": "Connettore"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "connector",
+      "description": "Classificatori strutturati, parti, porte e connettori.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Classificatore",
+          "height": 200.0,
+          "id": "structured_classifier",
+          "label": "Classificatore strutturato",
+          "width": 300.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "parte",
+          "height": 110.0,
+          "id": "part",
+          "label": "Parte",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "porta",
+          "height": 54.0,
+          "id": "port",
+          "label": "Porta",
+          "width": 54.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "composite",
+      "label": "Struttura composita",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "connector",
+          "label": "Connettore"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "«use»",
+          "id": "usage",
+          "label": "Uso"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "dependency",
+      "description": "Pacchetti e dipendenze tra gruppi di elementi.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Pacchetto",
+          "height": 120.0,
+          "id": "package",
+          "label": "Pacchetto",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "NuovaClasse",
+          "height": 150.0,
+          "id": "class",
+          "label": "Classe",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "package",
+      "label": "Diagramma dei pacchetti",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«import»",
+          "id": "import",
+          "label": "Import"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«access»",
+          "id": "access",
+          "label": "Accesso"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«merge»",
+          "id": "merge",
+          "label": "Merge"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "realization",
+          "label": "Realizzazione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "generalization",
+          "label": "Generalizzazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "association",
+      "description": "Nodi, dispositivi, artefatti e percorsi di comunicazione.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nodo",
+          "height": 130.0,
+          "id": "node",
+          "label": "Nodo",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Dispositivo",
+          "height": 140.0,
+          "id": "device",
+          "label": "Dispositivo",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Ambiente",
+          "height": 130.0,
+          "id": "execution_environment",
+          "label": "Ambiente di esecuzione",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Artefatto",
+          "height": 90.0,
+          "id": "artifact",
+          "label": "Artefatto",
+          "width": 180.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Componente",
+          "height": 100.0,
+          "id": "component",
+          "label": "Componente",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "deployment",
+      "label": "Diagramma di deployment",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "communication_path",
+          "label": "Percorso di comunicazione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«deploy»",
+          "id": "deployment",
+          "label": "Deployment"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«manifest»",
+          "id": "manifest",
+          "label": "Manifest"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "extension",
+      "description": "Profili, stereotipi e metaclassi per estendere UML.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Profilo",
+          "height": 110.0,
+          "id": "profile",
+          "label": "Profilo",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Stereotipo",
+          "height": 140.0,
+          "id": "stereotype",
+          "label": "Stereotipo",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Metaclasse",
+          "height": 120.0,
+          "id": "metaclass",
+          "label": "Metaclasse",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "NuovaClasse",
+          "height": 150.0,
+          "id": "class",
+          "label": "Classe",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Pacchetto",
+          "height": 120.0,
+          "id": "package",
+          "label": "Pacchetto",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "profile",
+      "label": "Diagramma dei profili",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "extension",
+          "label": "Estensione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "generalization",
+          "label": "Generalizzazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "composition",
+          "label": "Composizione"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "association",
+      "description": "Attori, casi d'uso e confine del sistema.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Attore",
+          "height": 120.0,
+          "id": "actor",
+          "label": "Attore",
+          "width": 90.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Caso d'uso",
+          "height": 84.0,
+          "id": "use_case",
+          "label": "Caso d'uso",
+          "width": 200.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Sistema",
+          "height": 340.0,
+          "id": "system_boundary",
+          "label": "Confine del sistema",
+          "width": 480.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "usecase",
+      "label": "Diagramma dei casi d'uso",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Associazione"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«include»",
+          "id": "include",
+          "label": "Include"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«extend»",
+          "id": "extend",
+          "label": "Extend"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "generalization",
+          "label": "Generalizzazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "flow",
+      "description": "Azioni, decisioni, fork/join, partizioni e flussi.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Azione",
+          "height": 70.0,
+          "id": "action",
+          "label": "Azione",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 34.0,
+          "id": "initial_node",
+          "label": "Nodo iniziale",
+          "width": 34.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 40.0,
+          "id": "final_node",
+          "label": "Nodo finale",
+          "width": 40.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 40.0,
+          "id": "flow_final_node",
+          "label": "Fine flusso",
+          "width": 40.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 70.0,
+          "id": "decision_node",
+          "label": "Decisione",
+          "width": 70.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 70.0,
+          "id": "merge_node",
+          "label": "Merge",
+          "width": 70.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 12.0,
+          "id": "fork_node",
+          "label": "Fork",
+          "width": 120.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 12.0,
+          "id": "join_node",
+          "label": "Join",
+          "width": 120.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Oggetto",
+          "height": 70.0,
+          "id": "object_node",
+          "label": "Nodo oggetto",
+          "width": 190.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Partizione",
+          "height": 320.0,
+          "id": "partition",
+          "label": "Partizione",
+          "width": 420.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Segnale",
+          "height": 70.0,
+          "id": "send_signal",
+          "label": "Invio segnale",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Evento",
+          "height": 70.0,
+          "id": "accept_event",
+          "label": "Attesa evento",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "activity",
+      "label": "Diagramma di attività",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "flow",
+          "label": "Flusso di controllo"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "object_flow",
+          "label": "Flusso di oggetti"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "transition",
+      "description": "Stati, pseudostati e transizioni con guardie.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Stato",
+          "height": 92.0,
+          "id": "state",
+          "label": "Stato",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "StatoComposto",
+          "height": 130.0,
+          "id": "composite_state",
+          "label": "Stato composto",
+          "width": 240.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 32.0,
+          "id": "initial_pseudo",
+          "label": "Stato iniziale",
+          "width": 32.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 40.0,
+          "id": "final_state",
+          "label": "Stato finale",
+          "width": 40.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 66.0,
+          "id": "choice_pseudo",
+          "label": "Scelta",
+          "width": 66.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 12.0,
+          "id": "fork_bar",
+          "label": "Fork",
+          "width": 120.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 12.0,
+          "id": "join_bar",
+          "label": "Join",
+          "width": 120.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "H",
+          "height": 40.0,
+          "id": "history_pseudo",
+          "label": "Storia",
+          "width": 40.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "state",
+      "label": "Macchina a stati",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "transition",
+          "label": "Transizione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dipendenza"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "message_sync",
+      "description": "Lifeline e messaggi ordinati nel tempo.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Oggetto",
+          "height": 420.0,
+          "id": "lifeline",
+          "label": "Lifeline",
+          "width": 170.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Attore",
+          "height": 420.0,
+          "id": "actor_lifeline",
+          "label": "Attore",
+          "width": 110.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": ":Boundary",
+          "height": 420.0,
+          "id": "boundary_lifeline",
+          "label": "Boundary",
+          "width": 150.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": ":Control",
+          "height": 420.0,
+          "id": "control_lifeline",
+          "label": "Control",
+          "width": 150.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": ":Entity",
+          "height": 420.0,
+          "id": "entity_lifeline",
+          "label": "Entity",
+          "width": 150.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Condizione",
+          "height": 220.0,
+          "id": "fragment",
+          "label": "Frammento combinato",
+          "width": 420.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "sequence",
+      "label": "Diagramma di sequenza",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "message_sync",
+          "label": "Messaggio sincrono"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "message_async",
+          "label": "Messaggio asincrono"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "message_reply",
+          "label": "Risposta"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "«create»",
+          "id": "message_create",
+          "label": "Creazione"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "«destroy»",
+          "id": "message_destroy",
+          "label": "Distruzione"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "link",
+      "description": "Oggetti collegati con messaggi numerati.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "nuovoOggetto",
+          "height": 140.0,
+          "id": "object",
+          "label": "Oggetto",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Attore",
+          "height": 120.0,
+          "id": "actor",
+          "label": "Attore",
+          "width": 90.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "communication",
+      "label": "Diagramma di comunicazione",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "link",
+          "label": "Link"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "control_flow",
+      "description": "Flussi di controllo tra interazioni e decisioni.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 34.0,
+          "id": "initial_node",
+          "label": "Nodo iniziale",
+          "width": 34.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 40.0,
+          "id": "final_node",
+          "label": "Nodo finale",
+          "width": 40.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "ref: Interazione",
+          "height": 100.0,
+          "id": "interaction_use",
+          "label": "Uso di interazione",
+          "width": 240.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 70.0,
+          "id": "decision_node",
+          "label": "Decisione",
+          "width": 70.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 12.0,
+          "id": "fork_node",
+          "label": "Fork",
+          "width": 120.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 12.0,
+          "id": "join_node",
+          "label": "Join",
+          "width": 120.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Azione",
+          "height": 70.0,
+          "id": "action",
+          "label": "Azione",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "interaction-overview",
+      "label": "Panoramica delle interazioni",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "control_flow",
+          "label": "Flusso di controllo"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "timing_transition",
+      "description": "Linee temporali e stati nel tempo.",
+      "elements": [
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Linea",
+          "height": 64.0,
+          "id": "timing_lifeline",
+          "label": "Linea temporale",
+          "width": 620.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Stato",
+          "height": 44.0,
+          "id": "timing_state",
+          "label": "Stato nel tempo",
+          "width": 150.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Nota",
+          "height": 100.0,
+          "id": "note",
+          "label": "Nota",
+          "width": 200.0
+        }
+      ],
+      "id": "timing",
+      "label": "Diagramma di timing",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "timing_transition",
+          "label": "Transizione di stato"
+        }
+      ]
+    }
+  ],
+  "elementCount": 52,
+  "format": 1,
+  "relationshipCount": 29
+}
