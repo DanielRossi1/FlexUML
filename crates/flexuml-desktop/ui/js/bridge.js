@@ -40,6 +40,8 @@ export const api = {
   encodeMarkdown: (diagram) => invoke("encode_markdown", { diagram }),
   parseMarkdown: (markdown) => invoke("parse_markdown", { markdown }),
   openDocument: (path) => invoke("open_document", { path }),
+  importMermaid: (source, markdown) => invoke("import_mermaid", { source, markdown }),
+  importMermaidFile: (path) => invoke("import_mermaid_file", { path }),
   saveDocument: (path, diagram) => invoke("save_document", { path, diagram }),
   exportDiagram: (diagram, format) => invoke("export_diagram", { diagram, format }),
   exportDiagramBytes: (diagram, format) => invoke("export_diagram_bytes", { diagram, format }),
@@ -95,6 +97,21 @@ export async function chooseOpenPath() {
     return selected.path || String(selected);
   }
   return mockOpenDialog();
+}
+
+export async function chooseImportPath() {
+  if (tauriDialog && tauriDialog.open) {
+    const selected = await tauriDialog.open({
+      multiple: false,
+      title: "Import Mermaid file",
+      filters: [{ name: "Mermaid", extensions: ["mmd", "mermaid", "md", "markdown"] }],
+    });
+    if (!selected) return null;
+    if (typeof selected === "string") return selected;
+    if (Array.isArray(selected)) return selected[0] || null;
+    return selected.path || String(selected);
+  }
+  throw new Error("File import is available in the desktop app; paste the Mermaid source instead.");
 }
 
 export async function chooseSavePath(defaultName, kind = "document") {

@@ -416,3 +416,26 @@ pub struct DocumentPollDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedDiagramDto {
+    pub label: String,
+    pub diagram: DiagramDto,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportIssueDto {
+    pub block: String,
+    pub line: usize,
+    pub message: String,
+    pub fatal: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReportDto {
+    pub diagrams: Vec<ImportedDiagramDto>,
+    pub issues: Vec<ImportIssueDto>,
+}

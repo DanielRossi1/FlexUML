@@ -1,0 +1,542 @@
+//! `flowchart` / `graph` sources. A diagram with decision (`{}`) or circle
+//! nodes becomes an activity diagram; any other flowchart becomes a generic
+//! graph. Subgraphs become partitions (activity) or graph groups (graph).
+
+use std::collections::BTreeMap;
+
+use flexuml_domain::{DiagramKind, Element, LayoutDirection, Relationship};
+
+use crate::common::{first_word, split_top, unquote, Failure, Ids, Line, Outcome, Parse};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Plain,
+    Box,
+    Round,
+    Stadium,
+    Subroutine,
+    Cylinder,
+    Circle,
+    DoubleCircle,
+    Diamond,
+    Hexagon,
+    Asymmetric,
+    Parallelogram,
+    Trapezoid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Normal,
+    Dotted,
+    Thick,
+}
+
+#[derive(Debug, Clone)]
+struct Term {
+    key: String,
+    shape: Shape,
+    label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Op {
+    style: Style,
+    head: bool,
+    label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Node {
+    key: String,
+    shape: Shape,
+    label: String,
+    parent: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Edge {
+    from: String,
+    to: String,
+    op: Op,
+}
+
+#[derive(Debug, Clone)]
+struct Group {
+    key: String,
+    label: String,
+    parent: Option<String>,
+}
+
+#[derive(Default)]
+struct Graph {
+    nodes: Vec<Node>,
+    node_index: BTreeMap<String, usize>,
+    edges: Vec<Edge>,
+    groups: Vec<Group>,
+    group_index: BTreeMap<String, usize>,
+    /// Open subgraphs: (group key, line where it was opened).
+    stack: Vec<(String, usize)>,
+}
+
+pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
+    let header = &lines[0];
+    let mut words = header.text.split_whitespace().skip(1);
+    let direction = match words.next() {
+        None | Some("TD") | Some("TB") | Some("BT") => LayoutDirection::TopToBottom,
+        Some("LR") | Some("RL") => LayoutDirection::LeftToRight,
+        Some(other) => {
+            return Err(Failure::new(
+                header.no,
+                format!("unknown flowchart direction `{other}`"),
+            ))
+        }
+    };
+
+    let mut graph = Graph::default();
+    let mut outcome_warnings = Vec::new();
+    for line in &lines[1..] {
+        let text = line.text.trim().trim_end_matches(';').trim();
+        let (word, rest) = first_word(text);
+        match word {
+            "" => {}
+            "subgraph" => graph.open_group(rest, line.no),
+            "end" => {
+                if graph.stack.pop().is_none() {
+                    return Err(Failure::new(line.no, "`end` without an open subgraph"));
+                }
+            }
+            "direction" => {}
+            "classDef" | "class" | "style" | "linkStyle" | "click" | "accTitle" | "accDescr" => {
+                outcome_warnings.push(Failure::new(
+                    line.no,
+                    format!("`{word}` is not supported and was ignored"),
+                ));
+            }
+            _ => graph.statement(text, line.no)?,
+        }
+    }
+    if let Some((_, opened)) = graph.stack.last() {
+        return Err(Failure::new(*opened, "subgraph is never closed with `end`"));
+    }
+    if graph.nodes.is_empty() {
+        return Err(Failure::new(header.no, "flowchart contains no nodes"));
+    }
+
+    let mut outcome = build(&graph, direction);
+    outcome.warnings.extend(outcome_warnings);
+    Ok(outcome)
+}
+
+impl Graph {
+    fn open_group(&mut self, rest: &str, no: usize) {
+        let (key, label) = if let (Some(open), true) = (rest.find('['), rest.ends_with(']')) {
+            let key = rest[..open].trim();
+            let label = unquote(&rest[open + 1..rest.len() - 1]);
+            (key.to_owned(), label)
+        } else if rest.starts_with('"') {
+            let label = unquote(rest);
+            (label.clone(), label)
+        } else {
+            (rest.trim().to_owned(), rest.trim().to_owned())
+        };
+        let key = if key.is_empty() {
+            format!("subgraph{no}")
+        } else {
+            key
+        };
+        let label = if label.is_empty() { key.clone() } else { label };
+        let full = format!("#{key}");
+        if !self.group_index.contains_key(&full) {
+            self.group_index.insert(full.clone(), self.groups.len());
+            let parent = self.stack.last().map(|(open, _)| open.clone());
+            self.groups.push(Group {
+                key: full.clone(),
+                label,
+                parent,
+            });
+        }
+        self.stack.push((full, no));
+    }
+
+    fn statement(&mut self, text: &str, no: usize) -> Parse<()> {
+        let (segments, ops) = split_statement(text, no)?;
+        let mut groups: Vec<Vec<Term>> = Vec::new();
+        for segment in &segments {
+            let mut terms = Vec::new();
+            for raw in split_top(segment, '&') {
+                if raw.is_empty() {
+                    return Err(Failure::new(no, "missing node before or after an edge"));
+                }
+                terms.push(parse_term(&raw, no)?);
+            }
+            groups.push(terms);
+        }
+        for group in &groups {
+            for term in group {
+                self.define(term);
+            }
+        }
+        for (index, op) in ops.into_iter().enumerate() {
+            for from in &groups[index] {
+                for to in &groups[index + 1] {
+                    self.edges.push(Edge {
+                        from: from.key.clone(),
+                        to: to.key.clone(),
+                        op: op.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn define(&mut self, term: &Term) {
+        if let Some(&index) = self.node_index.get(&term.key) {
+            let node = &mut self.nodes[index];
+            if term.shape != Shape::Plain {
+                node.shape = term.shape;
+                if let Some(label) = &term.label {
+                    node.label = label.clone();
+                }
+            }
+            return;
+        }
+        let label = term.label.clone().unwrap_or_else(|| term.key.clone());
+        self.node_index.insert(term.key.clone(), self.nodes.len());
+        self.nodes.push(Node {
+            key: term.key.clone(),
+            shape: term.shape,
+            label,
+            parent: self.stack.last().map(|(open, _)| open.clone()),
+        });
+    }
+}
+
+/// Splits a statement into node groups and the operators between them.
+fn split_statement(text: &str, no: usize) -> Parse<(Vec<String>, Vec<Op>)> {
+    let mut segments = Vec::new();
+    let mut ops = Vec::new();
+    let mut quoted = false;
+    let mut depth: i32 = 0;
+    let mut segment_start = 0usize;
+    let mut index = 0usize;
+    while index < text.len() {
+        let Some(ch) = text[index..].chars().next() else {
+            break;
+        };
+        if ch == '"' {
+            quoted = !quoted;
+            index += 1;
+            continue;
+        }
+        if quoted {
+            index += ch.len_utf8();
+            continue;
+        }
+        if depth == 0 {
+            if let Some((length, mut op)) = match_arrow(&text[index..]) {
+                segments.push(text[segment_start..index].trim().to_owned());
+                let mut next = index + length;
+                let after = &text[next..];
+                let trimmed = after.trim_start();
+                if let Some(label_rest) = trimmed.strip_prefix('|') {
+                    let Some(end) = label_rest.find('|') else {
+                        return Err(Failure::new(no, "unterminated `|label|` on an edge"));
+                    };
+                    op.label = Some(unquote(&label_rest[..end]));
+                    next = text.len() - label_rest[end + 1..].len();
+                }
+                ops.push(op);
+                index = next;
+                segment_start = next;
+                continue;
+            }
+        }
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+        index += ch.len_utf8();
+    }
+    segments.push(text[segment_start..].trim().to_owned());
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(Failure::new(no, "edge without a node on one side"));
+    }
+    Ok((segments, ops))
+}
+
+/// Recognises an edge operator at the start of `rest`. Returns the number of
+/// bytes consumed and the operator (label included for `-- text -->` forms).
+fn match_arrow(rest: &str) -> Option<(usize, Op)> {
+    let lead = usize::from(rest.starts_with('<'));
+    let body = &rest[lead..];
+    if body.starts_with("-- ") || body.starts_with("--\t") {
+        return labelled(rest, lead, 2, &["-->", "---"], Style::Normal);
+    }
+    if body.starts_with("-. ") {
+        return labelled(rest, lead, 2, &[".->", ".-"], Style::Dotted);
+    }
+    if body.starts_with("== ") {
+        return labelled(rest, lead, 2, &["==>", "==="], Style::Thick);
+    }
+    if body.starts_with("-.->") {
+        return Some((lead + 4, plain(true, Style::Dotted)));
+    }
+    if body.starts_with("-.-") {
+        return Some((lead + 3, plain(false, Style::Dotted)));
+    }
+    let dashes = body.chars().take_while(|ch| *ch == '-').count();
+    if dashes >= 2 {
+        let after = &body[dashes..];
+        if after.starts_with('>') {
+            return Some((lead + dashes + 1, plain(true, Style::Normal)));
+        }
+        if after.starts_with('o') || after.starts_with('x') {
+            return Some((lead + dashes + 1, plain(true, Style::Normal)));
+        }
+        if dashes >= 3 {
+            return Some((lead + dashes, plain(false, Style::Normal)));
+        }
+    }
+    let equals = body.chars().take_while(|ch| *ch == '=').count();
+    if equals >= 2 {
+        let after = &body[equals..];
+        if after.starts_with('>') {
+            return Some((lead + equals + 1, plain(true, Style::Thick)));
+        }
+        if equals >= 3 {
+            return Some((lead + equals, plain(false, Style::Thick)));
+        }
+    }
+    None
+}
+
+fn plain(head: bool, style: Style) -> Op {
+    Op {
+        style,
+        head,
+        label: None,
+    }
+}
+
+fn labelled(
+    rest: &str,
+    lead: usize,
+    opener: usize,
+    closers: &[&str],
+    style: Style,
+) -> Option<(usize, Op)> {
+    let body = &rest[lead + opener..];
+    let mut best: Option<(usize, &str)> = None;
+    for closer in closers {
+        if let Some(position) = body.find(closer) {
+            if best.is_none_or(|(current, _)| position < current) {
+                best = Some((position, closer));
+            }
+        }
+    }
+    let (position, closer) = best?;
+    let label = body[..position].trim();
+    if label.is_empty() {
+        return None;
+    }
+    let head = closer.ends_with('>');
+    let consumed = lead + opener + position + closer.len();
+    Some((
+        consumed,
+        Op {
+            style,
+            head,
+            label: Some(unquote(label)),
+        },
+    ))
+}
+
+fn parse_term(raw: &str, no: usize) -> Parse<Term> {
+    let text = raw.split(":::").next().unwrap_or("").trim();
+    let end = text
+        .find(|ch: char| matches!(ch, '[' | '(' | '{' | '>') || ch.is_whitespace())
+        .unwrap_or(text.len());
+    let key = text[..end].trim();
+    if key.is_empty() {
+        return Err(Failure::new(no, format!("missing node id in `{raw}`")));
+    }
+    let rest = text[end..].trim();
+    if rest.is_empty() {
+        return Ok(Term {
+            key: key.to_owned(),
+            shape: Shape::Plain,
+            label: None,
+        });
+    }
+    const OPENERS: &[(&str, &str, Shape)] = &[
+        ("(((", ")))", Shape::DoubleCircle),
+        ("((", "))", Shape::Circle),
+        ("([", "])", Shape::Stadium),
+        ("[[", "]]", Shape::Subroutine),
+        ("[(", ")]", Shape::Cylinder),
+        ("{{", "}}", Shape::Hexagon),
+        ("[/", "/]", Shape::Parallelogram),
+        ("[/", "\\]", Shape::Trapezoid),
+        ("[\\", "\\]", Shape::Parallelogram),
+        ("[\\", "/]", Shape::Trapezoid),
+        ("[", "]", Shape::Box),
+        ("(", ")", Shape::Round),
+        ("{", "}", Shape::Diamond),
+        (">", "]", Shape::Asymmetric),
+    ];
+    for (open, close, shape) in OPENERS {
+        if rest.len() >= open.len() + close.len() && rest.starts_with(open) && rest.ends_with(close)
+        {
+            let inner = &rest[open.len()..rest.len() - close.len()];
+            return Ok(Term {
+                key: key.to_owned(),
+                shape: *shape,
+                label: Some(unquote(inner)),
+            });
+        }
+    }
+    Err(Failure::new(
+        no,
+        format!("malformed node `{raw}` (unsupported or unbalanced shape)"),
+    ))
+}
+
+/// Node ids that the Mermaid exporter writes for the activity pseudo-nodes.
+const ACTIVITY_IDS: &[&str] = &[
+    "initial_node",
+    "final_node",
+    "flow_final_node",
+    "decision_node",
+    "merge_node",
+    "fork_node",
+    "join_node",
+    "object_node",
+];
+
+fn build(graph: &Graph, direction: LayoutDirection) -> Outcome {
+    let activity = graph.nodes.iter().any(|node| {
+        matches!(
+            node.shape,
+            Shape::Diamond | Shape::Circle | Shape::DoubleCircle
+        )
+    });
+    let kind = if activity {
+        DiagramKind::Activity
+    } else {
+        DiagramKind::Graph
+    };
+    let mut outcome = Outcome::new(kind);
+    outcome.direction = Some(direction);
+    let mut ids = Ids::default();
+    let mut element_of: BTreeMap<String, String> = BTreeMap::new();
+
+    let (group_kind, node_kind) = if activity {
+        ("partition", "action")
+    } else {
+        ("graph_group", "graph_node")
+    };
+    for group in &graph.groups {
+        let id = ids.element(&group.key);
+        element_of.insert(group.key.clone(), id.clone());
+        let mut element = Element::with_catalog_size(id, group_kind, group.label.clone(), 0.0, 0.0);
+        element.parent = group
+            .parent
+            .as_ref()
+            .and_then(|parent| element_of.get(parent).cloned());
+        outcome.diagram.push_element(element);
+    }
+
+    let mut degree: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for edge in &graph.edges {
+        degree.entry(edge.from.as_str()).or_default().1 += 1;
+        degree.entry(edge.to.as_str()).or_default().0 += 1;
+    }
+
+    for node in &graph.nodes {
+        let id = ids.element(&node.key);
+        element_of.insert(node.key.clone(), id.clone());
+        let (incoming, outgoing) = degree.get(node.key.as_str()).copied().unwrap_or((0, 0));
+        let (kind, name) = if activity {
+            activity_kind(node, incoming, outgoing)
+        } else {
+            (node_kind.to_owned(), node.label.clone())
+        };
+        let mut element = Element::with_catalog_size(id, kind.as_str(), name, 0.0, 0.0);
+        element.parent = node
+            .parent
+            .as_ref()
+            .and_then(|parent| element_of.get(parent).cloned());
+        if !activity {
+            if let Some(shape) = graph_shape(node.shape) {
+                element.props.insert("shape".to_owned(), shape.to_owned());
+            }
+        }
+        outcome.diagram.push_element(element);
+    }
+
+    for edge in &graph.edges {
+        let (Some(from), Some(to)) = (element_of.get(&edge.from), element_of.get(&edge.to)) else {
+            continue;
+        };
+        let kind = if activity {
+            "flow"
+        } else if edge.op.head {
+            "graph_edge"
+        } else {
+            "graph_link"
+        };
+        let mut relationship = Relationship::new(ids.fresh("rel"), kind, from.clone(), to.clone());
+        if let Some(label) = edge.op.label.as_ref().filter(|label| !label.is_empty()) {
+            relationship = relationship.with_label(label.clone());
+        }
+        match edge.op.style {
+            Style::Normal => {}
+            Style::Dotted => relationship = relationship.with_prop("style", "dotted"),
+            Style::Thick => relationship = relationship.with_prop("style", "thick"),
+        }
+        outcome.diagram.push_relationship(relationship);
+    }
+    outcome
+}
+
+fn graph_shape(shape: Shape) -> Option<&'static str> {
+    Some(match shape {
+        Shape::Plain | Shape::Box | Shape::Subroutine | Shape::Asymmetric => return None,
+        Shape::Round => "rounded",
+        Shape::Stadium => "pill",
+        Shape::Cylinder => "database",
+        Shape::Circle | Shape::DoubleCircle => "circle",
+        Shape::Diamond => "diamond",
+        Shape::Hexagon => "hexagon",
+        Shape::Parallelogram | Shape::Trapezoid => "parallelogram",
+    })
+}
+
+/// Chooses the activity element kind and display name for a node.
+fn activity_kind(node: &Node, incoming: usize, outgoing: usize) -> (String, String) {
+    let kind = match node.shape {
+        Shape::Diamond => "decision_node",
+        Shape::DoubleCircle => "final_node",
+        Shape::Circle if incoming == 0 => "initial_node",
+        Shape::Circle if outgoing == 0 => "final_node",
+        Shape::Plain if ACTIVITY_IDS.contains(&node.key.as_str()) => node.key.as_str(),
+        _ => "action",
+    };
+    // Pseudo-nodes whose label is only their identifier keep an empty name.
+    let unnamed = matches!(
+        kind,
+        "initial_node"
+            | "final_node"
+            | "flow_final_node"
+            | "merge_node"
+            | "fork_node"
+            | "join_node"
+    );
+    if unnamed && node.label == node.key {
+        return (kind.to_owned(), String::new());
+    }
+    (kind.to_owned(), node.label.clone())
+}

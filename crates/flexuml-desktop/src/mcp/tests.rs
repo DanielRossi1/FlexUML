@@ -1026,3 +1026,36 @@ async fn apply_batch_with_invalid_operation_leaves_document_unchanged() {
     assert_eq!(before["diagram"], after["diagram"]);
     assert_eq!(before["markdown"], after["markdown"]);
 }
+
+#[tokio::test]
+async fn import_mermaid_tool_returns_markdown_and_opens_first_diagram() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-import").await;
+
+    let (error, imported) = client
+        .call_tool(
+            "import_mermaid",
+            json!({"source": "flowchart LR\n  A[Web] --> B[(Store)]\n  B -->|sync| C[Cache]\n", "sync": false}),
+        )
+        .await;
+    assert!(!error, "{imported}");
+    let diagrams = imported["diagrams"].as_array().unwrap();
+    assert_eq!(diagrams.len(), 1);
+    assert_eq!(diagrams[0]["kind"], "graph");
+    assert!(diagrams[0]["markdown"].as_str().unwrap().contains("# "));
+
+    let (error, opened) = client
+        .call_tool(
+            "import_mermaid",
+            json!({"source": "sequenceDiagram\n  A->>B: hi\n", "open": true}),
+        )
+        .await;
+    assert!(!error, "{opened}");
+    assert_eq!(opened["diagram"]["kind"], "sequence");
+    assert_eq!(opened["validation"]["semanticValid"], true);
+
+    let (error, failed) = client
+        .call_tool("import_mermaid", json!({"source": "pie\n  title Pets\n"}))
+        .await;
+    assert!(error, "{failed}");
+}

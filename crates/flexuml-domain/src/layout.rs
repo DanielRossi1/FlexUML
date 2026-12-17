@@ -1417,6 +1417,7 @@ fn layout_sequence(diagram: &mut Diagram, options: &LayoutOptions) {
             }
         }
     }
+    place_sequence_timeline(diagram, row_y);
     // Keep child fragments inside their parent after resizing.
     let fragment_rects: Vec<(String, Option<String>)> = diagram
         .elements
@@ -1437,6 +1438,145 @@ fn layout_sequence(diagram: &mut Diagram, options: &LayoutOptions) {
             el.height = el.height.min((p.bottom() - 12.0 - el.y).max(60.0));
         }
     }
+}
+
+/// Places combined fragments along the message timeline and notes beside it.
+/// Message rows use the convention of the sequence exporter: the first row
+/// sits 122 units below the lifeline top and rows are 58 units apart.
+fn place_sequence_timeline(diagram: &mut Diagram, row_y: f64) {
+    const FIRST_ROW: f64 = 122.0;
+    const ROW_GAP: f64 = 58.0;
+    let lifelines: Vec<Rect> = diagram
+        .elements
+        .iter()
+        .filter(|el| {
+            matches!(
+                el.kind.as_str(),
+                "lifeline"
+                    | "actor_lifeline"
+                    | "boundary_lifeline"
+                    | "control_lifeline"
+                    | "entity_lifeline"
+            )
+        })
+        .map(Rect::of)
+        .collect();
+    let (Some(min_x), Some(max_x)) = (
+        lifelines.iter().map(|r| r.x).reduce(f64::min),
+        lifelines.iter().map(|r| r.right()).reduce(f64::max),
+    ) else {
+        return;
+    };
+    let rows: Vec<Option<String>> = diagram
+        .sorted_messages()
+        .into_iter()
+        .filter(|rel| {
+            matches!(
+                rel.kind.as_str(),
+                "message_sync"
+                    | "message_async"
+                    | "message_reply"
+                    | "message_create"
+                    | "message_destroy"
+            )
+        })
+        .map(|rel| rel.props.get("fragment").cloned())
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let row = |index: usize| row_y + FIRST_ROW + index as f64 * ROW_GAP;
+
+    let fragments: Vec<String> = diagram
+        .elements
+        .iter()
+        .filter(|el| el.kind.as_str() == "fragment")
+        .map(|el| el.id.clone())
+        .collect();
+    for fragment in fragments {
+        let indices: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, owner)| {
+                owner
+                    .as_deref()
+                    .is_some_and(|owner| is_within_fragment(diagram, owner, &fragment))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
+            continue;
+        };
+        let depth = fragment_depth(diagram, &fragment) as f64;
+        let inset = 14.0 * depth;
+        let top = row(first) - 44.0;
+        let bottom = row(last) + 30.0;
+        if let Some(el) = diagram.element_mut(&fragment) {
+            if !el.locked {
+                el.x = (min_x - 32.0 + inset).round();
+                el.width = (max_x - min_x + 64.0 - 2.0 * inset).max(120.0).round();
+                el.y = top.round();
+                el.height = (bottom - top).round();
+            }
+        }
+    }
+
+    let note_y = row(rows.len()) - 20.0;
+    let lifeline_bottom = row(rows.len()) + 40.0;
+    for el in &mut diagram.elements {
+        if el.locked {
+            continue;
+        }
+        match el.kind.as_str() {
+            "note" if el.parent.is_none() => {
+                // Notes sit to the right of the lifelines so that they never
+                // cover a participant or a message label.
+                el.x = (max_x + 64.0).round();
+                el.y = note_y.round();
+            }
+            "lifeline" | "actor_lifeline" | "boundary_lifeline" | "control_lifeline"
+            | "entity_lifeline" => {
+                el.height = el.height.max(lifeline_bottom - row_y).round();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// True when `owner` is `fragment` or one of its descendants.
+fn is_within_fragment(diagram: &Diagram, owner: &str, fragment: &str) -> bool {
+    let mut cursor = Some(owner.to_owned());
+    let mut steps = 0;
+    while let Some(id) = cursor {
+        if id == fragment {
+            return true;
+        }
+        steps += 1;
+        if steps > diagram.elements.len() {
+            return false;
+        }
+        cursor = diagram.element(&id).and_then(|el| el.parent.clone());
+    }
+    false
+}
+
+/// Number of fragment ancestors of a fragment (0 for top-level fragments).
+fn fragment_depth(diagram: &Diagram, fragment: &str) -> usize {
+    let mut depth = 0;
+    let mut cursor = diagram.element(fragment).and_then(|el| el.parent.clone());
+    while let Some(id) = cursor {
+        if depth > diagram.elements.len() {
+            break;
+        }
+        match diagram.element(&id) {
+            Some(parent) if parent.kind.as_str() == "fragment" => {
+                depth += 1;
+                cursor = parent.parent.clone();
+            }
+            _ => break,
+        }
+    }
+    depth
 }
 
 fn layout_timing(diagram: &mut Diagram, options: &LayoutOptions) {

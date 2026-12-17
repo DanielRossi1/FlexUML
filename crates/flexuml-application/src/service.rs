@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flexuml_domain::{Diagram, DiagramKind};
+use flexuml_domain::{auto_layout, Diagram, DiagramKind, LayoutDirection, LayoutOptions};
 
 use crate::ports::{
-    AppError, DiagramExporter, DiagramUseCases, DocumentStore, ExportFormat, MarkdownCodec,
-    OpenedDocument, SavedDocument, SavedExport,
+    AppError, DiagramExporter, DiagramImporter, DiagramUseCases, DocumentStore, ExportFormat,
+    ImportFormat, ImportIssue, ImportReport, ImportedDiagram, MarkdownCodec, OpenedDocument,
+    SavedDocument, SavedExport,
 };
 
 /// Use-case interactor. It orchestrates domain validation and the driven
@@ -17,6 +18,7 @@ pub struct DiagramService {
     codec: Arc<dyn MarkdownCodec>,
     store: Arc<dyn DocumentStore>,
     exporter: Arc<dyn DiagramExporter>,
+    importer: Arc<dyn DiagramImporter>,
     counter: AtomicU64,
 }
 
@@ -25,11 +27,13 @@ impl DiagramService {
         codec: Arc<dyn MarkdownCodec>,
         store: Arc<dyn DocumentStore>,
         exporter: Arc<dyn DiagramExporter>,
+        importer: Arc<dyn DiagramImporter>,
     ) -> Self {
         Self {
             codec,
             store,
             exporter,
+            importer,
             counter: AtomicU64::new(1),
         }
     }
@@ -132,6 +136,44 @@ impl DiagramUseCases for DiagramService {
         self.store.write_bytes(location, &bytes)?;
         Ok(location.to_owned())
     }
+
+    fn import_mermaid(
+        &self,
+        source: &str,
+        format: ImportFormat,
+        default_title: &str,
+        direction: Option<LayoutDirection>,
+    ) -> Result<ImportReport, AppError> {
+        let ImportReport {
+            diagrams: imported,
+            mut issues,
+        } = self.importer.import(source, format, default_title)?;
+        let mut diagrams = Vec::new();
+        for item in imported {
+            let target = direction
+                .or(item.direction)
+                .unwrap_or(LayoutDirection::TopToBottom);
+            let placed = auto_layout(
+                &item.diagram.with_id(self.next_diagram_id()),
+                &LayoutOptions::default(),
+                target,
+            );
+            match placed.validate() {
+                Ok(()) => diagrams.push(ImportedDiagram {
+                    label: item.label,
+                    diagram: placed,
+                    direction: Some(target),
+                }),
+                Err(list) => issues.extend(list.into_iter().map(|issue| ImportIssue {
+                    block: item.label.clone(),
+                    line: 0,
+                    message: format!("{}: {}", issue.path, issue.message),
+                    fatal: true,
+                })),
+            }
+        }
+        Ok(ImportReport { diagrams, issues })
+    }
 }
 
 #[cfg(test)]
@@ -195,11 +237,36 @@ mod tests {
         }
     }
 
+    struct FakeImporter;
+
+    impl DiagramImporter for FakeImporter {
+        fn import(
+            &self,
+            _source: &str,
+            _format: ImportFormat,
+            default_title: &str,
+        ) -> Result<ImportReport, AppError> {
+            let mut diagram = Diagram::new(DiagramKind::Graph, default_title);
+            diagram.push_element(Element::with_catalog_size("a", "graph_node", "A", 0.0, 0.0));
+            diagram.push_element(Element::with_catalog_size("b", "graph_node", "B", 0.0, 0.0));
+            diagram.push_relationship(Relationship::new("r", "graph_edge", "a", "b"));
+            Ok(ImportReport {
+                diagrams: vec![ImportedDiagram {
+                    label: default_title.to_owned(),
+                    diagram,
+                    direction: None,
+                }],
+                issues: Vec::new(),
+            })
+        }
+    }
+
     fn service() -> DiagramService {
         DiagramService::new(
             Arc::new(FakeCodec),
             Arc::new(MemoryStore::default()),
             Arc::new(FakeExporter),
+            Arc::new(FakeImporter),
         )
     }
 
@@ -246,6 +313,22 @@ mod tests {
             service.open("/tmp/x.md").unwrap_err(),
             AppError::Storage(_)
         ));
+    }
+
+    #[test]
+    fn import_lays_out_and_validates_imported_diagrams() {
+        let report = service()
+            .import_mermaid("graph LR", ImportFormat::Mermaid, "flow", None)
+            .unwrap();
+        assert!(report.issues.is_empty());
+        let diagram = &report.diagrams[0].diagram;
+        assert!(!diagram.id.is_empty());
+        let (a, b) = (diagram.element("a").unwrap(), diagram.element("b").unwrap());
+        assert!(a.x != b.x || a.y != b.y, "auto layout must separate nodes");
+        assert_eq!(
+            report.diagrams[0].direction,
+            Some(LayoutDirection::TopToBottom)
+        );
     }
 
     #[test]

@@ -11,8 +11,8 @@ import {
   relationshipGlyph, lifelineHeaderHeight, relationshipPolyline,
 } from "./shapes.js";
 import {
-  api, runtime, chooseOpenPath, chooseSavePath, copyToClipboard, fileNameOf, baseNameOf,
-  onMcpRequest,
+  api, runtime, chooseOpenPath, chooseImportPath, chooseSavePath, copyToClipboard, fileNameOf,
+  baseNameOf, onMcpRequest,
 } from "./bridge.js";
 import {
   DEFAULT_LAYOUT_OPTIONS, checkLayout, findFreePosition, isExemptElement, semanticErrors,
@@ -35,6 +35,7 @@ const els = {
   btnHome: $("#btn-home"),
   btnNew: $("#btn-new"),
   btnOpen: $("#btn-open"),
+  btnImport: $("#btn-import"),
   btnSave: $("#btn-save"),
   btnExport: $("#btn-export"),
   btnUndo: $("#btn-undo"),
@@ -936,6 +937,109 @@ async function openFileFlow() {
     return;
   }
   if (path) await openPath(path);
+}
+
+// ---------------------------------------------------------------------------
+// Mermaid import: pasted source or a .mmd/.md file, opened as an unsaved diagram
+// ---------------------------------------------------------------------------
+
+function openImportModal() {
+  const modal = openModal(`
+    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="import-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="import-title">Import Mermaid</h2>
+          <p>Paste a Mermaid diagram (flowchart, sequence, class, state or C4) or a Markdown document with mermaid blocks. The result opens as a new unsaved diagram.</p>
+        </div>
+        <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="import-source" class="import-source" spellcheck="false" aria-label="Mermaid source" placeholder="flowchart LR\n  A[Start] --> B{Ready?}"></textarea>
+        <div class="import-results hidden" id="import-results"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="import-file">${icon("folder", 15)}<span>Choose file…</span></button>
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" data-modal-close>Cancel</button>
+        <button class="btn btn-primary" id="import-run">${icon("code", 15)}<span>Import</span></button>
+      </div>
+    </div>`);
+  const source = modal.backdrop.querySelector("#import-source");
+  const results = modal.backdrop.querySelector("#import-results");
+
+  const handleReport = async (report) => {
+    results.innerHTML = "";
+    results.classList.remove("hidden");
+    const fatal = report.issues.filter((issue) => issue.fatal);
+    const warnings = report.issues.filter((issue) => !issue.fatal);
+    if (report.diagrams.length === 0) {
+      toast(`Nothing imported (${fatal.length} error${fatal.length === 1 ? "" : "s"})`, "error");
+    }
+    if (report.diagrams.length === 1 && fatal.length === 0) {
+      await openImported(modal, report.diagrams[0].diagram);
+      return;
+    }
+    if (report.diagrams.length > 0) {
+      const title = document.createElement("p");
+      title.textContent = "Choose the diagram to open:";
+      results.appendChild(title);
+      report.diagrams.forEach((item) => {
+        const button = document.createElement("button");
+        button.className = "btn btn-outline import-choice";
+        button.textContent = item.label;
+        button.addEventListener("click", () => openImported(modal, item.diagram));
+        results.appendChild(button);
+      });
+    }
+    [...fatal, ...warnings].forEach((issue) => {
+      const line = document.createElement("p");
+      line.className = issue.fatal ? "import-error" : "import-warning";
+      line.textContent = `${issue.fatal ? "Error" : "Warning"} in «${issue.block}», line ${issue.line}: ${issue.message}`;
+      results.appendChild(line);
+    });
+  };
+
+  modal.backdrop.querySelector("#import-run").addEventListener("click", async () => {
+    const text = source.value.trim();
+    if (!text) {
+      toast("Paste a Mermaid diagram first", "error");
+      return;
+    }
+    try {
+      await handleReport(await api.importMermaid(text, text.includes("```")));
+    } catch (error) {
+      toast(String(error), "error");
+    }
+  });
+
+  modal.backdrop.querySelector("#import-file").addEventListener("click", async () => {
+    try {
+      const path = await chooseImportPath();
+      if (path) await handleReport(await api.importMermaidFile(path));
+    } catch (error) {
+      toast(String(error), "error");
+    }
+  });
+  source.focus();
+}
+
+async function openImported(modal, diagram) {
+  if (S.screen === "editor" && S.dirty) {
+    const choice = await confirmUnsaved();
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      const ok = await saveFileFlow();
+      if (!ok) return;
+    }
+  }
+  try {
+    const markdown = await api.encodeMarkdown(diagram);
+    loadIntoEditor({ diagram, markdown, path: null, dirty: true });
+    modal.close();
+    toast(`Imported «${diagram.title}» (unsaved)`, "success");
+  } catch (error) {
+    toast(String(error), "error");
+  }
 }
 
 async function saveFileFlow(forceDialog = false) {
@@ -3168,6 +3272,7 @@ function wireEvents() {
   els.btnHome.addEventListener("click", () => goHome());
   els.btnNew.addEventListener("click", () => openNewModal());
   els.btnOpen.addEventListener("click", () => openFileFlow());
+  els.btnImport.addEventListener("click", () => openImportModal());
   els.btnSave.addEventListener("click", () => saveFileFlow(false));
   els.btnExport.addEventListener("click", () => openExportModal());
   els.btnUndo.addEventListener("click", () => undo());
