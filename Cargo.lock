@@ -884,6 +884,7 @@ dependencies = [
  "flexuml-application",
  "flexuml-domain",
  "flexuml-export",
+ "flexuml-import",
  "flexuml-markdown",
  "flexuml-samples",
  "flexuml-storage",
@@ -899,6 +900,7 @@ dependencies = [
  "flexuml-application",
  "flexuml-domain",
  "flexuml-export",
+ "flexuml-import",
  "flexuml-markdown",
  "flexuml-samples",
  "flexuml-storage",
@@ -925,6 +927,16 @@ dependencies = [
  "flexuml-domain",
  "flexuml-samples",
  "resvg",
+]
+
+[[package]]
+name = "flexuml-import"
+version = "0.2.0"
+dependencies = [
+ "flexuml-application",
+ "flexuml-domain",
+ "flexuml-export",
+ "flexuml-samples",
 ]
 
 [[package]]

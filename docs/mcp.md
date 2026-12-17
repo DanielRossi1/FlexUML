@@ -5,7 +5,7 @@ FlexUML includes a **Model Context Protocol (MCP) server** so that AI agents can
 - **Transport**: Streamable HTTP (JSON responses), bound to the loopback interface only.
 - **Endpoint**: `http://127.0.0.1:3927/mcp`
 - **Authentication**: bearer token, generated on first run and regeneratable from the app.
-- **Scope**: the 16 tools and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 21 example resources, 25 entries in total), plus the built-in guide sent to clients at initialization.
+- **Scope**: the 17 tools and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 21 example resources, 25 entries in total), plus the built-in guide sent to clients at initialization.
 
 The implementation lives in `crates/flexuml-desktop/src/mcp/`: `mod.rs` (settings, manager, live bridge), `ops.rs` (guardrail-aware helpers), and `server.rs` (tools, resources, HTTP router).
 
@@ -87,6 +87,7 @@ All tools return structured JSON. Errors are returned as tool errors with an exp
 | `get_example` | Return a complete example diagram of the requested kind as Markdown and JSON |
 | `get_document` | Read the document currently open in the live FlexUML editor, with validation and layout report |
 | `create_diagram` | Create a new empty diagram of the requested kind and load it in the live editor |
+| `import_mermaid` | Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with mermaid blocks as FlexUML Markdown; with `open` the first result is loaded in the live editor |
 | `open_document` | Open a FlexUML Markdown file from disk and load it in the live editor |
 | `save_document` | Save the current or supplied diagram to a FlexUML Markdown file |
 | `apply_markdown` | Parse and apply a full FlexUML Markdown document to the live editor |
@@ -111,6 +112,7 @@ Common parameters:
 - `validate_diagram`: optional `options` with the same margin fields.
 - `export_diagram`: `format` (`mermaid`, `plantuml`, `svg` or `png`) and optional `path`.
 - `create_diagram`: `kind` (required), `title`, `description`, `sync`.
+- `import_mermaid`: `source` (required; Mermaid text, or Markdown containing ```` ```mermaid ```` blocks), `open`. See [mermaid-import.md](mermaid-import.md) for the supported syntax.
 - `open_document` / `save_document`: `path` (absolute path), `sync`; `save_document` uses the current path when `path` is omitted.
 - `get_example`: `kind` (required).
 

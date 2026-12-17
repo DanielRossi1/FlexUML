@@ -2,12 +2,13 @@
 //!
 //! * Driving port: [`DiagramUseCases`] — implemented by the application service,
 //!   called by GUI, CLI and tests.
-//! * Driven ports: [`MarkdownCodec`], [`DocumentStore`], [`DiagramExporter`] —
-//!   implemented by adapters (Markdown, filesystem, Mermaid/PlantUML...).
+//! * Driven ports: [`MarkdownCodec`], [`DocumentStore`], [`DiagramExporter`],
+//!   [`DiagramImporter`] — implemented by adapters (Markdown, filesystem,
+//!   Mermaid/PlantUML export, Mermaid import...).
 
 use std::fmt;
 
-use flexuml_domain::{Diagram, ValidationIssue};
+use flexuml_domain::{Diagram, LayoutDirection, ValidationIssue};
 
 /// Errors crossing the application boundary. Adapters translate their
 /// technology-specific errors into this small, stable vocabulary.
@@ -122,6 +123,70 @@ pub trait DiagramExporter: Send + Sync {
     }
 }
 
+/// Input notations accepted by the importer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportFormat {
+    /// A plain Mermaid source file (`.mmd`, `.mermaid`).
+    Mermaid,
+    /// A Markdown file whose ```mermaid fenced blocks are imported.
+    MermaidMarkdown,
+}
+
+impl ImportFormat {
+    /// Chooses the format from a file name, or `None` when the extension is unknown.
+    pub fn from_path(path: &str) -> Option<Self> {
+        let lower = path.trim().to_ascii_lowercase();
+        if lower.ends_with(".mmd") || lower.ends_with(".mermaid") {
+            Some(ImportFormat::Mermaid)
+        } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
+            Some(ImportFormat::MermaidMarkdown)
+        } else {
+            None
+        }
+    }
+}
+
+/// One diagram produced by the importer, before layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedDiagram {
+    /// Block label used in reports (title or `<name> diagram N`).
+    pub label: String,
+    pub diagram: Diagram,
+    /// Layout direction suggested by the source (`flowchart LR`, ...).
+    pub direction: Option<LayoutDirection>,
+}
+
+/// A problem found while importing one source block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportIssue {
+    /// Block label the issue belongs to.
+    pub block: String,
+    /// 1-based line in the imported source (inside the Markdown file for `.md`).
+    pub line: usize,
+    pub message: String,
+    /// True when the block could not be imported; false for warnings.
+    pub fatal: bool,
+}
+
+/// Result of an import: every block that succeeded plus every issue found.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ImportReport {
+    pub diagrams: Vec<ImportedDiagram>,
+    pub issues: Vec<ImportIssue>,
+}
+
+/// Driven port: parse an external notation into FlexUML diagrams.
+pub trait DiagramImporter: Send + Sync {
+    /// `default_title` names the source (usually its file stem) and is used for
+    /// blocks that carry no title of their own.
+    fn import(
+        &self,
+        source: &str,
+        format: ImportFormat,
+        default_title: &str,
+    ) -> Result<ImportReport, AppError>;
+}
+
 /// Result of opening a document from a store.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenedDocument {
@@ -170,4 +235,14 @@ pub trait DiagramUseCases: Send + Sync {
         diagram: &Diagram,
         format: ExportFormat,
     ) -> Result<String, AppError>;
+    /// Imports Mermaid (or Markdown with Mermaid blocks), lays out every
+    /// diagram and validates it. Blocks that fail are reported, not dropped
+    /// silently; `direction` overrides the layout direction of the source.
+    fn import_mermaid(
+        &self,
+        source: &str,
+        format: ImportFormat,
+        default_title: &str,
+        direction: Option<LayoutDirection>,
+    ) -> Result<ImportReport, AppError>;
 }

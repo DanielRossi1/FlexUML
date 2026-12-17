@@ -1,0 +1,13 @@
+[package]
+name = "flexuml-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flexuml-domain.workspace = true
+flexuml-application.workspace = true
+
+[dev-dependencies]
+flexuml-samples.workspace = true
+flexuml-export.workspace = true

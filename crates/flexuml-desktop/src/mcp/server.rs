@@ -46,6 +46,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "get_example",
     "get_document",
     "create_diagram",
+    "import_mermaid",
     "open_document",
     "save_document",
     "apply_markdown",
@@ -78,8 +79,9 @@ open in the editor live through the frontend bridge.
 ## Recommended workflow
 1. Call `get_document` to inspect the current diagram, its validation report
    and layout warnings.
-2. Create or open a document with `create_diagram` / `open_document`, or use
-   `apply_markdown` for hand-authored Markdown.
+2. Create or open a document with `create_diagram` / `open_document`, use
+   `import_mermaid` to migrate Mermaid sources, or use `apply_markdown` for
+   hand-authored Markdown.
 3. Add elements and relationships with the `add_element`, `update_element`,
    `remove_element`, `add_relationship`, `update_relationship` and
    `remove_relationship` tools.
@@ -222,6 +224,17 @@ pub struct PointInput {
 pub struct KindRequest {
     #[schemars(description = "Diagram kind id, e.g. class, sequence, c4-context, dfd")]
     pub kind: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportMermaidRequest {
+    #[schemars(
+        description = "Mermaid source: one diagram, or a Markdown document with ```mermaid blocks"
+    )]
+    pub source: String,
+    #[schemars(description = "Load the first imported diagram in the live editor (default false)")]
+    pub open: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -541,6 +554,16 @@ impl FlexUmlServer {
         into_result(self.create_diagram_impl(request).await)
     }
 
+    #[tool(
+        description = "Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with Mermaid blocks into FlexUML Markdown; optionally load the first result in the live editor"
+    )]
+    async fn import_mermaid(
+        &self,
+        Parameters(request): Parameters<ImportMermaidRequest>,
+    ) -> CallToolResult {
+        into_result(self.import_mermaid_impl(request).await)
+    }
+
     #[tool(description = "Open a FlexUML Markdown file from disk and load it in the live editor")]
     async fn open_document(
         &self,
@@ -702,6 +725,78 @@ impl FlexUmlServer {
             .commit_document(&mut document, request.sync.unwrap_or(true), false)
             .await?;
         with_validation(&self.manager, &document, sync_fields(sync_warning))
+    }
+
+    async fn import_mermaid_impl(&self, request: ImportMermaidRequest) -> Result<Value, String> {
+        let format = if request.source.contains("```") {
+            flexuml_application::ImportFormat::MermaidMarkdown
+        } else {
+            flexuml_application::ImportFormat::Mermaid
+        };
+        let report = self
+            .manager
+            .service()
+            .import_mermaid(&request.source, format, "mermaid", None)
+            .map_err(|error| error.to_string())?;
+        let issues: Vec<Value> = report
+            .issues
+            .iter()
+            .map(|issue| {
+                Value::String(format!(
+                    "{} (line {}): {}{}",
+                    issue.block,
+                    issue.line,
+                    issue.message,
+                    if issue.fatal { " [not imported]" } else { "" }
+                ))
+            })
+            .collect();
+        if report.diagrams.is_empty() {
+            return Err(format!(
+                "no diagram could be imported: {}",
+                issues
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+        let mut diagrams = Vec::new();
+        for imported in &report.diagrams {
+            let markdown = self
+                .manager
+                .service()
+                .encode_markdown(&imported.diagram)
+                .map_err(|error| error.to_string())?;
+            diagrams.push(serde_json::json!({
+                "label": imported.label,
+                "kind": imported.diagram.kind.id(),
+                "markdown": markdown,
+            }));
+        }
+        let mut extra = serde_json::Map::new();
+        extra.insert("diagrams".to_owned(), Value::Array(diagrams));
+        extra.insert("issues".to_owned(), Value::Array(issues));
+        if request.open.unwrap_or(false) {
+            let first = &report.diagrams[0].diagram;
+            let markdown = self
+                .manager
+                .service()
+                .encode_markdown(first)
+                .map_err(|error| error.to_string())?;
+            let mut document = LiveDocument {
+                path: None,
+                markdown,
+                diagram: DiagramDto::from(first),
+            };
+            let sync_warning = self
+                .manager
+                .commit_document(&mut document, true, false)
+                .await?;
+            extra.extend(sync_fields(sync_warning));
+            return with_validation(&self.manager, &document, extra);
+        }
+        Ok(Value::Object(extra))
     }
 
     async fn open_document_impl(&self, request: OpenDocumentRequest) -> Result<Value, String> {

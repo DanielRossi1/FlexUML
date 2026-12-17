@@ -8,13 +8,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use flexuml_application::{
-    AppError, DiagramExporter, DiagramUseCases, DocumentStore, ExportFormat, MarkdownCodec,
+    AppError, DiagramExporter, DiagramImporter, DiagramUseCases, DocumentStore, ExportFormat,
+    ImportFormat, MarkdownCodec,
 };
 use flexuml_domain::{
     all_elements, all_relationships, auto_layout, check_layout, find_element, find_relationship,
     isolated_elements, DiagramKind, LayoutDirection, LayoutOptions, DIAGRAM_SPECS,
 };
 use flexuml_export::CompositeExporter;
+use flexuml_import::MermaidImporter;
 use flexuml_markdown::FlexMarkdownCodec;
 use flexuml_samples::{all_samples, sample_diagram};
 use flexuml_storage::FileDocumentStore;
@@ -23,8 +25,9 @@ fn service() -> Arc<dyn DiagramUseCases> {
     let codec: Arc<dyn MarkdownCodec> = Arc::new(FlexMarkdownCodec::new());
     let store: Arc<dyn DocumentStore> = Arc::new(FileDocumentStore::new());
     let exporter: Arc<dyn DiagramExporter> = Arc::new(CompositeExporter::new());
+    let importer: Arc<dyn DiagramImporter> = Arc::new(MermaidImporter::new());
     Arc::new(flexuml_application::DiagramService::new(
-        codec, store, exporter,
+        codec, store, exporter, importer,
     ))
 }
 
@@ -55,6 +58,8 @@ fn usage() -> String {
         "  flexuml layout <file.md> [--apply] [--direction <lr|tb>] [--json]",
         "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
         "  flexuml examples <directory> [--force]       Create the 21 example diagrams",
+        "  flexuml import <file.(mmd|md)> [-o <file> | --out-dir <dir>] [--force] [--direction <lr|tb>]",
+        "                                              Import Mermaid (or Markdown Mermaid blocks)",
         "",
         "Layout margins (validate/check/layout):",
         "  --node-margin <units>       Minimum node-to-node distance (default 24)",
@@ -89,6 +94,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "layout" => cmd_layout(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "examples" => cmd_examples(&args[1..]),
+        "import" => cmd_import(&args[1..]),
         other => Err(format!("unknown command `{other}`\n\n{}", usage())),
     }
 }
@@ -489,6 +495,121 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
     }
     println!("Created 21 examples in {dir}");
     Ok(())
+}
+
+fn cmd_import(args: &[String]) -> Result<(), String> {
+    let input = positional(args, &["-o", "--out", "--out-dir", "--direction"])
+        .first()
+        .cloned()
+        .ok_or_else(|| "specify the Mermaid file (.mmd) or Markdown file (.md)".to_owned())?;
+    let format = ImportFormat::from_path(&input)
+        .ok_or_else(|| format!("`{input}` must have a .mmd or .md extension"))?;
+    let force = args.iter().any(|arg| arg == "--force");
+    let direction = match take_option(args, "--direction").map(|value| value.to_ascii_lowercase()) {
+        None => None,
+        Some(value) if value == "lr" => Some(LayoutDirection::LeftToRight),
+        Some(value) if value == "tb" => Some(LayoutDirection::TopToBottom),
+        Some(value) => return Err(format!("unknown direction `{value}` (use lr or tb)")),
+    };
+    let source = std::fs::read_to_string(&input)
+        .map_err(|error| format!("cannot read `{input}`: {error}"))?;
+    let stem = Path::new(&input)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "diagram".to_owned());
+
+    let report = service()
+        .import_mermaid(&source, format, &stem, direction)
+        .map_err(|error| error.to_string())?;
+    for issue in &report.issues {
+        let level = if issue.fatal { "error" } else { "warning" };
+        eprintln!(
+            "{level}: {} (line {}): {}",
+            issue.block, issue.line, issue.message
+        );
+    }
+    if report.diagrams.is_empty() {
+        return Err(format!("no diagram could be imported from `{input}`"));
+    }
+
+    let single = report.diagrams.len() == 1;
+    let explicit_out = take_option(args, "-o").or_else(|| take_option(args, "--out"));
+    let out_dir = take_option(args, "--out-dir");
+    if !single && explicit_out.is_some() {
+        return Err("use --out-dir when the source contains several diagrams".to_owned());
+    }
+    let mut targets: Vec<(PathBuf, usize)> = Vec::new();
+    for (index, imported) in report.diagrams.iter().enumerate() {
+        let path = match (&explicit_out, &out_dir) {
+            (Some(out), _) => PathBuf::from(out),
+            (None, Some(dir)) => {
+                PathBuf::from(dir).join(format!("{}.flexuml.md", file_slug(&imported.label, index)))
+            }
+            (None, None) => PathBuf::from(format!("{stem}.flexuml.md")),
+        };
+        targets.push((path, index));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (path, _) in &targets {
+        if !seen.insert(path.clone()) {
+            return Err(format!(
+                "several diagrams would be written to `{}`",
+                path.display()
+            ));
+        }
+    }
+    if !force {
+        let existing: Vec<String> = targets
+            .iter()
+            .filter(|(path, _)| path.exists())
+            .map(|(path, _)| path.display().to_string())
+            .collect();
+        if !existing.is_empty() {
+            return Err(format!(
+                "refusing to overwrite existing files (use --force): {}",
+                existing.join(", ")
+            ));
+        }
+    }
+    if let Some(dir) = &out_dir {
+        std::fs::create_dir_all(dir).map_err(|error| format!("cannot create `{dir}`: {error}"))?;
+    }
+
+    let service = service();
+    for (path, index) in targets {
+        let location = path.to_string_lossy().to_string();
+        let diagram = &report.diagrams[index].diagram;
+        service
+            .save(&location, diagram)
+            .map_err(|error| error.to_string())?;
+        println!("Created {location} ({})", diagram.kind.label());
+    }
+    Ok(())
+}
+
+/// File-name friendly form of a diagram label; falls back to `diagram-N`.
+fn file_slug(label: &str, index: usize) -> String {
+    let slug: String = label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    let collapsed = trimmed
+        .split('-')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if collapsed.is_empty() {
+        format!("diagram-{}", index + 1)
+    } else {
+        collapsed
+    }
 }
 
 #[allow(dead_code)]

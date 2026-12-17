@@ -481,6 +481,9 @@ export async function mockInvoke(command, args = {}) {
       }
       return structuredClone(catalogCache);
     }
+    case "import_mermaid":
+    case "import_mermaid_file":
+      throw "Mermaid import is not available in the browser preview; use the desktop app.";
     case "new_diagram": {
       const catalog = await mockInvoke("get_catalog");
       const spec = catalog.diagrams.find((d) => d.id === args.kind);

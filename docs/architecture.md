@@ -36,6 +36,7 @@ The dependency rule is strict: **compile-time arrows always point inward** (doma
 | `flexuml-markdown` | Driven adapter | `flexuml-application`, `flexuml-domain`, `serde`, `serde_yaml` | Canonical FlexUML Markdown codec (`FlexMarkdownCodec`), tolerant decoder, lossless round-trip of `locked`, `waypoints` and `props`. |
 | `flexuml-storage` | Driven adapter | `flexuml-application` | `FileDocumentStore`: filesystem read/write (text and binary) and parent directory creation. |
 | `flexuml-export` | Driven adapter | `flexuml-application`, `flexuml-domain`, `resvg` | `CompositeExporter` with `mermaid.rs`, `plantuml.rs` and `svg.rs` modules (SVG and PNG rendering) for all 21 diagram kinds. |
+| `flexuml-import` | Driven adapter | `flexuml-application`, `flexuml-domain` | `MermaidImporter` with one parser per Mermaid family (`flowchart.rs`, `sequence.rs`, `class.rs`, `state.rs`, `c4.rs`), Markdown block extraction and container packing. See [mermaid-import.md](mermaid-import.md). |
 | `flexuml-samples` | Support library | `flexuml-domain` | The 21 rich example diagrams used by the GUI and CLI. |
 | `flexuml-cli` | **Driving adapter** + composition root | all core crates, `serde_json` | Commands `catalog`, `new`, `validate`, `check`, `layout`, `export`, `examples`. |
 | `flexuml-desktop` | Tauri **driving adapter** + composition root | core, `tauri`, `rmcp`, `axum`, `tokio`, `serde`, `serde_json` | Tauri commands (`commands.rs`), DTOs (`dto.rs`), the embedded MCP server (`mcp/`), window and static frontend (`ui/`). |
@@ -48,6 +49,7 @@ The dependency rule is strict: **compile-time arrows always point inward** (doma
 | Markdown codec | Driven | `MarkdownCodec` | `encode(&Diagram)`, `decode(&str)` | `FlexMarkdownCodec` (and the JS codec in the browser mock) |
 | Persistence | Driven | `DocumentStore` | `read(location)`, `write(location, contents)`, `write_bytes(location, bytes)` | `FileDocumentStore` (and `localStorage` in the mock) |
 | Export | Driven | `DiagramExporter` | `export(&Diagram, ExportFormat)`, `export_bytes(&Diagram, ExportFormat)` | `CompositeExporter` (Mermaid, PlantUML, SVG, PNG) |
+| Import | Driven | `DiagramImporter` | `import(source, ImportFormat, default_title) -> ImportReport` | `MermaidImporter` (Mermaid sources and Markdown Mermaid blocks) |
 
 Design notes:
 
@@ -103,6 +105,7 @@ The contract between frontend and core is a set of **camelCase** DTOs (defined i
 | `mcp_status`, `mcp_attach`, `mcp_detach` | `McpManager` | Status of the embedded server; the frontend attaches as the live editor. |
 | `mcp_set_enabled`, `mcp_set_port`, `mcp_regenerate_token`, `mcp_guide` | `McpManager` | Settings of the embedded server and the built-in guide text. |
 | `mcp_respond(id, ok, result, error)` | `McpManager` | The frontend answers a bridged MCP request. |
+| `import_mermaid(source, markdown)`, `import_mermaid_file(path)` | `DiagramUseCases::import_mermaid` | Imports pasted Mermaid or a `.mmd`/`.md` file as unsaved diagrams (the GUI lets the user pick one). |
 | `get_example(kind)` | `flexuml-samples` + `encode_markdown` | Built-in example for the requested kind. |
 
 ### Frontend State and Rendering
@@ -121,7 +124,7 @@ The MCP server is a **driving adapter** that lives inside the desktop crate (`cr
 
 - `mod.rs`: `McpSettings` (`enabled`, `port`, `token`, persisted in `mcp.json` in the app config directory), `McpManager` (start, stop, restart on setting changes, status), and `LiveBridge` (request/response exchange with the frontend).
 - `ops.rs`: guardrail-aware helpers shared by the tools (automatic placement with `find_clear_position`, validation and layout reports, ID generation).
-- `server.rs`: the rmcp handler with the 16 tools and 5 resources, the built-in `GUIDE` and `MARKDOWN_FORMAT` texts, and the axum router with bearer authentication and Host/Origin checks.
+- `server.rs`: the rmcp handler with the 17 tools and 5 resources, the built-in `GUIDE` and `MARKDOWN_FORMAT` texts, and the axum router with bearer authentication and Host/Origin checks.
 
 Read and write tools use the live document of the editor through the bridge: the server emits a `flexuml-mcp-request` event to the frontend and waits for `mcp_respond`. When no editor is attached, it falls back to its own cached copy of the last document. Mutating tools commit their changes through the same domain and codec as the GUI (`commit_document`), so the Markdown written by an agent is identical to the one written by the editor.
 

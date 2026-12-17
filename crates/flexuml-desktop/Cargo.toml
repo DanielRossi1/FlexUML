@@ -27,5 +27,6 @@ flexuml-domain.workspace = true
 flexuml-application.workspace = true
 flexuml-markdown.workspace = true
 flexuml-export.workspace = true
+flexuml-import.workspace = true
 flexuml-storage.workspace = true
 flexuml-samples.workspace = true

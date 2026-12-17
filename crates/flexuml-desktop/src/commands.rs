@@ -6,15 +6,16 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
-use flexuml_application::{DiagramUseCases, ExportFormat};
+use flexuml_application::{DiagramUseCases, ExportFormat, ImportFormat};
 use flexuml_domain::{check_layout, DiagramKind, LayoutDirection, LayoutOptions};
 use flexuml_samples::sample_diagram;
 use serde_json::Value;
 use tauri::State;
 
 use crate::dto::{
-    build_catalog, CatalogDto, DiagramDto, DocumentPollDto, ExportedBytesDto, LayoutOptionsDto,
-    LayoutReportDto, LayoutResultDto, OpenedDocumentDto, SavedDocumentDto, ValidationReportDto,
+    build_catalog, CatalogDto, DiagramDto, DocumentPollDto, ExportedBytesDto, ImportIssueDto,
+    ImportReportDto, ImportedDiagramDto, LayoutOptionsDto, LayoutReportDto, LayoutResultDto,
+    OpenedDocumentDto, SavedDocumentDto, ValidationReportDto,
 };
 use crate::mcp::ops::{run_auto_layout, validation_report};
 use crate::mcp::{BridgeResponse, McpManager, McpStatusDto};
@@ -69,6 +70,70 @@ pub fn parse_markdown(state: State<'_, AppState>, markdown: String) -> Result<Di
         .parse_markdown(&markdown)
         .map_err(|error| error.to_string())?;
     Ok(DiagramDto::from(&diagram))
+}
+
+fn import_report_dto(
+    state: &AppState,
+    source: &str,
+    format: ImportFormat,
+    default_title: &str,
+) -> Result<ImportReportDto, String> {
+    let report = state
+        .service
+        .import_mermaid(source, format, default_title, None)
+        .map_err(|error| error.to_string())?;
+    Ok(ImportReportDto {
+        diagrams: report
+            .diagrams
+            .iter()
+            .map(|imported| ImportedDiagramDto {
+                label: imported.label.clone(),
+                diagram: DiagramDto::from(&imported.diagram),
+            })
+            .collect(),
+        issues: report
+            .issues
+            .iter()
+            .map(|issue| ImportIssueDto {
+                block: issue.block.clone(),
+                line: issue.line,
+                message: issue.message.clone(),
+                fatal: issue.fatal,
+            })
+            .collect(),
+    })
+}
+
+/// Imports pasted Mermaid text (`markdown` = true for Markdown with ```mermaid blocks).
+#[tauri::command]
+pub fn import_mermaid(
+    state: State<'_, AppState>,
+    source: String,
+    markdown: bool,
+) -> Result<ImportReportDto, String> {
+    let format = if markdown {
+        ImportFormat::MermaidMarkdown
+    } else {
+        ImportFormat::Mermaid
+    };
+    import_report_dto(&state, &source, format, "mermaid")
+}
+
+/// Imports a `.mmd` or `.md` file chosen with the file dialog.
+#[tauri::command]
+pub fn import_mermaid_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ImportReportDto, String> {
+    let format = ImportFormat::from_path(&path)
+        .ok_or_else(|| format!("`{path}` must have a .mmd or .md extension"))?;
+    let source =
+        std::fs::read_to_string(&path).map_err(|error| format!("cannot read `{path}`: {error}"))?;
+    let stem = std::path::Path::new(&path)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "diagram".to_owned());
+    import_report_dto(&state, &source, format, &stem)
 }
 
 #[tauri::command]

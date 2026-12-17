@@ -22,7 +22,8 @@ FlexUML is a cross-platform desktop application (Linux, Windows, macOS) for draw
 - **Live reload**: when the open file changes on disk, the editor shows a banner. If you have unsaved edits, it asks for confirmation before discarding them and reloading from disk.
 - **Export**: Mermaid and PlantUML (text), and SVG and PNG (images, rendered from the same geometry as the canvas, so they look the same), with preview, copy (not for PNG, which is saved to a file), and save to file.
 - **Embedded MCP server**: AI agents can read and edit the open diagram, validate it, lay it out, and export it through a local Streamable HTTP endpoint protected by a bearer token. See [docs/mcp.md](docs/mcp.md).
-- **CLI**: validate, check layout, lay out, export, create new diagrams, and generate the examples from the terminal.
+- **CLI**: validate, check layout, lay out, export, create new diagrams, generate the examples, and import Mermaid from the terminal.
+- **Mermaid import**: migrate existing flowchart, sequence, class, state and C4 Mermaid diagrams (from `.mmd` files, Markdown blocks, the desktop app, or the `import_mermaid` MCP tool). See [docs/mermaid-import.md](docs/mermaid-import.md).
 - **Light and dark themes**, a welcome screen with thumbnails and recent documents, built-in complete examples, and English UI and error messages.
 - **Hexagonal architecture**: a pure domain with no dependencies, driving and driven ports, and a composition root per executable; the same use cases drive the Tauri GUI, the MCP server, and the CLI.
 
@@ -187,6 +188,8 @@ cargo run -p flexuml-cli -- export examples/sample-class.md --format plantuml -o
 cargo run -p flexuml-cli -- export examples/sample-class.md --format svg -o class.svg
 cargo run -p flexuml-cli -- export examples/sample-class.md --format png -o class.png
 cargo run -p flexuml-cli -- examples examples
+cargo run -p flexuml-cli -- import process.mmd -o process.flexuml.md
+cargo run -p flexuml-cli -- import docs/architecture.md --out-dir diagrams
 cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
 ```
 
@@ -202,6 +205,7 @@ After `cargo build --release -p flexuml-cli` the binary is `target/release/flexu
 | `layout <file.md> [--apply] [--direction <lr\|tb>] [--json]` | Run the deterministic auto-layout (`lr` by default) and print the resulting Markdown; `--apply` writes it back to the file and lists any remaining layout issues. `--json` prints a report instead. |
 | `export <file.md> --format <mermaid\|plantuml\|svg\|png> [-o <file>]` | Export to stdout (Mermaid, PlantUML, SVG), or to a file with `-o`. PNG is binary and needs `-o`. Mermaid is the default format. |
 | `examples <directory> [--force]` | Write the 21 built-in examples as Markdown files. Refuses to overwrite existing example files unless `--force` is given. |
+| `import <file.(mmd\|md)> [-o <file> \| --out-dir <dir>] [--force] [--direction <lr\|tb>]` | Import Mermaid flowchart, sequence, class, state and C4 diagrams (or the ```` ```mermaid ```` blocks of a Markdown file) into FlexUML Markdown. One diagram goes to `-o` (default `<stem>.flexuml.md`); several go to `--out-dir`. Problems are reported per block with line numbers. See [docs/mermaid-import.md](docs/mermaid-import.md). |
 
 Layout margins can be changed for `validate`, `check`, and `layout` with `--node-margin` (default 24), `--edge-margin` (default 16), and `--edge-edge-margin` (default 12).
 
@@ -211,7 +215,7 @@ The desktop app embeds a **Model Context Protocol** server. There is no separate
 
 - **Endpoint**: `http://127.0.0.1:3927/mcp` (Streamable HTTP, loopback only)
 - **Authentication**: a bearer token, generated on first run
-- **Tools and resources**: 16 tools, and 4 fixed resources plus one example resource per diagram kind (21), 25 in total
+- **Tools and resources**: 17 tools, and 4 fixed resources plus one example resource per diagram kind (21), 25 in total
 
 To enable it, open the **AI / MCP** panel in the editor. It shows the server status and lets you:
 

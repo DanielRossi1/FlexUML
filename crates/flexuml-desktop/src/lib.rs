@@ -12,9 +12,10 @@ mod mcp;
 use std::sync::Arc;
 
 use flexuml_application::{
-    DiagramExporter, DiagramService, DiagramUseCases, DocumentStore, MarkdownCodec,
+    DiagramExporter, DiagramImporter, DiagramService, DiagramUseCases, DocumentStore, MarkdownCodec,
 };
 use flexuml_export::CompositeExporter;
+use flexuml_import::MermaidImporter;
 use flexuml_markdown::FlexMarkdownCodec;
 use flexuml_storage::FileDocumentStore;
 use tauri::{Emitter, Manager};
@@ -28,7 +29,8 @@ pub fn build_service() -> Arc<dyn DiagramUseCases> {
     let codec: Arc<dyn MarkdownCodec> = Arc::new(FlexMarkdownCodec::new());
     let store: Arc<dyn DocumentStore> = Arc::new(FileDocumentStore::new());
     let exporter: Arc<dyn DiagramExporter> = Arc::new(CompositeExporter::new());
-    Arc::new(DiagramService::new(codec, store, exporter))
+    let importer: Arc<dyn DiagramImporter> = Arc::new(MermaidImporter::new());
+    Arc::new(DiagramService::new(codec, store, exporter, importer))
 }
 
 pub fn build_state() -> AppState {
@@ -65,6 +67,8 @@ pub fn run() {
             commands::encode_markdown,
             commands::parse_markdown,
             commands::open_document,
+            commands::import_mermaid,
+            commands::import_mermaid_file,
             commands::save_document,
             commands::export_diagram,
             commands::export_diagram_bytes,

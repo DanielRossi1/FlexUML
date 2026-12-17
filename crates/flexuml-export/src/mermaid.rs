@@ -885,36 +885,91 @@ enum C4Level {
     Component,
 }
 
+/// Description argument for a C4 element: the imported `description` prop when
+/// present, otherwise the element's attribute lines joined with commas.
 fn c4_description(element: &Element) -> String {
-    element
+    if let Some(value) = element.props.get("description") {
+        return mermaid_text(value);
+    }
+    let joined = element
         .attributes
         .iter()
         .map(|line| line.trim())
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    mermaid_text(&joined)
+}
+
+fn c4_technology(element: &Element) -> String {
+    element
+        .props
+        .get("technology")
+        .map(|value| mermaid_text(value))
+        .unwrap_or_default()
+}
+
+/// Person/System macros take `(alias, label, description)`; the description
+/// is omitted when empty.
+fn c4_two_part(keyword: &str, alias: &str, name: &str, description: &str) -> String {
+    if description.is_empty() {
+        format!("{keyword}({alias}, \"{name}\")")
+    } else {
+        format!("{keyword}({alias}, \"{name}\", \"{description}\")")
+    }
+}
+
+/// Container/Component macros take `(alias, label, technology, description)`;
+/// both optional arguments are always written so the arity is fixed.
+fn c4_four_part(
+    keyword: &str,
+    alias: &str,
+    name: &str,
+    technology: &str,
+    description: &str,
+) -> String {
+    format!("{keyword}({alias}, \"{name}\", \"{technology}\", \"{description}\")")
 }
 
 fn c4_declaration(level: C4Level, element: &Element, alias: &str) -> Option<String> {
     let kind = element.kind.as_str();
     let name = mermaid_text(&element.name);
-    let description = mermaid_text(&c4_description(element));
-    let desc = if description.is_empty() {
-        String::new()
-    } else {
-        format!(", \"{description}\"")
-    };
+    let description = c4_description(element);
+    let technology = c4_technology(element);
     match kind {
-        "c4_person" => Some(format!("Person({alias}, \"{name}\"{desc})")),
-        "c4_database" => Some(format!("ContainerDb({alias}, \"{name}\", \"\"{desc})")),
-        "c4_container" => Some(format!("Container({alias}, \"{name}\", \"\", \"{desc}\")")),
+        "c4_person" => Some(c4_two_part("Person", alias, &name, &description)),
+        "c4_database" => Some(c4_four_part(
+            "ContainerDb",
+            alias,
+            &name,
+            &technology,
+            &description,
+        )),
+        "c4_container" | "c4_code" => Some(c4_four_part(
+            "Container",
+            alias,
+            &name,
+            &technology,
+            &description,
+        )),
         "c4_component" => match level {
-            C4Level::Component => Some(format!("Component({alias}, \"{name}\"{desc})")),
-            _ => Some(format!("Container({alias}, \"{name}\", \"\"{desc})")),
+            C4Level::Component => Some(c4_four_part(
+                "Component",
+                alias,
+                &name,
+                &technology,
+                &description,
+            )),
+            _ => Some(c4_four_part(
+                "Container",
+                alias,
+                &name,
+                &technology,
+                &description,
+            )),
         },
-        "c4_system" => Some(format!("System({alias}, \"{name}\"{desc})")),
-        "c4_external_system" => Some(format!("System_Ext({alias}, \"{name}\"{desc})")),
-        "c4_code" => Some(format!("Container({alias}, \"{name}\", \"\"{desc})")),
+        "c4_system" => Some(c4_two_part("System", alias, &name, &description)),
+        "c4_external_system" => Some(c4_two_part("System_Ext", alias, &name, &description)),
         _ => None,
     }
 }
@@ -1008,16 +1063,10 @@ fn export_c4(diagram: &Diagram, level: C4Level) -> String {
             .get("technology")
             .map(|value| mermaid_text(value))
             .unwrap_or_default();
-        let line = match relationship.kind.as_str() {
-            "c4_contains" | "dependency" => format!(
-                "    Rel({from}, {to}, \"{}\", \"{technology}\")",
-                mermaid_text(&label)
-            ),
-            _ => format!(
-                "    Rel({from}, {to}, \"{}\", \"{technology}\")",
-                mermaid_text(&label)
-            ),
-        };
+        let line = format!(
+            "    Rel({from}, {to}, \"{}\", \"{technology}\")",
+            mermaid_text(&label)
+        );
         out.push_str(&line);
         out.push('\n');
     }
@@ -1452,4 +1501,198 @@ fn export_flowchart(diagram: &Diagram) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flexuml_domain::{DiagramKind, Relationship};
+
+    fn c4_container_sample() -> Diagram {
+        Diagram::new(DiagramKind::C4Container, "Shop containers")
+            .with_elements([
+                Element::with_catalog_size(
+                    "E_commerce_System",
+                    "system_boundary",
+                    "E-commerce System",
+                    0.0,
+                    0.0,
+                ),
+                Element::with_catalog_size(
+                    "Web_Application",
+                    "c4_container",
+                    "Web Application",
+                    0.0,
+                    0.0,
+                )
+                .with_prop("technology", "[Container: SPA], React")
+                .with_parent("E_commerce_System"),
+                Element::with_catalog_size(
+                    "API_Application",
+                    "c4_container",
+                    "API Application",
+                    0.0,
+                    0.0,
+                )
+                .with_prop("technology", "[Container: Java], Spring Boot")
+                .with_attributes(["Handles \"orders\" and payments"])
+                .with_parent("E_commerce_System"),
+                Element::with_catalog_size(
+                    "Orders_Database",
+                    "c4_database",
+                    "Orders Database",
+                    0.0,
+                    0.0,
+                )
+                .with_prop("technology", "[Container: PostgreSQL]")
+                .with_parent("E_commerce_System"),
+                Element::with_catalog_size("Customer", "c4_person", "Customer", 0.0, 0.0)
+                    .with_attributes(["[Person]"]),
+                Element::with_catalog_size(
+                    "Payment_Provider",
+                    "c4_external_system",
+                    "Payment Provider",
+                    0.0,
+                    0.0,
+                )
+                .with_attributes(["[External System]"]),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "c4_uses", "Customer", "Web_Application")
+                    .with_label("Uses")
+                    .with_prop("technology", "HTTPS"),
+                Relationship::new("r2", "c4_uses", "Web_Application", "API_Application")
+                    .with_label("Calls")
+                    .with_prop("technology", "JSON/HTTPS"),
+                Relationship::new("r3", "c4_uses", "API_Application", "Orders_Database")
+                    .with_label("Reads/writes")
+                    .with_prop("technology", "SQL/TCP"),
+                Relationship::new("r4", "c4_uses", "API_Application", "Payment_Provider")
+                    .with_label("Authorizes")
+                    .with_prop("technology", "HTTPS"),
+            ])
+    }
+
+    /// Splits `Name(arg, "quoted, arg", ...)` into its macro name and
+    /// arguments, honouring quotes so commas inside strings are kept.
+    /// Returns `None` when the line is not a single well-formed call.
+    fn split_call(line: &str) -> Option<(String, Vec<String>)> {
+        let trimmed = line.trim();
+        let open = trimmed.find('(')?;
+        let name = &trimmed[..open];
+        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            return None;
+        }
+        let body = trimmed[open + 1..].strip_suffix(')')?;
+        let mut args = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        for ch in body.chars() {
+            match ch {
+                '"' => {
+                    in_quotes = !in_quotes;
+                    current.push(ch);
+                }
+                ',' if !in_quotes => {
+                    args.push(current.trim().to_owned());
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+        if in_quotes {
+            return None;
+        }
+        args.push(current.trim().to_owned());
+        Some((name.to_owned(), args))
+    }
+
+    /// True when the first argument is a bare identifier and every further
+    /// argument is a quoted string with no inner quotes.
+    fn is_well_formed_call(line: &str) -> bool {
+        let Some((_, args)) = split_call(line) else {
+            return false;
+        };
+        let mut iter = args.iter();
+        let alias_ok = iter.next().is_some_and(|alias| {
+            !alias.is_empty() && alias.chars().all(|c| c.is_alphanumeric() || c == '_')
+        });
+        alias_ok
+            && iter.all(|arg| {
+                arg.len() >= 2
+                    && arg.starts_with('"')
+                    && arg.ends_with('"')
+                    && !arg[1..arg.len() - 1].contains('"')
+            })
+    }
+
+    #[test]
+    fn c4_container_export_emits_well_formed_calls() {
+        let out = export(&c4_container_sample());
+        let calls: Vec<&str> = out
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                ["Container(", "ContainerDb(", "Person(", "System_Ext("]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+            })
+            .collect();
+        assert_eq!(calls.len(), 5, "unexpected output:\n{out}");
+        for call in &calls {
+            assert!(is_well_formed_call(call), "malformed call: {call}");
+        }
+        assert!(
+            out.contains("Container(Web_Application, \"Web Application\", \"[Container: SPA], React\", \"\")"),
+            "unexpected output:\n{out}"
+        );
+        assert!(out.contains("Container(API_Application, \"API Application\", \"[Container: Java], Spring Boot\", \"Handles #quot;orders#quot; and payments\")"));
+        assert!(!out.contains("\"\"\""), "stray quotes in:\n{out}");
+    }
+
+    #[test]
+    fn c4_relations_keep_technology_argument() {
+        let out = export(&c4_container_sample());
+        for line in out
+            .lines()
+            .filter(|line| line.trim_start().starts_with("Rel("))
+        {
+            let trimmed = line.trim();
+            let (name, args) = split_call(trimmed).expect("relation parses as a call");
+            assert_eq!(name, "Rel", "{trimmed}");
+            assert_eq!(args.len(), 4, "malformed relation: {trimmed}");
+            assert!(
+                args[..2]
+                    .iter()
+                    .all(|alias| !alias.is_empty() && !alias.contains('"')),
+                "malformed relation: {trimmed}"
+            );
+            assert!(
+                args[2..]
+                    .iter()
+                    .all(|arg| arg.starts_with('"') && arg.ends_with('"')),
+                "malformed relation: {trimmed}"
+            );
+        }
+        assert!(out.contains("Rel(Web_Application, API_Application, \"Calls\", \"JSON/HTTPS\")"));
+    }
+
+    #[test]
+    fn c4_component_and_context_use_fixed_arity() {
+        let diagram = Diagram::new(DiagramKind::C4Component, "Parts").with_elements([
+            Element::with_catalog_size("Controller", "c4_component", "Controller", 0.0, 0.0)
+                .with_prop("technology", "Rust"),
+        ]);
+        let out = export(&diagram);
+        assert!(
+            out.contains("Component(Controller, \"Controller\", \"Rust\", \"\")"),
+            "{out}"
+        );
+
+        let context = Diagram::new(DiagramKind::C4Context, "Ctx").with_elements([
+            Element::with_catalog_size("Bank", "c4_system", "Bank", 0.0, 0.0),
+        ]);
+        let out = export(&context);
+        assert!(out.contains("System(Bank, \"Bank\")"), "{out}");
+    }
 }
