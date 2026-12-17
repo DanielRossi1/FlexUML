@@ -794,3 +794,137 @@ async fn trimmed_element_id_duplicate_is_rejected() {
         "{duplicate}"
     );
 }
+
+/// Walks a schema and records every construct that strict MCP clients reject.
+fn schema_violations(value: &Value, path: &str, problems: &mut Vec<String>) {
+    const BANNED: &[&str] = &[
+        "$schema",
+        "$ref",
+        "$defs",
+        "definitions",
+        "nullable",
+        "title",
+    ];
+    const STANDARD_FORMATS: &[&str] = &[
+        "date-time",
+        "date",
+        "time",
+        "email",
+        "hostname",
+        "ipv4",
+        "ipv6",
+        "uri",
+        "uri-reference",
+        "regex",
+    ];
+    match value {
+        Value::Bool(_) => problems.push(format!("{path}: boolean schema")),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                schema_violations(item, &format!("{path}[{index}]"), problems);
+            }
+        }
+        Value::Object(map) => {
+            for key in map.keys() {
+                if BANNED.contains(&key.as_str()) && !path.ends_with("properties") {
+                    problems.push(format!("{path}: banned keyword `{key}`"));
+                }
+            }
+            if let Some(format) = map.get("format").and_then(Value::as_str) {
+                if !STANDARD_FORMATS.contains(&format) {
+                    problems.push(format!("{path}: non-standard format `{format}`"));
+                }
+            }
+            if map.get("type").is_some_and(Value::is_array) {
+                problems.push(format!("{path}: type union"));
+            }
+            if map
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
+                problems.push(format!("{path}: empty required"));
+            }
+            for (key, child) in map {
+                // Instance data, not schemas.
+                if matches!(key.as_str(), "enum" | "const" | "default") {
+                    continue;
+                }
+                // Property names are arbitrary, so only their schemas are checked.
+                if key == "properties" {
+                    if let Value::Object(properties) = child {
+                        for (name, schema) in properties {
+                            schema_violations(schema, &format!("{path}/{name}"), problems);
+                        }
+                    }
+                    continue;
+                }
+                schema_violations(child, &format!("{path}.{key}"), problems);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn every_tool_schema_is_strict_client_compatible() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    assert_eq!(tools.len(), super::server::TOOL_NAMES.len());
+    let mut problems = Vec::new();
+    for tool in &tools {
+        let name = tool.name.as_ref();
+        let name_ok = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        if !name_ok {
+            problems.push(format!(
+                "{name}: tool name does not match the allowed pattern"
+            ));
+        }
+        if tool
+            .description
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
+            problems.push(format!("{name}: missing description"));
+        }
+        if tool.output_schema.is_some() {
+            problems.push(format!("{name}: output schema must not be emitted"));
+        }
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        if schema["type"] != "object" || !schema["properties"].is_object() {
+            problems.push(format!("{name}: root must be an object with properties"));
+        }
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for field in required {
+                let field = field.as_str().unwrap_or_default();
+                if schema["properties"].get(field).is_none() {
+                    problems.push(format!("{name}: required `{field}` is not a property"));
+                }
+            }
+        }
+        schema_violations(&schema, name, &mut problems);
+    }
+    assert!(
+        problems.is_empty(),
+        "incompatible schemas:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn optional_diagram_argument_is_typed_as_object() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    let add_element = tools
+        .iter()
+        .find(|tool| tool.name == "add_element")
+        .unwrap();
+    let diagram = &add_element.input_schema["properties"]["diagram"];
+    assert_eq!(diagram["type"], "object");
+    let required = add_element.input_schema["required"].clone();
+    assert_eq!(required, json!(["kind"]));
+}
