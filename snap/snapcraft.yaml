@@ -74,6 +74,10 @@ parts:
       - libxdo3
     override-build: |
       set -eu
+      # The rustup build-snap installs no default toolchain; without this
+      # cargo fails with "rustup could not choose a version of cargo".
+      rustup default stable
+      rustup show
       # custom-protocol makes the release binary embed the static ui/ folder
       # (what `cargo tauri build` does); without it the app expects a dev server.
       cargo build --release --locked -p flexuml-desktop --features tauri/custom-protocol
