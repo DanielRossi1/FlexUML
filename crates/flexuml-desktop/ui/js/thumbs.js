@@ -1,4 +1,4 @@
-// Decorative mini previews for the 14 diagram kinds shown on the welcome
+// Decorative mini previews for the 21 diagram kinds shown on the welcome
 // screen. They are stylised thumbnails, not renderings of real documents.
 
 const S = 'fill="var(--c-surface)" stroke="var(--c-border)" stroke-width="1.4"';
@@ -202,6 +202,94 @@ const THUMBS = {
     <rect x="58" y="78" width="58" height="12" rx="4" fill="#94a3b8"/>
     <rect x="116" y="78" width="42" height="12" rx="4" fill="#ec4899"/>
     <rect x="158" y="78" width="38" height="12" rx="4" fill="#94a3b8"/>
+  `),
+  "c4-context": () => svg(`
+    ${actor(30, 46)}
+    <path d="M42 46 H76" ${LINE}/>
+    ${box(80, 20, 66, 52, 2)}
+    <rect x="132" y="12" width="76" height="32" rx="5" ${S} stroke-dasharray="4 3"/>
+    <rect x="132" y="66" width="76" height="32" rx="5" ${S} stroke-dasharray="4 3"/>
+    <path d="M146 46 V28 H132" ${LINE}/>
+    <path d="M146 60 V82 H132" ${LINE}/>
+    <path d="M125 26 l7 2 l-7 2" fill="none" stroke="var(--c-edge)" stroke-width="1.4"/>
+    <path d="M125 80 l7 2 l-7 2" fill="none" stroke="var(--c-edge)" stroke-width="1.4"/>
+  `),
+  "c4-container": () => svg(`
+    <rect x="10" y="8" width="200" height="94" rx="9" fill="var(--c-accent-soft)" fill-opacity=".3" stroke="var(--c-accent)" stroke-width="1.3" stroke-dasharray="6 4"/>
+    <text x="18" y="22" font-size="7" font-weight="700" fill="var(--c-accent)">Software system</text>
+    ${box(22, 30, 64, 40, 2)}
+    ${box(104, 30, 64, 40, 2)}
+    <path d="M86 50 H104" ${LINE}/>
+    <path d="M97 46 l7 4 l-7 4" ${LINE}/>
+    <path d="M54 70 V84 H64" ${LINE}/>
+    <rect x="152" y="66" width="44" height="30" rx="16" ${S}/>
+    <path d="M136 50 H152" ${LINE}/>
+  `),
+  "c4-component": () => svg(`
+    <rect x="10" y="8" width="200" height="94" rx="9" fill="none" stroke="var(--c-accent)" stroke-width="1.3" stroke-dasharray="6 4"/>
+    ${box(20, 22, 70, 32, 1)}
+    ${box(120, 22, 80, 32, 1)}
+    <rect x="62" y="66" width="96" height="26" rx="5" ${ACC}/>
+    <line x1="72" y1="78" x2="148" y2="78" stroke="var(--c-muted)" stroke-width="1.6" stroke-linecap="round" opacity=".55"/>
+    <path d="M90 54 V66" ${LINE}/>
+    <path d="M86 58 l4 -7 l4 7" ${LINE}/>
+    <path d="M120 38 H90" ${LINE}/>
+    <path d="M97 34 l-7 4 l7 4" ${LINE}/>
+    <path d="M160 54 V66" ${LINE} stroke-dasharray="4 3"/>
+  `),
+  "c4-code": () => svg(`
+    ${box(14, 12, 76, 42, 2)}
+    ${box(130, 12, 76, 42, 2)}
+    <text x="152" y="34" text-anchor="middle" font-size="6.5" font-weight="700" fill="var(--c-accent)">«interface»</text>
+    ${box(72, 70, 76, 32, 2)}
+    <path d="M90 54 V70" ${LINE}/>
+    <path d="M86 60 l4 -7 l4 7" ${LINE}/>
+    <path d="M130 34 H90" ${LINE} stroke-dasharray="4 3"/>
+    <path d="M97 30 l-7 4 l7 4" ${LINE}/>
+    <path d="M148 54 V70 H148" ${LINE}/>
+  `),
+  dag: () => svg(`
+    <rect x="12" y="42" width="48" height="24" rx="12" ${S}/>
+    <rect x="80" y="14" width="58" height="26" rx="6" ${ACC}/>
+    <rect x="80" y="70" width="58" height="26" rx="6" ${ACC}/>
+    <rect x="164" y="42" width="44" height="24" rx="12" ${S}/>
+    <line x1="88" y1="27" x2="130" y2="27" stroke="var(--c-muted)" stroke-width="1.6" stroke-linecap="round" opacity=".55"/>
+    <line x1="88" y1="83" x2="130" y2="83" stroke="var(--c-muted)" stroke-width="1.6" stroke-linecap="round" opacity=".55"/>
+    <path d="M60 54 H80" ${LINE}/>
+    <path d="M60 52 C70 52 70 27 80 27" ${LINE}/>
+    <path d="M60 56 C70 56 70 83 80 83" ${LINE}/>
+    <path d="M138 27 C150 27 150 50 164 52" ${LINE}/>
+    <path d="M138 83 C150 83 150 60 164 58" ${LINE}/>
+    <path d="M157 48 l7 4 l-7 4" ${LINE}/>
+    <circle cx="36" cy="54" r="2.2" fill="var(--c-accent)"/>
+    <circle cx="186" cy="54" r="2.2" fill="var(--c-accent)"/>
+  `),
+  dfd: () => svg(`
+    <rect x="12" y="40" width="48" height="30" rx="2" ${S}/>
+    <ellipse cx="112" cy="28" rx="34" ry="16" fill="var(--c-accent-soft)" stroke="var(--c-accent)" stroke-width="1.4"/>
+    <ellipse cx="112" cy="82" rx="34" ry="16" fill="var(--c-accent-soft)" stroke="var(--c-accent)" stroke-width="1.4"/>
+    <line x1="164" y1="52" x2="206" y2="52" stroke="var(--c-border)" stroke-width="1.4"/>
+    <line x1="164" y1="72" x2="206" y2="72" stroke="var(--c-border)" stroke-width="1.4"/>
+    <line x1="170" y1="52" x2="170" y2="72" stroke="var(--c-border)" stroke-width="1.4"/>
+    <path d="M60 46 H78 V28 H78" ${LINE}/>
+    <path d="M60 64 H78 V82 H78" ${LINE}/>
+    <path d="M146 28 H158 V46 H164" ${LINE}/>
+    <path d="M146 82 H158 V58 H164" ${LINE}/>
+    <path d="M70 22 l7 4 l-7 4" fill="none" stroke="var(--c-edge)" stroke-width="1.4"/>
+    <path d="M70 80 l7 4 l-7 4" fill="none" stroke="var(--c-edge)" stroke-width="1.4"/>
+  `),
+  graph: () => svg(`
+    <rect x="88" y="8" width="124" height="94" rx="10" fill="var(--c-accent-soft)" fill-opacity=".35" stroke="var(--c-accent)" stroke-width="1.3" stroke-dasharray="6 4"/>
+    <circle cx="30" cy="36" r="13" ${S}/>
+    <polygon points="30,70 42,77 42,91 30,98 18,91 18,77" ${ACC}/>
+    <rect x="104" y="28" width="46" height="26" rx="7" ${S}/>
+    <rect x="164" y="60" width="38" height="28" rx="4" ${ACC}/>
+    <path d="M43 36 C60 36 74 40 104 40" ${LINE}/>
+    <path d="M97 36 l7 4 l-7 4" ${LINE}/>
+    <path d="M44 74 C62 74 110 70 164 72" ${LINE} stroke-dasharray="4 3"/>
+    <path d="M30 49 V63" ${LINE}/>
+    <circle cx="150" cy="41" r="2.2" fill="var(--c-accent)"/>
+    <circle cx="184" cy="74" r="2.2" fill="var(--c-accent)"/>
   `),
 };
 

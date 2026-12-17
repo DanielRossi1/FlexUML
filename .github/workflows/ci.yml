@@ -59,3 +59,22 @@ jobs:
           for file in examples/sample-*.md; do
             target/release/flexuml validate "$file"
           done
+
+  js-check:
+    name: Check UI JavaScript
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check UI modules
+        run: |
+          set -e
+          for file in crates/flexuml-desktop/ui/js/*.js; do
+            echo "Checking $file"
+            node --experimental-default-type=module --check "$file" || { echo "Syntax error in $file"; exit 1; }
+          done

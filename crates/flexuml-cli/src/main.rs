@@ -3,7 +3,7 @@
 //! Demonstrates that the application core is delivery-agnostic: the same use
 //! cases are driven here from a terminal and from the desktop GUI.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -11,7 +11,8 @@ use flexuml_application::{
     AppError, DiagramExporter, DiagramUseCases, DocumentStore, ExportFormat, MarkdownCodec,
 };
 use flexuml_domain::{
-    all_elements, all_relationships, find_element, find_relationship, DiagramKind, DIAGRAM_SPECS,
+    all_elements, all_relationships, auto_layout, check_layout, find_element, find_relationship,
+    isolated_elements, DiagramKind, LayoutDirection, LayoutOptions, DIAGRAM_SPECS,
 };
 use flexuml_export::CompositeExporter;
 use flexuml_markdown::FlexMarkdownCodec;
@@ -40,18 +41,33 @@ fn main() -> ExitCode {
 
 fn usage() -> String {
     [
-        "FlexUML CLI — UML diagrams in Markdown",
+        concat!(
+            "FlexUML CLI ",
+            env!("CARGO_PKG_VERSION"),
+            " — diagrams in Markdown"
+        ),
         "",
         "Usage:",
         "  flexuml catalog [--out <file>]               Export the UML catalog as JSON",
-        "  flexuml new <kind> [--title <title>] [-o <file>] [--sample]",
-        "  flexuml validate <file.md>                   Validate a Markdown document",
-        "  flexuml export <file.md> --format <mermaid|plantuml> [-o <file>]",
-        "  flexuml examples <directory>                 Create the 14 example diagrams",
+        "  flexuml new <kind> [--title <title>] [-o <file>] [--sample] [--force]",
+        "  flexuml validate <file.md> [--strict] [--json] [--no-isolated]",
+        "  flexuml check <file.md> [--strict] [--json] [--no-isolated]",
+        "  flexuml layout <file.md> [--apply] [--direction <lr|tb>] [--json]",
+        "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
+        "  flexuml examples <directory> [--force]       Create the 21 example diagrams",
         "",
-        "Diagram kinds: class, object, component, composite, package, deployment,",
-        "profile, usecase, activity, state, sequence, communication,",
-        "interaction-overview, timing",
+        "Layout margins (validate/check/layout):",
+        "  --node-margin <units>       Minimum node-to-node distance (default 24)",
+        "  --edge-margin <units>       Minimum node-to-edge distance (default 16)",
+        "  --edge-edge-margin <units>  Minimum edge-to-edge distance (default 12)",
+        "  --no-isolated               Do not report elements without relationships",
+        "",
+        "Diagram kinds:",
+        "  UML: class, object, component, composite, package, deployment, profile,",
+        "       usecase, activity, state, sequence, communication,",
+        "       interaction-overview, timing",
+        "  C4:  c4-context, c4-container, c4-component, c4-code",
+        "  Other: dag, dfd, graph",
     ]
     .join("\n")
 }
@@ -68,7 +84,9 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "catalog" => cmd_catalog(&args[1..]),
         "new" => cmd_new(&args[1..]),
-        "validate" => cmd_validate(&args[1..]),
+        "validate" => cmd_validate(&args[1..], false),
+        "check" => cmd_validate(&args[1..], true),
+        "layout" => cmd_layout(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "examples" => cmd_examples(&args[1..]),
         other => Err(format!("unknown command `{other}`\n\n{}", usage())),
@@ -166,7 +184,13 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
         DiagramKind::from_id(kind_id).ok_or_else(|| format!("unknown diagram kind `{kind_id}`"))?;
     let title = take_option(args, "--title");
     let use_sample = args.iter().any(|arg| arg == "--sample");
+    let force = args.iter().any(|arg| arg == "--force");
     let output = take_option(args, "-o").unwrap_or_else(|| format!("{kind_id}.md"));
+    if !force && Path::new(&output).exists() {
+        return Err(format!(
+            "`{output}` already exists (use --force to overwrite)"
+        ));
+    }
 
     let diagram = if use_sample {
         sample_diagram(kind)
@@ -182,19 +206,218 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_validate(args: &[String]) -> Result<(), String> {
-    let file = positional(args, &[])
-        .first()
-        .cloned()
-        .ok_or_else(|| "specify the Markdown file".to_owned())?;
-    let opened = service().open(&file).map_err(|error| error.to_string())?;
-    println!(
-        "OK: {} — {} ({} elements, {} relationships)",
-        file,
-        opened.diagram.title,
-        opened.diagram.elements.len(),
-        opened.diagram.relationships.len()
+fn layered_options(args: &[String]) -> LayoutOptions {
+    let margin = |name: &str, fallback: f64| {
+        take_option(args, name)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(fallback)
+    };
+    let mut options = LayoutOptions::with_margins(
+        margin("--node-margin", 24.0),
+        margin("--edge-margin", 16.0),
+        margin("--edge-edge-margin", 12.0),
     );
+    if args
+        .iter()
+        .any(|arg| arg == "--no-isolated" || arg == "--ignore-isolated")
+    {
+        options = options.without_isolated();
+    }
+    options
+}
+
+fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
+    let file = positional(
+        args,
+        &["--node-margin", "--edge-margin", "--edge-edge-margin"],
+    )
+    .first()
+    .cloned()
+    .ok_or_else(|| "specify the Markdown file".to_owned())?;
+    let strict = args.iter().any(|arg| arg == "--strict");
+    let json = args.iter().any(|arg| arg == "--json");
+    let options = layered_options(args);
+
+    let raw =
+        std::fs::read_to_string(&file).map_err(|error| format!("cannot read `{file}`: {error}"))?;
+    let codec = FlexMarkdownCodec::new();
+    let diagram = match codec.decode_diagram(&raw) {
+        Ok(diagram) => diagram,
+        Err(error) => {
+            if json {
+                let report = serde_json::json!({
+                    "file": file,
+                    "valid": false,
+                    "errors": [error.to_string()],
+                    "warnings": [],
+                });
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+            } else {
+                eprintln!("Error: {error}");
+            }
+            return Err(format!("invalid document `{file}`"));
+        }
+    };
+
+    // Check semantic validity (missing endpoints, duplicate ids, ...).
+    let semantic_errors: Vec<String> = match diagram.validate() {
+        Ok(()) => Vec::new(),
+        Err(issues) => issues.iter().map(|issue| issue.to_string()).collect(),
+    };
+
+    let issues = check_layout(&diagram, &options);
+    let isolated: Vec<String> = isolated_elements(&diagram)
+        .into_iter()
+        .map(|element| element.id.clone())
+        .collect();
+
+    if json {
+        let report = serde_json::json!({
+            "file": file,
+            "title": diagram.title,
+            "kind": diagram.kind.id(),
+            "valid": semantic_errors.is_empty(),
+            "errors": semantic_errors,
+            "warnings": issues.iter().map(|issue| serde_json::json!({
+                "kind": issue.kind.id(),
+                "message": issue.message,
+                "elements": issue.elements,
+                "relationships": issue.relationships,
+            })).collect::<Vec<_>>(),
+            "layout": {
+                "issues": issues.iter().map(|issue| serde_json::json!({
+                    "kind": issue.kind.id(),
+                    "message": issue.message,
+                    "elements": issue.elements,
+                    "relationships": issue.relationships,
+                })).collect::<Vec<_>>(),
+                "isolated": isolated,
+                "options": {
+                    "nodeNode": options.node_node,
+                    "nodeEdge": options.node_edge,
+                    "edgeEdge": options.edge_edge,
+                    "includeIsolated": options.include_isolated,
+                },
+            },
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        if semantic_errors.is_empty() {
+            println!(
+                "Semantic validation OK: {} — {} ({} elements, {} relationships)",
+                file,
+                diagram.title,
+                diagram.elements.len(),
+                diagram.relationships.len()
+            );
+        } else {
+            println!("Semantic validation failed for {file}:");
+            for error in &semantic_errors {
+                println!("  error: {error}");
+            }
+        }
+        if !semantic_errors.is_empty() {
+            println!("Layout check skipped: fix the semantic errors above first.");
+        } else if issues.is_empty() && isolated.is_empty() {
+            println!(
+                "Layout check OK (margins: node-node {}, node-edge {}, edge-edge {})",
+                options.node_node, options.node_edge, options.edge_edge
+            );
+        } else {
+            println!("Layout report for {file}:");
+            for issue in &issues {
+                let level = match issue.kind {
+                    flexuml_domain::LayoutIssueKind::IsolatedElement => "warning",
+                    _ => "warning",
+                };
+                println!("  {level}: [{}] {}", issue.kind.id(), issue.message);
+            }
+            if options.include_isolated && isolated.is_empty() {
+                // isolated issues already included in `issues`
+            }
+        }
+    }
+
+    if !semantic_errors.is_empty() {
+        return Err(format!(
+            "{} semantic validation error(s) in `{file}`",
+            semantic_errors.len()
+        ));
+    }
+    if strict && !issues.is_empty() {
+        return Err(format!(
+            "{} layout issue(s) in `{file}` (strict mode)",
+            issues.len()
+        ));
+    }
+    Ok(())
+}
+
+fn cmd_layout(args: &[String]) -> Result<(), String> {
+    let file = positional(
+        args,
+        &[
+            "--direction",
+            "--node-margin",
+            "--edge-margin",
+            "--edge-edge-margin",
+        ],
+    )
+    .first()
+    .cloned()
+    .ok_or_else(|| "specify the Markdown file".to_owned())?;
+    let direction_id = take_option(args, "--direction").unwrap_or_else(|| "lr".to_owned());
+    let direction = LayoutDirection::from_id(&direction_id)
+        .ok_or_else(|| format!("unknown layout direction `{direction_id}` (use lr or tb)"))?;
+    let apply = args.iter().any(|arg| arg == "--apply");
+    let json = args.iter().any(|arg| arg == "--json");
+    let options = layered_options(args);
+
+    let opened = service().open(&file).map_err(|error| error.to_string())?;
+    let laid_out = auto_layout(&opened.diagram, &options, direction);
+    let remaining = check_layout(&laid_out, &options);
+    if apply {
+        service()
+            .save(&file, &laid_out)
+            .map_err(|error| error.to_string())?;
+    }
+    if json {
+        let report = serde_json::json!({
+            "file": file,
+            "direction": direction.id(),
+            "applied": apply,
+            "remainingIssues": remaining.iter().map(|issue| serde_json::json!({
+                "kind": issue.kind.id(),
+                "message": issue.message,
+                "elements": issue.elements,
+                "relationships": issue.relationships,
+            })).collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else if apply {
+        println!(
+            "Applied {} layout to {file} ({} remaining layout issue(s))",
+            direction.id(),
+            remaining.len()
+        );
+        for issue in &remaining {
+            println!("  warning: [{}] {}", issue.kind.id(), issue.message);
+        }
+    } else {
+        println!(
+            "{}",
+            service()
+                .encode_markdown(&laid_out)
+                .map_err(|error| error.to_string())?
+        );
+    }
     Ok(())
 }
 
@@ -208,13 +431,26 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let format =
         ExportFormat::from_id(&format_id).ok_or_else(|| format!("unknown format `{format_id}`"))?;
     let opened = service().open(&file).map_err(|error| error.to_string())?;
-    let exported = service()
-        .export(&opened.diagram, format)
-        .map_err(|error| error.to_string())?;
     if let Some(out) = take_option(args, "-o") {
-        std::fs::write(&out, exported).map_err(|error| format!("cannot write `{out}`: {error}"))?;
+        if format.is_binary() {
+            service()
+                .save_export_bytes(&out, &opened.diagram, format)
+                .map_err(|error| error.to_string())?;
+        } else {
+            service()
+                .save_export(&out, &opened.diagram, format)
+                .map_err(|error| error.to_string())?;
+        }
         println!("Exported {out} ({})", format.label());
+    } else if format.is_binary() {
+        return Err(format!(
+            "{} export is binary: specify an output file with -o <file>",
+            format.label()
+        ));
     } else {
+        let exported = service()
+            .export(&opened.diagram, format)
+            .map_err(|error| error.to_string())?;
         print!("{exported}");
     }
     Ok(())
@@ -225,9 +461,25 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
         .first()
         .cloned()
         .ok_or_else(|| "specify the destination directory".to_owned())?;
+    let force = args.iter().any(|arg| arg == "--force");
+    let samples = all_samples();
+    if !force {
+        let existing: Vec<String> = samples
+            .iter()
+            .map(|diagram| PathBuf::from(&dir).join(format!("{}.md", diagram.id)))
+            .filter(|path| path.exists())
+            .map(|path| path.display().to_string())
+            .collect();
+        if !existing.is_empty() {
+            return Err(format!(
+                "refusing to overwrite existing example files (use --force): {}",
+                existing.join(", ")
+            ));
+        }
+    }
     std::fs::create_dir_all(&dir).map_err(|error| format!("cannot create `{dir}`: {error}"))?;
     let service = service();
-    for diagram in all_samples() {
+    for diagram in samples {
         let path = PathBuf::from(&dir).join(format!("{}.md", diagram.id));
         let location = path.to_string_lossy().to_string();
         service
@@ -235,7 +487,7 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         println!("  {location}");
     }
-    println!("Created 14 examples in {dir}");
+    println!("Created 21 examples in {dir}");
     Ok(())
 }
 

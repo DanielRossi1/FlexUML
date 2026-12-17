@@ -66,6 +66,18 @@ impl fmt::Display for RelationshipKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Point {
+    pub fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Element {
     pub id: String,
@@ -84,6 +96,9 @@ pub struct Element {
     pub color: Option<String>,
     /// Optional containment reference (e.g. a part inside a structured classifier).
     pub parent: Option<String>,
+    /// When true the element's geometry is protected from accidental edits and
+    /// from automatic layout.
+    pub locked: bool,
     /// Extensible adapter/UI properties (e.g. `operator` for a sequence fragment).
     pub props: BTreeMap<String, String>,
 }
@@ -111,6 +126,7 @@ impl Element {
             methods: Vec::new(),
             color: None,
             parent: None,
+            locked: false,
             props: BTreeMap::new(),
         }
     }
@@ -164,6 +180,11 @@ impl Element {
         self
     }
 
+    pub fn with_locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
+        self
+    }
+
     pub fn with_prop(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.props.insert(key.into(), value.into());
         self
@@ -189,6 +210,9 @@ pub struct Relationship {
     pub stereotype: Option<String>,
     /// Message order in sequence diagrams (lower values are drawn first).
     pub order: Option<u32>,
+    /// Optional intermediate route points chosen by the user. When empty the
+    /// renderer derives an automatic orthogonal route.
+    pub waypoints: Vec<Point>,
     pub props: BTreeMap<String, String>,
 }
 
@@ -209,6 +233,7 @@ impl Relationship {
             target_multiplicity: None,
             stereotype: None,
             order: None,
+            waypoints: Vec::new(),
             props: BTreeMap::new(),
         }
     }
@@ -235,6 +260,19 @@ impl Relationship {
 
     pub fn with_order(mut self, order: u32) -> Self {
         self.order = Some(order);
+        self
+    }
+
+    pub fn with_waypoints<I>(mut self, waypoints: I) -> Self
+    where
+        I: IntoIterator<Item = Point>,
+    {
+        self.waypoints = waypoints.into_iter().collect();
+        self
+    }
+
+    pub fn with_waypoint(mut self, x: f64, y: f64) -> Self {
+        self.waypoints.push(Point::new(x, y));
         self
     }
 
@@ -312,6 +350,12 @@ impl Diagram {
     pub fn relationship(&self, id: &str) -> Option<&Relationship> {
         self.relationships
             .iter()
+            .find(|relationship| relationship.id == id)
+    }
+
+    pub fn relationship_mut(&mut self, id: &str) -> Option<&mut Relationship> {
+        self.relationships
+            .iter_mut()
             .find(|relationship| relationship.id == id)
     }
 
@@ -429,6 +473,27 @@ impl Diagram {
                         &path,
                         format!("container element `{parent}` does not exist"),
                     ));
+                } else {
+                    // Walk the containment chain to reject parent cycles.
+                    let mut cursor = parent.as_str();
+                    let mut steps = 0usize;
+                    while steps < self.elements.len() + 1 {
+                        steps += 1;
+                        let Some(container) = self.elements.iter().find(|c| c.id == cursor) else {
+                            break;
+                        };
+                        let Some(next) = container.parent.as_deref() else {
+                            break;
+                        };
+                        if next == element.id.as_str() {
+                            issues.push(ValidationIssue::new(
+                                &path,
+                                format!("containment cycle through `{parent}`"),
+                            ));
+                            break;
+                        }
+                        cursor = next;
+                    }
                 }
             }
         }
@@ -482,6 +547,64 @@ impl Diagram {
                     format!("target element `{}` does not exist", relationship.to),
                 ));
             }
+            for (point_index, point) in relationship.waypoints.iter().enumerate() {
+                if !finite(point.x) || !finite(point.y) {
+                    issues.push(ValidationIssue::new(
+                        &path,
+                        format!("waypoint {point_index} has invalid coordinates"),
+                    ));
+                }
+            }
+        }
+
+        if self.kind == DiagramKind::Dag {
+            // Kahn's algorithm: DAG diagrams must not contain dependency cycles.
+            let mut indegree: BTreeMap<&str, usize> =
+                element_ids.iter().copied().map(|id| (id, 0usize)).collect();
+            let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for rel in &self.relationships {
+                if rel.from == rel.to {
+                    issues.push(ValidationIssue::new(
+                        format!("relationships ({})", rel.id),
+                        "DAG dependencies cannot be self-referential",
+                    ));
+                    continue;
+                }
+                indegree.entry(rel.to.as_str()).and_modify(|d| *d += 1);
+                adjacency
+                    .entry(rel.from.as_str())
+                    .or_default()
+                    .push(rel.to.as_str());
+            }
+            let mut ready: Vec<&str> = indegree
+                .iter()
+                .filter(|(_, degree)| **degree == 0)
+                .map(|(id, _)| *id)
+                .collect();
+            let mut visited = 0usize;
+            while let Some(id) = ready.pop() {
+                visited += 1;
+                if let Some(targets) = adjacency.get(id) {
+                    for target in targets {
+                        if let Some(degree) = indegree.get_mut(target) {
+                            if *degree > 0 {
+                                *degree -= 1;
+                                if *degree == 0 {
+                                    ready.push(target);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Dangling relationships are skipped above (they have no indegree
+            // entry), so this count only reflects the cycle itself.
+            if visited < element_ids.len() {
+                issues.push(ValidationIssue::new(
+                    "diagram",
+                    "a DAG diagram cannot contain dependency cycles",
+                ));
+            }
         }
 
         if issues.is_empty() {
@@ -528,6 +651,25 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.message.contains("is not valid")));
+    }
+
+    #[test]
+    fn reports_cycle_alongside_dangling_edge() {
+        let diagram = Diagram::new(DiagramKind::Dag, "Build")
+            .with_elements([
+                Element::with_catalog_size("a", "graph_node", "A", 0.0, 0.0),
+                Element::with_catalog_size("b", "graph_node", "B", 100.0, 0.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "dag_dependency", "a", "b"),
+                Relationship::new("r2", "dag_dependency", "b", "a"),
+                Relationship::new("r3", "dag_dependency", "a", "missing"),
+            ]);
+        let issues = diagram.validate().unwrap_err();
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("does not exist")));
+        assert!(issues.iter().any(|issue| issue.message.contains("cycles")));
     }
 
     #[test]

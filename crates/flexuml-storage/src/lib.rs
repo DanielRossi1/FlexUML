@@ -24,6 +24,10 @@ impl DocumentStore for FileDocumentStore {
     }
 
     fn write(&self, location: &str, contents: &str) -> Result<(), AppError> {
+        self.write_bytes(location, contents.as_bytes())
+    }
+
+    fn write_bytes(&self, location: &str, contents: &[u8]) -> Result<(), AppError> {
         let path = Path::new(location);
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -35,8 +39,21 @@ impl DocumentStore for FileDocumentStore {
                 })?;
             }
         }
-        fs::write(path, contents)
-            .map_err(|error| AppError::Storage(format!("cannot write `{location}`: {error}")))
+        // Write to a temporary sibling and rename it into place so that an
+        // interrupted write never leaves a truncated document behind.
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".to_owned());
+        let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+        let result = fs::write(&temp, contents).and_then(|()| fs::rename(&temp, path));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temp);
+            return Err(AppError::Storage(format!(
+                "cannot write `{location}`: {error}"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -52,6 +69,28 @@ mod tests {
         let store = FileDocumentStore::new();
         store.write(&location, "contents").unwrap();
         assert_eq!(store.read(&location).unwrap(), "contents");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_replaces_contents_without_temp_leftovers() {
+        let dir = std::env::temp_dir().join(format!(
+            "flexuml-storage-atomic-test-{}",
+            std::process::id()
+        ));
+        let path = dir.join("doc.md");
+        let location = path.to_string_lossy().to_string();
+        let store = FileDocumentStore::new();
+        store.write(&location, "first version").unwrap();
+        store.write(&location, "second").unwrap();
+        assert_eq!(store.read(&location).unwrap(), "second");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "doc.md")
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected files: {leftovers:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

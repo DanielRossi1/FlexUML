@@ -45,6 +45,8 @@ impl std::error::Error for AppError {}
 pub enum ExportFormat {
     Mermaid,
     PlantUml,
+    Svg,
+    Png,
 }
 
 impl ExportFormat {
@@ -52,6 +54,8 @@ impl ExportFormat {
         match id.trim().to_ascii_lowercase().as_str() {
             "mermaid" | "mmd" => Some(ExportFormat::Mermaid),
             "plantuml" | "puml" => Some(ExportFormat::PlantUml),
+            "svg" => Some(ExportFormat::Svg),
+            "png" => Some(ExportFormat::Png),
             _ => None,
         }
     }
@@ -60,6 +64,8 @@ impl ExportFormat {
         match self {
             ExportFormat::Mermaid => "mermaid",
             ExportFormat::PlantUml => "plantuml",
+            ExportFormat::Svg => "svg",
+            ExportFormat::Png => "png",
         }
     }
 
@@ -67,13 +73,21 @@ impl ExportFormat {
         match self {
             ExportFormat::Mermaid => "Mermaid",
             ExportFormat::PlantUml => "PlantUML",
+            ExportFormat::Svg => "SVG",
+            ExportFormat::Png => "PNG",
         }
+    }
+
+    pub fn is_binary(self) -> bool {
+        matches!(self, ExportFormat::Png)
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             ExportFormat::Mermaid => "mmd",
             ExportFormat::PlantUml => "puml",
+            ExportFormat::Svg => "svg",
+            ExportFormat::Png => "png",
         }
     }
 }
@@ -89,11 +103,23 @@ pub trait MarkdownCodec: Send + Sync {
 pub trait DocumentStore: Send + Sync {
     fn read(&self, location: &str) -> Result<String, AppError>;
     fn write(&self, location: &str, contents: &str) -> Result<(), AppError>;
+    /// Write raw bytes (used by binary exports such as PNG).
+    fn write_bytes(&self, location: &str, contents: &[u8]) -> Result<(), AppError> {
+        let text = std::str::from_utf8(contents).map_err(|_| {
+            AppError::Storage(format!("cannot write binary content to `{location}`"))
+        })?;
+        self.write(location, text)
+    }
 }
 
 /// Driven port: export a diagram to an external notation.
 pub trait DiagramExporter: Send + Sync {
     fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError>;
+    /// Export to raw bytes. Text formats delegate to [`DiagramExporter::export`];
+    /// binary formats such as PNG override this method.
+    fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
+        self.export(diagram, format).map(String::into_bytes)
+    }
 }
 
 /// Result of opening a document from a store.
@@ -131,10 +157,17 @@ pub trait DiagramUseCases: Send + Sync {
     fn open(&self, location: &str) -> Result<OpenedDocument, AppError>;
     fn save(&self, location: &str, diagram: &Diagram) -> Result<SavedDocument, AppError>;
     fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError>;
+    fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError>;
     fn save_export(
         &self,
         location: &str,
         diagram: &Diagram,
         format: ExportFormat,
     ) -> Result<SavedExport, AppError>;
+    fn save_export_bytes(
+        &self,
+        location: &str,
+        diagram: &Diagram,
+        format: ExportFormat,
+    ) -> Result<String, AppError>;
 }

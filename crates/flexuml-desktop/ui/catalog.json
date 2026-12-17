@@ -195,6 +195,33 @@
         {
           "backLayer": false,
           "compartments": false,
+          "defaultName": "Package",
+          "height": 120.0,
+          "id": "package",
+          "label": "Package",
+          "width": 200.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Boundary",
+          "height": 380.0,
+          "id": "architecture_boundary",
+          "label": "Architectural boundary",
+          "width": 560.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "System",
+          "height": 340.0,
+          "id": "system_boundary",
+          "label": "System boundary",
+          "width": 480.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
           "defaultName": "Note",
           "height": 100.0,
           "id": "note",
@@ -240,6 +267,18 @@
           "defaultLabel": "",
           "id": "connector",
           "label": "Connector"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "interface_provided",
+          "label": "Provided interface"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "interface_required",
+          "label": "Required interface"
         }
       ]
     },
@@ -426,6 +465,24 @@
         {
           "backLayer": false,
           "compartments": false,
+          "defaultName": "Container",
+          "height": 170.0,
+          "id": "container",
+          "label": "Deployment container",
+          "width": 260.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Process",
+          "height": 130.0,
+          "id": "process",
+          "label": "Process",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
           "defaultName": "Artifact",
           "height": 90.0,
           "id": "artifact",
@@ -440,6 +497,15 @@
           "id": "component",
           "label": "Component",
           "width": 230.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Boundary",
+          "height": 380.0,
+          "id": "architecture_boundary",
+          "label": "Architectural boundary",
+          "width": 560.0
         },
         {
           "backLayer": false,
@@ -792,6 +858,12 @@
           "defaultLabel": "",
           "id": "object_flow",
           "label": "Object flow"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "exception_handler",
+          "label": "Exception handler"
         }
       ]
     },
@@ -872,6 +944,15 @@
           "width": 40.0
         },
         {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Region",
+          "height": 180.0,
+          "id": "state_region",
+          "label": "Concurrent region",
+          "width": 280.0
+        },
+        {
           "backLayer": false,
           "compartments": false,
           "defaultName": "Note",
@@ -895,6 +976,12 @@
           "defaultLabel": "",
           "id": "dependency",
           "label": "Dependency"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "exception_handler",
+          "label": "Exception handler"
         }
       ]
     },
@@ -955,6 +1042,15 @@
           "id": "fragment",
           "label": "Combined fragment",
           "width": 420.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "",
+          "height": 90.0,
+          "id": "activation",
+          "label": "Activation bar",
+          "width": 14.0
         },
         {
           "backLayer": false,
@@ -1174,9 +1270,535 @@
           "label": "State transition"
         }
       ]
+    },
+    {
+      "defaultRelationship": "c4_uses",
+      "description": "People, software systems and external dependencies at the C4 context level.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Person",
+          "height": 120.0,
+          "id": "c4_person",
+          "label": "Person",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Software System",
+          "height": 130.0,
+          "id": "c4_system",
+          "label": "Software system",
+          "width": 260.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "External System",
+          "height": 120.0,
+          "id": "c4_external_system",
+          "label": "External system",
+          "width": 240.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "System",
+          "height": 340.0,
+          "id": "system_boundary",
+          "label": "System boundary",
+          "width": 480.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "c4-context",
+      "label": "C4 context diagram",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_uses",
+          "label": "Uses"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_contains",
+          "label": "Contains"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dependency"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "c4_uses",
+      "description": "Containers, applications and data stores that make up a software system.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Person",
+          "height": 120.0,
+          "id": "c4_person",
+          "label": "Person",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Container",
+          "height": 130.0,
+          "id": "c4_container",
+          "label": "C4 container",
+          "width": 250.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Database",
+          "height": 120.0,
+          "id": "c4_database",
+          "label": "Database / data store",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "External System",
+          "height": 120.0,
+          "id": "c4_external_system",
+          "label": "External system",
+          "width": 240.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Software System",
+          "height": 130.0,
+          "id": "c4_system",
+          "label": "Software system",
+          "width": 260.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "System",
+          "height": 340.0,
+          "id": "system_boundary",
+          "label": "System boundary",
+          "width": 480.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "c4-container",
+      "label": "C4 container diagram",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_uses",
+          "label": "Uses"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_contains",
+          "label": "Contains"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dependency"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "c4_uses",
+      "description": "Components inside a container and their collaborations.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Person",
+          "height": 120.0,
+          "id": "c4_person",
+          "label": "Person",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Container",
+          "height": 130.0,
+          "id": "c4_container",
+          "label": "C4 container",
+          "width": 250.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Component",
+          "height": 110.0,
+          "id": "c4_component",
+          "label": "C4 component",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Database",
+          "height": 120.0,
+          "id": "c4_database",
+          "label": "Database / data store",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "External System",
+          "height": 120.0,
+          "id": "c4_external_system",
+          "label": "External system",
+          "width": 240.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "System",
+          "height": 340.0,
+          "id": "system_boundary",
+          "label": "System boundary",
+          "width": 480.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "c4-component",
+      "label": "C4 component diagram",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_uses",
+          "label": "Uses"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_contains",
+          "label": "Contains"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dependency"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "c4_uses",
+      "description": "Classes, interfaces and code elements inside a component.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Component",
+          "height": 110.0,
+          "id": "c4_component",
+          "label": "C4 component",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "CodeElement",
+          "height": 130.0,
+          "id": "c4_code",
+          "label": "C4 code element",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "NewClass",
+          "height": 150.0,
+          "id": "class",
+          "label": "Class",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Interface",
+          "height": 130.0,
+          "id": "interface",
+          "label": "Interface",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Enumeration",
+          "height": 140.0,
+          "id": "enum",
+          "label": "Enumeration",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "c4-code",
+      "label": "C4 code diagram",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "c4_uses",
+          "label": "Uses"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "association",
+          "label": "Association"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "directed_association",
+          "label": "Directed association"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "aggregation",
+          "label": "Aggregation"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "composition",
+          "label": "Composition"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "generalization",
+          "label": "Generalization"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "realization",
+          "label": "Realization"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dependency"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "dag_dependency",
+      "description": "Directed acyclic graph of tasks, inputs, outputs and dependencies.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Input",
+          "height": 70.0,
+          "id": "dag_input",
+          "label": "Input",
+          "width": 170.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Task",
+          "height": 80.0,
+          "id": "dag_node",
+          "label": "Task / node",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Output",
+          "height": 70.0,
+          "id": "dag_output",
+          "label": "Output",
+          "width": 170.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "dag",
+      "label": "DAG / pipeline diagram",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "dag_dependency",
+          "label": "Dependency"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "data_flow",
+      "description": "Processes, data stores, external entities and data flows.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Process",
+          "height": 100.0,
+          "id": "dfd_process",
+          "label": "Process",
+          "width": 190.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Data Store",
+          "height": 80.0,
+          "id": "dfd_data_store",
+          "label": "Data store",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "External Entity",
+          "height": 90.0,
+          "id": "dfd_external_entity",
+          "label": "External entity",
+          "width": 180.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "dfd",
+      "label": "Data flow diagram",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "data_flow",
+          "label": "Data flow"
+        }
+      ]
+    },
+    {
+      "defaultRelationship": "graph_edge",
+      "description": "Customizable nodes, groups and relationships with configurable shapes and styles.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Node",
+          "height": 90.0,
+          "id": "graph_node",
+          "label": "Graph node",
+          "width": 180.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Group",
+          "height": 300.0,
+          "id": "graph_group",
+          "label": "Group / cluster",
+          "width": 400.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "graph",
+      "label": "Generic graph",
+      "relationships": [
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "graph_edge",
+          "label": "Directed edge"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "graph_link",
+          "label": "Undirected edge"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "dependency",
+          "label": "Dependency"
+        }
+      ]
     }
   ],
-  "elementCount": 52,
+  "elementCount": 72,
   "format": 1,
-  "relationshipCount": 29
+  "relationshipCount": 38
 }

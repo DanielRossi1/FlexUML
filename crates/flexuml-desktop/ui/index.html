@@ -18,7 +18,7 @@
         <div class="brand">
           <span class="brand-mark" data-logo></span>
           <span class="brand-name">FlexUML</span>
-          <span class="pill">v0.1 · Hexagonal</span>
+          <span class="pill">v0.2.0 · Hexagonal</span>
         </div>
         <div class="welcome-nav-actions">
           <button id="welcome-open" class="btn btn-outline" data-icon="folder">Open .md file</button>
@@ -30,7 +30,7 @@
         <div class="hero">
           <div class="hero-badge">
             <span class="hero-dot"></span>
-            UML 2.5 · 14 diagrams · two-way Markdown
+            UML 2.5 · 21 diagrams · two-way Markdown
           </div>
           <h1>Draw UML.<br /><span class="grad">Save Markdown.</span></h1>
           <p>
@@ -38,13 +38,13 @@
             Every diagram lives in a readable <code>.md</code> file that you can edit by hand or with AI agents.
           </p>
           <div class="hero-stats">
-            <div class="stat"><strong>14</strong><span>diagram types</span></div>
+            <div class="stat"><strong id="stat-kinds">21</strong><span>diagram types</span></div>
             <div class="stat-sep"></div>
-            <div class="stat"><strong>52</strong><span>UML elements</span></div>
+            <div class="stat"><strong id="stat-elements">72</strong><span>UML elements</span></div>
             <div class="stat-sep"></div>
-            <div class="stat"><strong>29</strong><span>relationships</span></div>
+            <div class="stat"><strong id="stat-relationships">38</strong><span>relationships</span></div>
             <div class="stat-sep"></div>
-            <div class="stat"><strong>2</strong><span>exports: Mermaid &amp; PlantUML</span></div>
+            <div class="stat"><strong id="stat-exports">4</strong><span>exports: Mermaid, PlantUML, SVG &amp; PNG</span></div>
           </div>
         </div>
 
@@ -68,7 +68,7 @@
             <h3>Markdown with YAML front matter and a <code>flexuml</code> block</h3>
             <p>
               Metadata and type in the front matter, description in the Markdown body, sketch model and layout
-              in the <code>flexuml</code> block. Guaranteed lossless round-trip, exportable to Mermaid and PlantUML.
+              in the <code>flexuml</code> block. Guaranteed lossless round-trip, exportable to Mermaid, PlantUML, SVG and PNG.
             </p>
           </div>
           <pre class="markdown-preview"><span class="tok-front">---</span>
@@ -90,7 +90,7 @@
 
       <footer class="welcome-footer">
         <span>FlexUML · Tauri 2 + Rust · Hexagonal architecture (Ports &amp; Adapters)</span>
-        <span>Fully local, no server.</span>
+        <span>Fully local: no cloud service. The MCP endpoint listens on 127.0.0.1 only.</span>
       </footer>
     </section>
 
@@ -114,11 +114,32 @@
           <button id="btn-save" class="btn btn-primary" data-icon="save">Save</button>
           <button id="btn-export" class="btn btn-ghost" data-icon="share">Export</button>
           <span class="divider"></span>
+          <div class="layout-group" role="group" aria-label="Auto layout">
+            <button id="btn-layout" class="btn btn-ghost" data-icon="layout" title="Auto layout the diagram">Auto layout</button>
+            <select id="layout-direction" class="select layout-dir" aria-label="Layout direction" title="Layout direction">
+              <option value="LR">LR</option>
+              <option value="TB">TB</option>
+            </select>
+          </div>
+          <button id="btn-lock" class="icon-btn" data-icon="lock" title="Lock or unlock the selected element" aria-pressed="false"></button>
+          <span class="warn-toggle-wrap">
+            <button id="btn-warnings" class="icon-btn" data-icon="warning" title="Show layout warnings" aria-expanded="false" aria-controls="layout-warnings"></button>
+            <span id="warning-count" class="count-badge hidden">0</span>
+          </span>
+          <button id="btn-mcp" class="btn btn-ghost btn-mcp" data-icon="mcp" data-state="stopped" title="AI and MCP server" aria-expanded="false" aria-controls="mcp-panel">AI / MCP</button>
+          <span class="divider"></span>
           <button id="btn-undo" class="icon-btn" data-icon="undo" title="Undo (Ctrl+Z)"></button>
           <button id="btn-redo" class="icon-btn" data-icon="redo" title="Redo (Ctrl+Shift+Z)"></button>
           <button id="btn-theme" class="icon-btn" data-icon="sun" title="Toggle theme"></button>
         </div>
       </header>
+
+      <div id="reload-banner" class="reload-banner hidden" role="status" aria-live="polite">
+        <span class="reload-dot" aria-hidden="true"></span>
+        <span id="reload-text" class="reload-text">File changed on disk.</span>
+        <button id="reload-now" class="btn btn-primary btn-small">Reload</button>
+        <button id="reload-dismiss" class="btn btn-ghost btn-small">Dismiss</button>
+      </div>
 
       <div class="workspace">
         <aside class="sidebar" id="sidebar">
@@ -131,7 +152,7 @@
           <div id="palette-relations" class="relation-list"></div>
           <div class="sidebar-hint" id="sidebar-hint">
             Drag an element onto the canvas or click it. Select a relationship and connect two elements
-            (you can also drag from the connection points).
+            (you can also drag from the connection points). Hold Alt while dragging to bypass the guardrails.
           </div>
         </aside>
 
@@ -144,6 +165,77 @@
               <span>Drag an element from the palette to get started, or open an example from the home screen.</span>
             </div>
             <div class="connect-banner hidden" id="connect-banner"></div>
+            <aside id="layout-warnings" class="warn-panel hidden" aria-labelledby="warn-title">
+              <div class="warn-head">
+                <span class="warn-icon" data-icon="warning" data-icon-size="16"></span>
+                <strong id="warn-title">Layout warnings</strong>
+                <span id="warn-count" class="count-badge">0</span>
+                <button id="warn-close" class="icon-btn" data-icon="close" data-icon-size="15" title="Close warnings"></button>
+              </div>
+              <ul id="warn-list" class="warn-list"></ul>
+              <div class="warn-foot">Offending elements and links are outlined in amber on the canvas.</div>
+            </aside>
+            <aside id="mcp-panel" class="mcp-panel hidden" role="dialog" aria-labelledby="mcp-title">
+              <div class="mcp-head">
+                <span class="mcp-head-icon" data-icon="mcp" data-icon-size="18"></span>
+                <div class="mcp-head-copy">
+                  <h3 id="mcp-title">AI / MCP server</h3>
+                  <p>Let AI agents read and edit this diagram live through MCP.</p>
+                </div>
+                <button id="mcp-close" class="icon-btn" data-icon="close" data-icon-size="15" title="Close"></button>
+              </div>
+              <div class="mcp-status-row">
+                <span id="mcp-status" class="mcp-status" data-state="stopped"><span class="mcp-dot"></span><span id="mcp-status-text">Stopped</span></span>
+                <span id="mcp-attached" class="mcp-attached hidden">Attached to this window</span>
+              </div>
+              <label class="switch-row" for="mcp-enabled">
+                <span><strong>Server enabled</strong><small>Serves MCP requests on 127.0.0.1 only</small></span>
+                <input id="mcp-enabled" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div class="field mcp-port">
+                <label for="mcp-port">Port</label>
+                <input id="mcp-port" class="input" type="number" min="1" max="65535" step="1" inputmode="numeric" />
+              </div>
+              <div class="field">
+                <span class="field-label">Endpoint</span>
+                <div class="mcp-copy-row">
+                  <code id="mcp-endpoint" class="mcp-endpoint">http://127.0.0.1:3927/mcp</code>
+                  <button id="mcp-copy-endpoint" class="icon-btn" data-icon="copy" data-icon-size="15" title="Copy endpoint"></button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="mcp-token">Bearer token</label>
+                <div class="mcp-copy-row">
+                  <input id="mcp-token" class="input mcp-token" type="text" readonly spellcheck="false" autocomplete="off" />
+                  <button id="mcp-token-copy" class="icon-btn" data-icon="copy" data-icon-size="15" title="Copy token"></button>
+                  <button id="mcp-token-regen" class="btn btn-outline btn-small" data-icon="refresh" title="Generate a new token; update MCP clients afterwards">Regenerate</button>
+                </div>
+                <span class="hint">Send it as <code>Authorization: Bearer &lt;token&gt;</code>.</span>
+              </div>
+              <div class="mcp-caps">
+                <span><strong id="mcp-tools-count">0</strong> tools</span>
+                <span class="status-dot">·</span>
+                <span><strong id="mcp-resources-count">0</strong> resources</span>
+              </div>
+              <div id="mcp-error" class="mcp-error hidden" role="alert"></div>
+              <div class="mcp-section">
+                <div class="insp-section-title">Client configuration</div>
+                <pre id="mcp-config" class="mcp-config" aria-label="MCP client configuration"></pre>
+                <div class="mcp-actions">
+                  <button id="mcp-copy-config" class="btn btn-primary btn-small" data-icon="copy">Copy client config</button>
+                  <button id="mcp-copy-guide" class="btn btn-outline btn-small" data-icon="copy">Copy guide</button>
+                </div>
+              </div>
+              <details class="mcp-details">
+                <summary>Agent guide</summary>
+                <textarea id="mcp-guide" class="textarea mcp-guide" readonly spellcheck="false" aria-label="FlexUML MCP agent guide"></textarea>
+              </details>
+              <details class="mcp-details">
+                <summary>Tools and resources</summary>
+                <div id="mcp-tools" class="chip-list"></div>
+                <div id="mcp-resources" class="chip-list"></div>
+              </details>
+            </aside>
             <div class="zoom-controls">
               <button id="zoom-out" class="zoom-btn" data-icon="minus" title="Zoom out"></button>
               <span id="zoom-label" class="zoom-label">100%</span>

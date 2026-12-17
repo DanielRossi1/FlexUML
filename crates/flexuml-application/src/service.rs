@@ -94,7 +94,18 @@ impl DiagramUseCases for DiagramService {
 
     fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError> {
         self.ensure_valid(diagram)?;
+        if format.is_binary() {
+            return Err(AppError::Export(format!(
+                "{} is a binary format: use export_bytes or save_export",
+                format.label()
+            )));
+        }
         self.exporter.export(diagram, format)
+    }
+
+    fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
+        self.ensure_valid(diagram)?;
+        self.exporter.export_bytes(diagram, format)
     }
 
     fn save_export(
@@ -109,6 +120,17 @@ impl DiagramUseCases for DiagramService {
             location: location.to_owned(),
             contents,
         })
+    }
+
+    fn save_export_bytes(
+        &self,
+        location: &str,
+        diagram: &Diagram,
+        format: ExportFormat,
+    ) -> Result<String, AppError> {
+        let bytes = self.export_bytes(diagram, format)?;
+        self.store.write_bytes(location, &bytes)?;
+        Ok(location.to_owned())
     }
 }
 

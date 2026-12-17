@@ -60,7 +60,7 @@ Delimited by two `---` lines at the beginning of the file (after an optional BOM
 | Field | Required | Description |
 | --- | --- | --- |
 | `flexuml` | yes | Format version. Currently `1`. |
-| `type` | yes | Diagram type (one of the 14 ids listed in [uml-support.md](uml-support.md#summary)). |
+| `type` | yes | Diagram type: one of the 21 ids listed in [uml-support.md](uml-support.md#summary) (for example `class`, `sequence`, `c4-context`, `dag`, `dfd`, `graph`). |
 | `title` | yes | Diagram title (string, may be empty in the file; the domain requires it to be non-empty). |
 
 Additional front matter fields are ignored, so you can annotate the document with your own metadata.
@@ -96,8 +96,9 @@ It is a fenced code block whose language starts with `flexuml` (```` ```flexuml 
 | `attributes` | no | list of strings | Attributes / enum values / object slots / internal notes, one item per line. |
 | `methods` | no | list of strings | Methods / operations. |
 | `color` | no | string | Hex color (e.g. `#6366f1`). |
-| `parent` | no | string | `id` of a container element (boundary, partition, composite state, fragment, timing lane). |
-| `props` | no | string→string map | Element-specific properties (e.g. `operator: alt` for a `fragment`). |
+| `parent` | no | string | `id` of a container element (boundary, partition, composite state, fragment, timing lane, C4 boundary, graph group). |
+| `locked` | no | boolean | `true` protects the element from moves, resizes, reparenting, deletion and auto-layout. Default `false`. |
+| `props` | no | string→string map | Element-specific properties (e.g. `operator: alt` for a `fragment`). See [Element-Specific Properties](#element-specific-properties-props). |
 
 #### Relationships
 
@@ -112,7 +113,8 @@ It is a fenced code block whose language starts with `flexuml` (```` ```flexuml 
 | `target_multiplicity` | no | string | Multiplicity on the `to` side. |
 | `stereotype` | no | string | Relationship stereotype. |
 | `order` | no | integer ≥ 0 | Sequential order for messages (sequence, communication) and flows. |
-| `props` | no | string→string map | Additional properties. |
+| `waypoints` | no | list of `{x, y}` | User-edited route points for the connector. Empty means automatic routing. |
+| `props` | no | string→string map | Additional properties (e.g. `protocol`, `direction`, `guard`, `branch`). |
 
 ## Lenient Reading
 
@@ -120,6 +122,7 @@ The parser accepts hand-written files without being strict about formatting:
 
 - integer or decimal numbers for `x`, `y`, `width`, `height` (`40` and `40.0` are equivalent);
 - numbers, booleans, or strings for optional textual fields (`stereotype`, `color`, `parent`, `label`, `source_multiplicity`, `target_multiplicity`, `props`), converted to strings (`1` → `'1'`);
+- `locked` as a boolean or the strings `true`/`false`, and `waypoints` as integer or decimal coordinates;
 - `order` as a number or numeric string;
 - CRLF, CR, or LF line endings and a leading UTF-8 BOM;
 - optional fields omitted or explicitly set to `null`;
@@ -138,10 +141,13 @@ After decoding, the application service always validates the diagram with the do
 - element and relationship `id`s are unique;
 - every element and relationship has a known `kind` allowed by the diagram type;
 - every element with a default name in the catalog has a non-empty `name` (textless nodes may omit it);
+- `parent` chains do not form a cycle, and `dag` diagrams do not contain dependency cycles;
 - `width` and `height` are finite and between 8 and 20000;
 - `x` and `y` are finite;
 - `parent`, `from`, and `to` refer to existing elements; an element cannot be its own child;
 - self-connections are allowed only for relationships that support them (`allowSelf` in the catalog).
+
+Layout guardrails are checked separately and never block a file from loading: `flexuml validate` and `flexuml check` report geometric problems (nodes closer than 24 units, edges closer than 16 units to unrelated nodes or 12 units to other edges, overlapping collinear segments) and isolated elements as warnings. Background layers, children with `parent` and `port` elements are exempt. See [uml-support.md](uml-support.md) for the exemption list and [mcp.md](mcp.md) for how the editor and AI agents use them.
 
 ## Minimal Hand-Written Example
 
@@ -185,8 +191,48 @@ Passing this file to `flexuml validate file.md` (or opening it in the GUI) loads
 
 ## Element-Specific Properties (`props`)
 
+`props` is a string-to-string map. Renderers and exporters read the keys below; unknown keys are preserved across the round-trip.
+
 | Property | Element/Relationship | Values | Notes |
 | --- | --- | --- | --- |
 | `operator` | `fragment` | `alt` (default), `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict` | Combined fragment operator in sequence diagrams. |
+| `fragment` | message (sequence) | `id` of a `fragment` element | Places the message inside that combined fragment. |
+| `branch` | message (sequence) | 0-based integer | Index into the fragment's `attributes` list: the branch (guard label) the message belongs to. |
+| `guard` | message (sequence), transition, flow | condition text | Guard condition, exported in square brackets. |
+| `activate` / `deactivate` | message (sequence) | lifeline id | Starts or ends an activation bar on the target lifeline. |
+| `orientation` | `partition` (activity) | `horizontal` (default) or `vertical` | Orientation of the swimlane. |
+| `protocol` | `communication_path` (deployment), relationships | free text, e.g. `HTTPS` | Shown in the label and in exports. |
+| `direction` | `communication_path`, relationships | `forward`, `bidirectional` | Arrow direction. |
+| `technology` | C4 elements and relationships | free text, e.g. `Rust, Axum` | Technology label of the C4 element. |
+| `shape` | graph and DFD elements | e.g. `hexagon`, `rounded`, `box` | Node shape. |
+| `style` | relationships (graph) | e.g. `dashed` | Line style. |
 
-Unknown properties are preserved across the round-trip.
+A complete example with the `locked` flag, a relationship with `waypoints` and some `props`:
+
+```yaml
+# Other elements (for example `customer-db`) are omitted.
+elements:
+  - id: order-service
+    kind: container
+    name: Order service
+    x: 120.0
+    y: 80.0
+    width: 220.0
+    height: 120.0
+    locked: true
+    props:
+      technology: Rust
+relationships:
+  - id: r1
+    kind: communication_path
+    from: order-service
+    to: customer-db
+    waypoints:
+      - x: 340.0
+        y: 140.0
+      - x: 420.0
+        y: 140.0
+    props:
+      protocol: HTTPS
+      direction: bidirectional
+```

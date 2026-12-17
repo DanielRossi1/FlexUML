@@ -6,7 +6,7 @@ title: Order lifecycle
 
 # Order lifecycle
 
-States and transitions of an order, from draft to delivery or cancellation.
+States and transitions of an order, with a composite state, a concurrent region, internal transitions and exception handling.
 
 ```flexuml
 id: sample-state
@@ -25,50 +25,68 @@ elements:
   y: 105.0
   width: 200.0
   height: 92.0
+- id: processing
+  kind: composite_state
+  name: Processing
+  x: 470.0
+  y: 55.0
+  width: 610.0
+  height: 220.0
+- id: processing_region
+  kind: state_region
+  name: fulfilment
+  x: 490.0
+  y: 95.0
+  width: 570.0
+  height: 160.0
+  parent: processing
 - id: confirmed
   kind: state
   name: Confirmed
-  x: 500.0
-  y: 105.0
+  x: 505.0
+  y: 125.0
   width: 200.0
   height: 92.0
   attributes:
   - entry / reserveStock()
+  - internal / recalcTotal()
+  parent: processing_region
 - id: shipped
   kind: state
   name: Shipped
-  x: 830.0
-  y: 105.0
+  x: 835.0
+  y: 125.0
   width: 200.0
   height: 92.0
   attributes:
   - do / track shipment
+  parent: processing_region
 - id: delivered
   kind: state
   name: Delivered
-  x: 830.0
-  y: 310.0
+  x: 835.0
+  y: 320.0
   width: 200.0
   height: 92.0
 - id: cancelled
   kind: state
   name: Cancelled
   x: 150.0
-  y: 310.0
+  y: 320.0
   width: 200.0
   height: 92.0
 - id: end_ok
   kind: final_state
   name: ''
-  x: 910.0
-  y: 460.0
+  x: 915.0
+  y: 470.0
   width: 40.0
   height: 40.0
 - id: end_ko
   kind: final_state
   name: ''
   x: 230.0
-  y: 460.0
+  y: 470.0
   width: 40.0
   height: 40.0
 relationships:
@@ -110,4 +128,9 @@ relationships:
   kind: transition
   from: cancelled
   to: end_ko
+- id: t9
+  kind: exception_handler
+  from: shipped
+  to: cancelled
+  label: delivery failed
 ```

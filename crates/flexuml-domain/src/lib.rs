@@ -4,6 +4,7 @@
 //! Markdown, files, Tauri, SVG or any other adapter technology.
 
 pub mod catalog;
+pub mod layout;
 pub mod model;
 
 pub use catalog::{
@@ -11,4 +12,10 @@ pub use catalog::{
     relationship_allowed, DiagramKind, DiagramSpec, ElementSpec, RelationshipSpec, DIAGRAM_SPECS,
     ELEMENT_SPECS, RELATIONSHIP_SPECS,
 };
-pub use model::{Diagram, Element, ElementKind, Relationship, RelationshipKind, ValidationIssue};
+pub use layout::{
+    auto_layout, check_layout, find_free_position, isolated_elements, relationship_points,
+    LayoutDirection, LayoutIssue, LayoutIssueKind, LayoutOptions,
+};
+pub use model::{
+    Diagram, Element, ElementKind, Point, Relationship, RelationshipKind, ValidationIssue,
+};

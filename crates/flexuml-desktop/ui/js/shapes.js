@@ -3,14 +3,18 @@
 // SVG markup strings in world coordinates.
 
 import { escapeHtml as esc } from "./icons.js";
+import { orthogonalRoute } from "./layout.js";
 
 const TAU = Math.PI * 2;
 
 export const BACK_LAYER_KINDS = new Set([
+  "architecture_boundary",
   "system_boundary",
   "partition",
   "fragment",
   "timing_lifeline",
+  "graph_group",
+  "state_region",
 ]);
 
 const LIFELINE_KINDS = new Set([
@@ -39,6 +43,20 @@ const DEFAULT_STEREOTYPES = {
   artifact: "artifact",
   device: "device",
   execution_environment: "executionEnvironment",
+  c4_person: "person",
+  c4_system: "software system",
+  c4_external_system: "external system",
+  c4_container: "container",
+  c4_component: "component",
+  c4_code: "code element",
+  c4_database: "container: database",
+};
+
+const FALLBACK_REL_LABELS = {
+  exception_handler: "«exception»",
+  extension: "«extension»",
+  interface_provided: "«provided»",
+  interface_required: "«required»",
 };
 
 const LIFELINE_STEREOTYPES = {
@@ -258,6 +276,8 @@ export function elementFrontMarkup(el, ctx = {}) {
     case "artifact": inner = artifactMarkup(el); break;
     case "node":
     case "device":
+    case "container":
+    case "process":
     case "execution_environment": inner = nodeMarkup(el); break;
     case "structured_classifier":
     case "part":
@@ -269,7 +289,22 @@ export function elementFrontMarkup(el, ctx = {}) {
     case "object":
     case "stereotype":
     case "metaclass":
+    case "c4_person":
+    case "c4_system":
+    case "c4_external_system":
+    case "c4_container":
+    case "c4_component":
+    case "c4_code":
+    case "c4_database":
       inner = cardMarkup(el, { kind }); break;
+    case "activation": inner = activationMarkup(el); break;
+    case "dag_node":
+    case "dag_input":
+    case "dag_output": inner = dagMarkup(el); break;
+    case "dfd_process": inner = dfdProcessMarkup(el); break;
+    case "dfd_data_store": inner = dfdDataStoreMarkup(el); break;
+    case "dfd_external_entity": inner = flatBoxMarkup(el, "external entity", 6); break;
+    case "graph_node": inner = graphNodeMarkup(el); break;
     case "actor": inner = actorMarkup(el); break;
     case "use_case": inner = useCaseMarkup(el); break;
     case "system_boundary": inner = systemBoundaryMarkup(el); break;
@@ -306,8 +341,10 @@ export function elementBackMarkup(el, ctx = {}) {
   if (BACK_LAYER_KINDS.has(el.kind) && !isLifeline(el)) {
     let inner = "";
     if (el.kind === "system_boundary") inner = systemBoundaryMarkup(el);
+    else if (el.kind === "architecture_boundary" || el.kind === "graph_group") inner = boundaryMarkup(el);
     else if (el.kind === "partition") inner = partitionMarkup(el);
-    else if (el.kind === "fragment") inner = fragmentMarkup(el);
+    else if (el.kind === "fragment") inner = fragmentMarkup(el, ctx);
+    else if (el.kind === "state_region") inner = stateRegionMarkup(el);
     else if (el.kind === "timing_lifeline") inner = timingLifelineMarkup(el);
     return `<g class="uml-node" data-el-id="${esc(el.id)}">${inner}</g>`;
   }
@@ -371,6 +408,11 @@ function cardMarkup(el, { kind }) {
   let cursor = y + headerH + 16;
   const bottomLimit = y + h - 6;
   const lineStep = 16.5;
+  const technology = String((el.props && el.props.technology) || "").trim();
+  if (technology) {
+    out += textBlock([`[${technology}]`], x + w / 2, cursor, { size: 11, weight: 500, italic: true, cls: "t-muted" });
+    cursor += lineStep;
+  }
   if (attrs.length) {
     for (const attr of attrs) {
       if (cursor > bottomLimit) break;
@@ -525,7 +567,7 @@ function nodeMarkup(el) {
   // front
   out += `<rect class="shape-card" x="${r(x)}" y="${r(y + d)}" width="${r(w - d)}" height="${r(h - d)}" rx="2"${strokeStyle(el)}/>`;
   const kind = el.kind;
-  const stereo = (el.stereotype || "").trim() || (kind === "device" ? "device" : kind === "execution_environment" ? "executionEnvironment" : "");
+  const stereo = (el.stereotype || "").trim() || (kind === "device" ? "device" : kind === "execution_environment" ? "executionEnvironment" : kind === "container" ? "container" : kind === "process" ? "process" : "");
   let ty = y + d + 18;
   if (stereo) {
     out += textBlock([`«${stereo}»`], x + (w - d) / 2, ty, { size: 10.5, weight: 600, italic: true, cls: "t-accent" });
@@ -722,7 +764,18 @@ function stateMarkup(el, composite) {
 function partitionMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const color = safeColor(el.color);
+  const horizontal = !!el.props && el.props.orientation === "horizontal";
   let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="16" fill="${color || "var(--c-accent)"}" fill-opacity="0.035" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.5" filter="url(#el-shadow-soft)"/>`;
+  if (horizontal) {
+    // horizontal swimlane: the lane title sits in a band on the left edge
+    const label = wrapText(el.name, Math.min(h - 30, 380), 13, 1)[0] || "";
+    const bandW = 30;
+    out += `<path d="M ${r(x)} ${r(y)} H ${r(x + bandW)} V ${r(y + h)} H ${r(x)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="0.6" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
+    if (label) {
+      out += `<text transform="translate(${r(x + 20)}, ${r(y + h / 2)}) rotate(-90)" text-anchor="middle" font-size="12.5" font-weight="700" class="t-accent"${textAccentStyle(el)}>${esc(label)}</text>`;
+    }
+    return out;
+  }
   const label = wrapText(el.name, Math.min(w - 30, 380), 13, 1)[0] || "";
   if (label) {
     const tw = Math.min(w - 24, Math.max(64, label.length * 7.4 + 24));
@@ -732,22 +785,41 @@ function partitionMarkup(el) {
   return out;
 }
 
-function fragmentMarkup(el) {
+function fragmentMarkup(el, ctx = {}) {
   const { x, y, width: w, height: h } = el;
   const color = safeColor(el.color);
   const op = (el.props && el.props.operator) || "alt";
   const opUpper = op.toUpperCase();
   const tabW = Math.max(46, opUpper.length * 8 + 20);
   const tabH = 24;
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="10" fill="var(--c-surface)" fill-opacity="0.5" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.4"/>`;
+  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="10" fill="var(--c-surface)" fill-opacity="0.5" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.4"${dashAttr(el)}/>`;
   out += `<path d="M ${r(x)} ${r(y + 8)} Q ${r(x)} ${r(y)} ${r(x + 8)} ${r(y)} H ${r(x + tabW)} V ${r(y + tabH - 8)} L ${r(x + tabW - 8)} ${r(y + tabH)} H ${r(x + 9)} Q ${r(x)} ${r(y + tabH)} ${r(x)} ${r(y + tabH - 9)} Z" fill="${color || "var(--c-accent-soft)"}" stroke="${color || "var(--c-accent)"}" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
   out += textBlock([opUpper], x + (tabW - 6) / 2, y + 16, { size: 11, weight: 800, cls: "t-accent" });
-  if (el.name && el.name.trim()) {
-    const guard = wrapText(el.name, w - tabW - 40, 11.5, 1)[0] || "";
-    if (guard) {
-      out += textBlock([guard], x + w / 2 + tabW / 4, y + 16, { size: 11.5, weight: 600, italic: true, cls: "t-muted" });
-    }
+  // the fragment name is the guard/condition; nested fragments show theirs too
+  const guard = wrapText(el.name, w - tabW - 40, 11.5, 1)[0] || "";
+  if (guard) {
+    out += textBlock([guard], x + tabW + 10, y + 16, { size: 11, weight: 600, cls: "t-muted", anchor: "start" });
   }
+  // branch labels (alt/else operands, par threads, ...). When the sequence
+  // layout is known, each branch after the first starts below a dashed
+  // separator placed just above its first message.
+  const branches = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
+  const layout = ctx.sequenceLayout;
+  branches.forEach((label, i) => {
+    let ly = y + 38 + i * 15;
+    if (i > 0 && layout) {
+      const tops = layout.messages
+        .filter(({ rel }) => rel.props && rel.props.fragment === el.id && String(rel.props.branch ?? "0") === String(i))
+        .map(({ rel }) => layout.positions.get(rel.id))
+        .filter((v) => v !== undefined);
+      if (tops.length) {
+        const sepY = Math.min(...tops) - 26;
+        out += `<line x1="${r(x)}" y1="${r(sepY)}" x2="${r(x + w)}" y2="${r(sepY)}" stroke="var(--c-border-strong)" stroke-width="1" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`;
+        ly = sepY + 14;
+      }
+    }
+    out += textBlock([truncate(label, 48)], x + 12, ly, { size: 10.5, weight: 600, cls: "t-muted", anchor: "start" });
+  });
   return out;
 }
 
@@ -825,6 +897,122 @@ function luminance(hex) {
   return 0.299 * rr + 0.587 * gg + 0.114 * bb;
 }
 
+// --- boundaries, regions, activations, DAG / DFD / graph nodes -------------
+
+function dashAttr(el) {
+  return el.props && el.props.style === "dashed" ? ` stroke-dasharray="7 5"` : "";
+}
+
+function boundaryMarkup(el) {
+  const { x, y, width: w, height: h } = el;
+  const color = safeColor(el.color) || "var(--c-accent)";
+  const dash = el.kind === "graph_group" ? dashAttr(el) : ` stroke-dasharray="8 5"`;
+  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="18" fill="${color}" fill-opacity="0.05" stroke="${color}" stroke-opacity="0.7" stroke-width="1.5"${dash}/>`;
+  const lines = wrapText(el.name, Math.min(w - 32, 420), 14.5, 2);
+  out += textBlock(lines, x + 16, y + 24, { size: 14.5, weight: 700, anchor: "start", lineHeight: 1.28, cls: "t-accent", fill: color });
+  return out;
+}
+
+function stateRegionMarkup(el) {
+  const { x, y, width: w, height: h } = el;
+  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="8" fill="none" stroke="var(--c-border-strong)" stroke-width="1.1" stroke-dasharray="6 5"${strokeStyle(el)}/>`;
+  const name = String(el.name ?? "").trim();
+  if (name) {
+    out += textBlock([truncate(`region: ${name}`, 40)], x + 10, y + 15, { size: 10.5, weight: 600, anchor: "start", cls: "t-muted" });
+  }
+  return out;
+}
+
+function activationMarkup(el) {
+  const { x, y, width: w, height: h } = el;
+  const color = safeColor(el.color);
+  return `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(Math.max(w, 10))}" height="${r(h)}" rx="2" fill="${color || "var(--c-accent-soft)"}" stroke="${color || "var(--c-accent)"}" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
+}
+
+// Plain rounded box used by DAG nodes, inputs/outputs and DFD external entities.
+function flatBoxMarkup(el, stereotype, rx) {
+  const { x, y, width: w, height: h } = el;
+  const color = safeColor(el.color);
+  const tint = color || "var(--c-accent)";
+  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${r(rx)}" fill="var(--c-surface)" stroke="${tint}" stroke-width="1.6"${dashAttr(el)} filter="url(#el-shadow-soft)"/>`;
+  const stereo = (el.stereotype || "").trim() || stereotype;
+  const lines = wrapText(el.name, w - 20, 12.5, 2);
+  const stereoH = stereo ? 15 : 0;
+  let ty = y + h / 2 - (stereoH + (lines.length - 1) * 16) / 2 + (stereo ? 10 : 12);
+  if (stereo) {
+    out += textBlock([`«${stereo}»`], x + w / 2, ty, { size: 10.5, weight: 600, italic: true, cls: "t-accent", fill: tint });
+    ty += 15;
+  }
+  out += textBlock(lines, x + w / 2, ty, { size: 12.5, weight: 700, lineHeight: 1.28, fill: tint });
+  return out;
+}
+
+function dagMarkup(el) {
+  if (el.kind === "dag_input") return flatBoxMarkup(el, "input", Math.min(el.height / 2, 24));
+  if (el.kind === "dag_output") return flatBoxMarkup(el, "output", Math.min(el.height / 2, 24));
+  return flatBoxMarkup(el, "", 6);
+}
+
+function dfdProcessMarkup(el) {
+  const { x, y, width: w, height: h } = el;
+  const cx = x + w / 2, cy = y + h / 2;
+  const tint = safeColor(el.color) || "var(--c-accent)";
+  let out = `<ellipse class="uml-shape" cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" fill="var(--c-surface)" stroke="${tint}" stroke-width="1.6"${dashAttr(el)} filter="url(#el-shadow-soft)"/>`;
+  const lines = wrapText(el.name, w * 0.68, 12.5, 3);
+  out += textBlock(lines, cx, cy + 4.5 - (lines.length - 1) * 8, { size: 12.5, weight: 700, lineHeight: 1.28, fill: tint });
+  return out;
+}
+
+function dfdDataStoreMarkup(el) {
+  const { x, y, width: w, height: h } = el;
+  const tint = safeColor(el.color) || "var(--c-accent)";
+  // Interior fill starts at the notch so edges behind the store stay hidden, as in the export.
+  let out = `<rect x="${r(x + 22)}" y="${r(y)}" width="${r(w - 22)}" height="${r(h)}" fill="var(--c-surface)"/>`;
+  out += `<path d="M ${r(x + 22)} ${r(y)} H ${r(x + w)} M ${r(x + 22)} ${r(y + h)} H ${r(x + w)} M ${r(x + w)} ${r(y)} V ${r(y + h)} M ${r(x + 22)} ${r(y)} V ${r(y + h)}" fill="none" stroke="${tint}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
+  const lines = wrapText(el.name, w - 40, 12.5, 2);
+  out += textBlock(lines, x + (w + 22) / 2, y + h / 2 + 4 - (lines.length - 1) * 7.8, { size: 12.5, weight: 700, lineHeight: 1.24, fill: tint });
+  return out;
+}
+
+function graphNodeMarkup(el) {
+  const { x, y, width: w, height: h } = el;
+  const shape = (el.props && el.props.shape) || "box";
+  const color = safeColor(el.color);
+  const stroke = color || "var(--c-accent)";
+  const cx = x + w / 2, cy = y + h / 2;
+  const common = `fill="${color || "var(--c-accent)"}" fill-opacity="${color ? 0.15 : 0.07}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"${dashAttr(el)}`;
+  let out;
+  switch (shape) {
+    case "hexagon": {
+      const inset = Math.min(h * 0.28, w * 0.22);
+      out = `<polygon class="uml-shape" points="${r(x + inset)},${r(y)} ${r(x + w - inset)},${r(y)} ${r(x + w)},${r(cy)} ${r(x + w - inset)},${r(y + h)} ${r(x + inset)},${r(y + h)} ${r(x)},${r(cy)}" ${common}/>`;
+      break;
+    }
+    case "diamond":
+      out = `<polygon class="uml-shape" points="${r(cx)},${r(y)} ${r(x + w)},${r(cy)} ${r(cx)},${r(y + h)} ${r(x)},${r(cy)}" ${common}/>`;
+      break;
+    case "ellipse":
+    case "circle":
+      out = `<ellipse class="uml-shape" cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" ${common}/>`;
+      break;
+    case "rounded":
+    case "pill":
+      out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${r(Math.min(h / 2, 30))}" ${common}/>`;
+      break;
+    case "parallelogram": {
+      const skew = Math.min(h * 0.32, w * 0.2);
+      out = `<polygon class="uml-shape" points="${r(x + skew)},${r(y)} ${r(x + w)},${r(y)} ${r(x + w - skew)},${r(y + h)} ${r(x)},${r(y + h)}" ${common}/>`;
+      break;
+    }
+    default:
+      out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="10" ${common}/>`;
+  }
+  const lines = wrapText(el.name, w * 0.68, 12.5, 3);
+  const textFill = shape === "diamond" ? stroke : color && color.startsWith("#") && luminance(color) < 0.5 ? "#ffffff" : "";
+  out += textBlock(lines, cx, cy + 4 - (lines.length - 1) * 7.8, { size: 12.5, weight: 700, lineHeight: 1.26, fill: textFill });
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Palette glyphs
 // ---------------------------------------------------------------------------
@@ -890,6 +1078,28 @@ export function paletteGlyph(kind) {
       return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M3 15h5l3-6h6l3 6h1"/></svg>`;
     case "note":
       return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M5 3h10l4 4v14H5z"/><path ${s} d="M15 3v4h4"/></svg>`;
+    case "architecture_boundary": case "graph_group":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="4" width="18" height="16" rx="5" stroke-dasharray="3 2.5"/></svg>`;
+    case "state_region":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="4 3"/></svg>`;
+    case "activation":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="18" rx="1.5" fill="currentColor"/></svg>`;
+    case "container": case "process":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M12 3l8 4v10l-8 4-8-4V7z"/><path ${s} d="M12 3v8m0 0 8-4m-8 4-8-4m8 4v10"/></svg>`;
+    case "c4_person":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><circle ${s} cx="12" cy="7" r="3.2"/><path ${s} d="M6 20v-4a6 6 0 0 1 12 0v4"/></svg>`;
+    case "c4_database":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><ellipse ${s} cx="12" cy="6" rx="7" ry="2.6"/><path ${s} d="M5 6v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6"/></svg>`;
+    case "c4_system": case "c4_external_system": case "c4_container": case "c4_component": case "c4_code":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="4" y="3" width="16" height="18" rx="2.5"/><path ${s} d="M4 9h16"/></svg>`;
+    case "dag_node": case "dag_input": case "dag_output": case "dfd_external_entity":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="6" width="18" height="12" rx="3"/></svg>`;
+    case "dfd_process":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><ellipse ${s} cx="12" cy="12" rx="9" ry="6"/></svg>`;
+    case "dfd_data_store":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M7 6h12M7 18h12M7 6v12"/></svg>`;
+    case "graph_node":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><circle ${s} cx="12" cy="12" r="8"/></svg>`;
     default:
       return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="4" y="4" width="16" height="16" rx="3"/></svg>`;
   }
@@ -932,6 +1142,23 @@ export function relationshipGlyph(kind) {
       line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="4 3"/>`;
       extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
       break;
+    case "interface_provided":
+      extra = `<circle cx="28" cy="8" r="3.5" ${s}/>`;
+      break;
+    case "interface_required":
+      line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="4 3"/>`;
+      extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
+      break;
+    case "exception_handler": case "c4_uses": case "c4_contains":
+      line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="4 3"/>`;
+      extra = `<path d="M24 4l5 4-5 4z" fill="currentColor"/>`;
+      break;
+    case "dag_dependency": case "data_flow": case "graph_edge":
+      extra = `<path d="M24 4l5 4-5 4z" fill="currentColor"/>`;
+      break;
+    case "graph_link":
+      extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
+      break;
     default:
       extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
   }
@@ -961,10 +1188,19 @@ const REL_STYLE = {
   object_flow: { end: "filled" },
   transition: { end: "filled" },
   connector: {},
+  interface_provided: {},
+  interface_required: { end: "open", dash: true },
+  exception_handler: { end: "filled", dash: true },
+  c4_uses: { end: "filled", dash: true },
+  c4_contains: { end: "filled", dash: true },
+  dag_dependency: { end: "filled" },
+  data_flow: { end: "filled" },
+  graph_edge: { end: "filled" },
+  graph_link: { end: "open" },
   deployment: { end: "open", dash: true },
   communication_path: {},
   manifest: { end: "open", dash: true },
-  extension: { end: "filled" },
+  extension: { end: "triangle" },
   control_flow: { end: "filled" },
   timing_transition: { end: "filled" },
 };
@@ -992,8 +1228,16 @@ export function sequenceLayout(diagram) {
 function edgeLabelText(rel, ctx) {
   const defaultLabels = ctx.defaultLabels || {};
   let label = (rel.label ?? "").trim();
-  if (!label && !isMessage(rel)) label = (defaultLabels[rel.kind] || "").trim();
+  if (!label && !isMessage(rel)) label = (defaultLabels[rel.kind] || FALLBACK_REL_LABELS[rel.kind] || "").trim();
   if (!label && isMessage(rel)) label = MESSAGES_DEFAULT_LABELS[rel.kind] || "";
+  const technology = String((rel.props && rel.props.technology) || "").trim();
+  if (technology && rel.kind === "c4_uses") label = label ? `${label} [${technology}]` : `[${technology}]`;
+  const protocol = String((rel.props && rel.props.protocol) || "").trim();
+  if (protocol && !label.includes(protocol)) label = label ? `${label} [${protocol}]` : protocol;
+  const direction = String((rel.props && rel.props.direction) || "").trim();
+  if (direction === "bidirectional" && !label.toLowerCase().includes("bidirectional")) {
+    label = label ? `${label} [bidirectional]` : "bidirectional";
+  }
   return label;
 }
 
@@ -1015,17 +1259,34 @@ function edgeGeometry(rel, from, to) {
       { x: c.x + c.w * 0.62, y: topY },
     ];
     labelPos = { x: x0 + out + 8, y: (y0 + topY) / 2 + 4, anchor: "start" };
+  } else if (Array.isArray(rel.waypoints) && rel.waypoints.length) {
+    const wps = rel.waypoints.map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }));
+    const start = anchorPoint(from, wps[0]);
+    const end = anchorPoint(to, wps[wps.length - 1]);
+    points = [start, ...wps, end];
+    labelPos = labelAnchor(points);
+    multStart = multPoint(points, 0.18, -8);
+    multEnd = multPoint(points, 0.82, -8);
   } else {
     const cf = centerOf(from);
     const ct = centerOf(to);
     const start = anchorPoint(from, ct);
     const end = anchorPoint(to, cf);
-    points = routePoints(start, end);
+    points = orthogonalRoute(start, end);
     labelPos = labelAnchor(points);
     multStart = multPoint(points, 0.18, -8);
     multEnd = multPoint(points, 0.82, -8);
   }
   return { self, points, labelPos, multStart, multEnd };
+}
+
+// Returns the polyline used to draw a relationship (world coordinates).
+export function relationshipPolyline(rel, diagram) {
+  if (!rel || !diagram) return [];
+  const from = elementById(diagram, rel.from);
+  const to = elementById(diagram, rel.to);
+  if (!from || !to) return [];
+  return edgeGeometry(rel, from, to).points;
 }
 
 export function relationshipMarkup(rel, diagram, ctx = {}) {
@@ -1079,12 +1340,16 @@ export function relationshipMarkup(rel, diagram, ctx = {}) {
 
 // Rendered in a layer above the nodes so labels stay readable over shapes.
 export function relationshipLabelMarkup(rel, diagram, ctx = {}) {
-  if (isMessage(rel)) return "";
   const from = elementById(diagram, rel.from);
   const to = elementById(diagram, rel.to);
   if (!from || !to) return "";
   const selected = ctx.selected && ctx.selected.type === "relationship" && ctx.selected.id === rel.id;
   const label = edgeLabelText(rel, ctx);
+  if (isMessage(rel)) {
+    if (diagram.kind !== "sequence") return "";
+    const cls = `uml-edge${selected ? " is-selected" : ""}`;
+    return `<g class="${cls}">${sequenceMessageMarkup(rel, diagram, ctx, cls, label, true)}</g>`;
+  }
   return edgeLabelLayer(rel, from, to, label, selected, REL_STYLE[rel.kind] || { end: "open" });
 }
 
@@ -1106,7 +1371,7 @@ function edgeLabelLayer(rel, from, to, label, selected, style) {
   return out;
 }
 
-function sequenceMessageMarkup(rel, diagram, ctx, cls, label) {
+function sequenceMessageMarkup(rel, diagram, ctx, cls, label, labelsOnly = false) {
   const layout = ctx.sequenceLayout || sequenceLayout(diagram);
   const from = elementById(diagram, rel.from);
   const to = elementById(diagram, rel.to);
@@ -1141,7 +1406,26 @@ function sequenceMessageMarkup(rel, diagram, ctx, cls, label) {
   // activation tick
   out += `<rect x="${r(x1 - 4)}" y="${r(y - 5)}" width="8" height="10" rx="2" fill="var(--c-surface)" stroke="var(--c-edge)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>`;
   out += extra;
-  if (label) out += `<text class="edge-label" x="${r(labelX)}" y="${r(labelY)}" text-anchor="${anchor}">${esc(label)}</text>`;
+  // Labels are drawn in the label layer (above activation bars), see relationshipLabelMarkup.
+  let labelOut = "";
+  if (label) {
+    // Opaque backing so lifelines and activation bars do not cut through the label.
+    const labelW = [...label].length * 6.4 + 10;
+    const bgX = anchor === "start" ? labelX - 5 : labelX - labelW / 2;
+    labelOut += `<rect class="edge-label-bg" x="${r(bgX)}" y="${r(labelY - 19)}" width="${r(labelW)}" height="16" rx="3"/>`;
+    labelOut += `<text class="edge-label" x="${r(labelX)}" y="${r(labelY)}" text-anchor="${anchor}">${esc(label)}</text>`;
+  }
+  const guard = String((rel.props && rel.props.guard) || "").trim();
+  if (guard) {
+    // Same opaque backing as the message label, so lifelines do not cut through the guard.
+    const guardText = `[${guard}]`;
+    const guardW = [...guardText].length * 6.2 + 10;
+    const guardBgX = anchor === "start" ? labelX - 5 : labelX - guardW / 2;
+    labelOut += `<rect class="edge-label-bg" x="${r(guardBgX)}" y="${r(labelY - 32)}" width="${r(guardW)}" height="14" rx="3"/>`;
+    labelOut += textBlock([guardText], labelX, labelY - 13, { size: 11, weight: 600, italic: true, cls: "t-muted", anchor });
+  }
+  if (labelsOnly) return labelOut;
+  if (!ctx.skipLabels) out += labelOut;
   out += `</g>`;
   return out;
 }
@@ -1156,19 +1440,6 @@ function arrowFor(kind, tip, angle) {
 function destroyMark(tip) {
   const s = 7;
   return `<path d="M ${r(tip.x - s)} ${r(tip.y - s)} L ${r(tip.x + s)} ${r(tip.y + s)} M ${r(tip.x + s)} ${r(tip.y - s)} L ${r(tip.x - s)} ${r(tip.y + s)}" fill="none" stroke="var(--c-edge)" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
-}
-
-function routePoints(start, end) {
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  if (Math.abs(dx) < 10) return [start, { x: (start.x + end.x) / 2, y: start.y }, { x: (start.x + end.x) / 2, y: end.y }, end];
-  if (Math.abs(dy) < 10) return [start, { x: start.x, y: (start.y + end.y) / 2 }, { x: end.x, y: (start.y + end.y) / 2 }, end];
-  if (Math.abs(dx) >= Math.abs(dy)) {
-    const midX = (start.x + end.x) / 2;
-    return [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end];
-  }
-  const midY = (start.y + end.y) / 2;
-  return [start, { x: start.x, y: midY }, { x: end.x, y: midY }, end];
 }
 
 function pathFrom(points) {

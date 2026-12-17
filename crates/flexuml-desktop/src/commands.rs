@@ -3,16 +3,34 @@
 //! the result back to DTOs. No business logic lives here.
 
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
+use base64::Engine as _;
 use flexuml_application::{DiagramUseCases, ExportFormat};
-use flexuml_domain::DiagramKind;
+use flexuml_domain::{check_layout, DiagramKind, LayoutDirection, LayoutOptions};
 use flexuml_samples::sample_diagram;
+use serde_json::Value;
 use tauri::State;
 
-use crate::dto::{build_catalog, CatalogDto, DiagramDto, OpenedDocumentDto, SavedDocumentDto};
+use crate::dto::{
+    build_catalog, CatalogDto, DiagramDto, DocumentPollDto, ExportedBytesDto, LayoutOptionsDto,
+    LayoutReportDto, LayoutResultDto, OpenedDocumentDto, SavedDocumentDto, ValidationReportDto,
+};
+use crate::mcp::ops::{run_auto_layout, validation_report};
+use crate::mcp::{BridgeResponse, McpManager, McpStatusDto};
 
 pub struct AppState {
     pub service: Arc<dyn DiagramUseCases>,
+    pub mcp: Arc<McpManager>,
+}
+
+fn modified_ms(path: &str) -> Option<u64> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_millis() as u64)
 }
 
 #[tauri::command]
@@ -62,10 +80,18 @@ pub fn open_document(
         .service
         .open(&path)
         .map_err(|error| error.to_string())?;
+    let diagram = DiagramDto::from(&opened.diagram);
+    let timestamp = modified_ms(&opened.location);
+    state.mcp.record_document(
+        Some(opened.location.clone()),
+        opened.markdown.clone(),
+        diagram.clone(),
+    );
     Ok(OpenedDocumentDto {
         path: Some(opened.location),
         markdown: opened.markdown,
-        diagram: DiagramDto::from(&opened.diagram),
+        diagram,
+        modified_ms: timestamp,
     })
 }
 
@@ -80,7 +106,12 @@ pub fn save_document(
         .service
         .save(&path, &diagram)
         .map_err(|error| error.to_string())?;
+    let dto = DiagramDto::from(&diagram);
+    state
+        .mcp
+        .record_document(Some(saved.location.clone()), saved.markdown.clone(), dto);
     Ok(SavedDocumentDto {
+        modified_ms: modified_ms(&saved.location),
         path: saved.location,
         markdown: saved.markdown,
     })
@@ -102,6 +133,32 @@ pub fn export_diagram(
 }
 
 #[tauri::command]
+pub fn export_diagram_bytes(
+    state: State<'_, AppState>,
+    diagram: DiagramDto,
+    format: String,
+) -> Result<ExportedBytesDto, String> {
+    let diagram = diagram.into_domain()?;
+    let format = ExportFormat::from_id(&format)
+        .ok_or_else(|| format!("unknown export format `{format}`"))?;
+    let bytes = state
+        .service
+        .export_bytes(&diagram, format)
+        .map_err(|error| error.to_string())?;
+    let mime_type = match format {
+        ExportFormat::Png => "image/png",
+        ExportFormat::Svg => "image/svg+xml",
+        ExportFormat::Mermaid | ExportFormat::PlantUml => "text/plain; charset=utf-8",
+    };
+    Ok(ExportedBytesDto {
+        format: format.id(),
+        mime_type,
+        base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        byte_length: bytes.len(),
+    })
+}
+
+#[tauri::command]
 pub fn save_export_file(
     state: State<'_, AppState>,
     path: String,
@@ -111,11 +168,19 @@ pub fn save_export_file(
     let diagram = diagram.into_domain()?;
     let format = ExportFormat::from_id(&format)
         .ok_or_else(|| format!("unknown export format `{format}`"))?;
-    let saved = state
-        .service
-        .save_export(&path, &diagram, format)
-        .map_err(|error| error.to_string())?;
-    Ok(saved.location)
+    let saved = if format.is_binary() {
+        state
+            .service
+            .save_export_bytes(&path, &diagram, format)
+            .map_err(|error| error.to_string())?
+    } else {
+        state
+            .service
+            .save_export(&path, &diagram, format)
+            .map_err(|error| error.to_string())?
+            .location
+    };
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -131,5 +196,161 @@ pub fn get_example(state: State<'_, AppState>, kind: String) -> Result<OpenedDoc
         path: None,
         markdown,
         diagram: DiagramDto::from(&diagram),
+        modified_ms: None,
     })
+}
+
+#[tauri::command]
+pub fn validate_diagram(
+    diagram: DiagramDto,
+    options: Option<LayoutOptionsDto>,
+) -> Result<ValidationReportDto, String> {
+    let diagram = diagram.into_domain()?;
+    let resolved = options
+        .map(|value| LayoutOptions::from(&value))
+        .unwrap_or_default();
+    Ok(validation_report(&diagram, &resolved))
+}
+
+#[tauri::command]
+pub fn layout_diagram(
+    diagram: DiagramDto,
+    direction: Option<String>,
+    options: Option<LayoutOptionsDto>,
+) -> Result<LayoutResultDto, String> {
+    let diagram = diagram.into_domain()?;
+    diagram.validate().map_err(|issues| {
+        let list = issues
+            .iter()
+            .map(|issue| format!("  • {issue}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Invalid diagram:\n{list}")
+    })?;
+    let direction = match direction.as_deref() {
+        None => LayoutDirection::LeftToRight,
+        Some(value) => LayoutDirection::from_id(value)
+            .ok_or_else(|| format!("unknown layout direction `{value}`"))?,
+    };
+    let resolved = options
+        .map(|value| LayoutOptions::from(&value))
+        .unwrap_or_default();
+    let (laid_out, report, changed) = run_auto_layout(&diagram, direction, &resolved);
+    Ok(LayoutResultDto {
+        diagram: DiagramDto::from(&laid_out),
+        direction: direction.id(),
+        report,
+        changed,
+    })
+}
+
+#[tauri::command]
+pub fn layout_report_command(
+    diagram: DiagramDto,
+    options: Option<LayoutOptionsDto>,
+) -> Result<LayoutReportDto, String> {
+    let diagram = diagram.into_domain()?;
+    let resolved = options
+        .map(|value| LayoutOptions::from(&value))
+        .unwrap_or_default();
+    Ok(LayoutReportDto {
+        issues: check_layout(&diagram, &resolved)
+            .iter()
+            .map(crate::dto::LayoutIssueDto::from)
+            .collect(),
+        isolated: flexuml_domain::isolated_elements(&diagram)
+            .into_iter()
+            .map(|element| element.id.clone())
+            .collect(),
+        options: LayoutOptionsDto::from(&resolved),
+    })
+}
+
+#[tauri::command]
+pub fn poll_document(path: String, since_ms: Option<u64>) -> DocumentPollDto {
+    if path.trim().is_empty() || path.starts_with("/mock/") {
+        return DocumentPollDto {
+            exists: false,
+            modified_ms: None,
+            changed: false,
+            markdown: None,
+        };
+    }
+    let Some(modified) = modified_ms(&path) else {
+        return DocumentPollDto {
+            exists: false,
+            modified_ms: None,
+            changed: false,
+            markdown: None,
+        };
+    };
+    let changed = since_ms.map(|value| value != modified).unwrap_or(true);
+    let markdown = if changed {
+        std::fs::read_to_string(&path).ok()
+    } else {
+        None
+    };
+    DocumentPollDto {
+        exists: true,
+        modified_ms: Some(modified),
+        changed: changed && markdown.is_some(),
+        markdown,
+    }
+}
+
+#[tauri::command]
+pub fn mcp_status(state: State<'_, AppState>) -> McpStatusDto {
+    state.mcp.status()
+}
+
+#[tauri::command]
+pub fn mcp_attach(state: State<'_, AppState>) -> McpStatusDto {
+    state.mcp.attach();
+    state.mcp.status()
+}
+
+#[tauri::command]
+pub fn mcp_detach(state: State<'_, AppState>) -> McpStatusDto {
+    state.mcp.detach();
+    state.mcp.status()
+}
+
+#[tauri::command]
+pub fn mcp_set_enabled(state: State<'_, AppState>, enabled: bool) -> Result<McpStatusDto, String> {
+    state.mcp.set_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn mcp_set_port(state: State<'_, AppState>, port: u16) -> Result<McpStatusDto, String> {
+    state.mcp.set_port(port)
+}
+
+#[tauri::command]
+pub fn mcp_regenerate_token(state: State<'_, AppState>) -> Result<McpStatusDto, String> {
+    state.mcp.regenerate_token()
+}
+
+#[tauri::command]
+pub fn mcp_guide() -> String {
+    format!(
+        "{}\n\n{}",
+        crate::mcp::server::GUIDE,
+        crate::mcp::server::MARKDOWN_FORMAT
+    )
+}
+
+#[tauri::command]
+pub fn mcp_respond(
+    state: State<'_, AppState>,
+    id: u64,
+    ok: bool,
+    result: Option<Value>,
+    error: Option<String>,
+) {
+    state.mcp.resolve_bridge_response(BridgeResponse {
+        id,
+        ok,
+        result,
+        error,
+    });
 }

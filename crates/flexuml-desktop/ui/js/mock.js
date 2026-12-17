@@ -3,6 +3,15 @@
 // The desktop build never uses this module; in Tauri the Rust backend handles
 // all use cases through the hexagonal architecture.
 
+import {
+  autoLayout,
+  layoutReport,
+  rectOf,
+  relationshipPoints,
+  semanticErrors,
+  validationReport,
+} from "./layout.js";
+
 let catalogCache = null;
 const FILE_KEY = "flexuml.mock.files";
 const RECENT_KEY = "flexuml.mock.recent";
@@ -164,9 +173,10 @@ function encodeMarkdown(diagram) {
       }
       if (el.color) lines.push(`  color: ${yamlScalar(el.color)}`);
       if (el.parent) lines.push(`  parent: ${yamlScalar(el.parent)}`);
+      if (el.locked) lines.push("  locked: true");
       if (el.props && typeof el.props === "object" && Object.keys(el.props).length) {
         lines.push("  props:");
-        for (const [key, value] of Object.entries(el.props)) lines.push(`    ${yamlScalar(key)}: ${yamlScalar(value)}`);
+        for (const key of Object.keys(el.props).sort()) lines.push(`    ${yamlScalar(key)}: ${yamlScalar(el.props[key])}`);
       }
     }
   }
@@ -185,9 +195,16 @@ function encodeMarkdown(diagram) {
       if (rel.targetMultiplicity) lines.push(`  target_multiplicity: ${yamlScalar(rel.targetMultiplicity)}`);
       if (rel.stereotype) lines.push(`  stereotype: ${yamlScalar(rel.stereotype)}`);
       if (rel.order !== undefined && rel.order !== null) lines.push(`  order: ${Math.round(Number(rel.order))}`);
+      if (Array.isArray(rel.waypoints) && rel.waypoints.length) {
+        lines.push("  waypoints:");
+        for (const point of rel.waypoints) {
+          lines.push(`  - x: ${floatText(point.x)}`);
+          lines.push(`    y: ${floatText(point.y)}`);
+        }
+      }
       if (rel.props && typeof rel.props === "object" && Object.keys(rel.props).length) {
         lines.push("  props:");
-        for (const [key, value] of Object.entries(rel.props)) lines.push(`    ${yamlScalar(key)}: ${yamlScalar(value)}`);
+        for (const key of Object.keys(rel.props).sort()) lines.push(`    ${yamlScalar(key)}: ${yamlScalar(rel.props[key])}`);
       }
     }
   }
@@ -233,6 +250,7 @@ function parseMarkdown(markdown) {
     methods: Array.isArray(el.methods) ? el.methods.map(String) : [],
     color: el.color != null ? String(el.color) : null,
     parent: el.parent != null ? String(el.parent) : null,
+    locked: el.locked === true,
     props: el.props && typeof el.props === "object" ? Object.fromEntries(Object.entries(el.props).map(([k, v]) => [k, String(v)])) : {},
   }));
   const relationships = (Array.isArray(block.relationships) ? block.relationships : []).map((rel) => ({
@@ -242,6 +260,9 @@ function parseMarkdown(markdown) {
     targetMultiplicity: rel.target_multiplicity != null ? String(rel.target_multiplicity) : null,
     stereotype: rel.stereotype != null ? String(rel.stereotype) : null,
     order: rel.order != null ? Number(rel.order) : null,
+    waypoints: Array.isArray(rel.waypoints)
+      ? rel.waypoints.map((point) => ({ x: Number(point.x) || 0, y: Number(point.y) || 0 }))
+      : [],
     props: rel.props && typeof rel.props === "object" ? Object.fromEntries(Object.entries(rel.props).map(([k, v]) => [k, String(v)])) : {},
   }));
   return {
@@ -259,6 +280,7 @@ function parseMarkdown(markdown) {
 // --------------------------------------------------------------------------
 
 function mockExport(diagram, format) {
+  if (format === "svg") return mockSvg(diagram);
   const elements = diagram.elements || [];
   const rels = diagram.relationships || [];
   const safe = (v) => String(v ?? "").replace(/[\r\n]+/g, " ").replace(/"/g, "'");
@@ -314,6 +336,137 @@ function mockExport(diagram, format) {
   return lines.join("\n") + "\n";
 }
 
+// Minimal SVG preview: element boxes with labels and relationship polylines
+// (geometry from layout.js). The Rust exporter renders the full styling.
+function xmlEscape(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function mockSvg(diagram) {
+  const elements = diagram.elements || [];
+  const rels = diagram.relationships || [];
+  const boxes = elements.map(rectOf);
+  let minX = 0;
+  let minY = 0;
+  let maxX = 200;
+  let maxY = 120;
+  for (const box of boxes) {
+    minX = Math.min(minX, box.x);
+    minY = Math.min(minY, box.y);
+    maxX = Math.max(maxX, box.x + box.w);
+    maxY = Math.max(maxY, box.y + box.h);
+  }
+  const pad = 24;
+  const x0 = minX - pad;
+  const y0 = minY - pad;
+  const width = maxX - x0 + pad;
+  const height = maxY - y0 + pad;
+  const parts = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x0} ${y0} ${width} ${height}">`,
+    `<rect x="${x0}" y="${y0}" width="${width}" height="${height}" fill="#ffffff"/>`,
+  ];
+  for (const rel of rels) {
+    const points = relationshipPoints(diagram, rel);
+    if (points.length < 2) continue;
+    const path = points.map((p) => `${p.x},${p.y}`).join(" ");
+    parts.push(`<polyline points="${path}" fill="none" stroke="#333333" stroke-width="1.5"/>`);
+  }
+  elements.forEach((el, index) => {
+    const box = boxes[index];
+    parts.push(`<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="#ffffff" stroke="#333333" stroke-width="1.5"/>`);
+    parts.push(`<text x="${box.x + box.w / 2}" y="${box.y + box.h / 2}" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="13">${xmlEscape(el.name || el.kind)}</text>`);
+  });
+  parts.push("</svg>");
+  return parts.join("\n") + "\n";
+}
+
+function toBase64(text) {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function exportFormatId(format) {
+  const id = String(format ?? "").trim().toLowerCase();
+  if (id === "mermaid" || id === "mmd") return "mermaid";
+  if (id === "plantuml" || id === "puml") return "plantuml";
+  if (id === "svg" || id === "png") return id;
+  throw `unknown export format \`${format}\``;
+}
+
+const PNG_UNSUPPORTED = "PNG export is not available in the browser preview; use the desktop app";
+
+function normalizeDirection(direction) {
+  const id = String(direction ?? "left-to-right").trim().toLowerCase();
+  if (["left-to-right", "lr", "horizontal"].includes(id)) return "left-to-right";
+  if (["top-to-bottom", "tb", "vertical"].includes(id)) return "top-to-bottom";
+  throw `unknown layout direction \`${direction}\``;
+}
+
+// Mirrors the Rust `layout_diagram` command: reject semantically invalid
+// diagrams, run deterministic auto-layout and report the result.
+function mockLayoutDiagram(diagram, direction, options) {
+  const errors = semanticErrors(diagram);
+  if (errors.length) {
+    throw `Invalid diagram:\n${errors.map((error) => `  • ${error}`).join("\n")}`;
+  }
+  const dirId = normalizeDirection(direction);
+  const before = JSON.stringify([diagram.elements || [], diagram.relationships || []]);
+  const laidOut = autoLayout(diagram, options ?? undefined, dirId);
+  const after = JSON.stringify([laidOut.elements || [], laidOut.relationships || []]);
+  return {
+    diagram: laidOut,
+    direction: dirId,
+    report: layoutReport(laidOut, options ?? undefined),
+    changed: before !== after,
+  };
+}
+
+// The browser preview has no embedded MCP server: the panel shows a static,
+// disabled status and every command is accepted without side effects.
+const MCP_DEFAULT_PORT = 3927;
+const MCP_TOOLS = [
+  "get_catalog", "get_example", "get_document", "create_diagram", "open_document",
+  "save_document", "apply_markdown", "add_element", "update_element", "remove_element",
+  "add_relationship", "update_relationship", "remove_relationship", "validate_diagram",
+  "layout_diagram", "export_diagram",
+];
+const MCP_RESOURCES = [
+  "flexuml://guide",
+  "flexuml://markdown-format",
+  "flexuml://uml-support",
+  "flexuml://document",
+  "flexuml://examples/{kind}",
+];
+const mcpState = { enabled: false, port: MCP_DEFAULT_PORT, token: null, attached: false };
+
+function randomToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function mcpStatusDto() {
+  if (!mcpState.token) mcpState.token = randomToken();
+  return {
+    enabled: mcpState.enabled,
+    running: false,
+    host: "127.0.0.1",
+    port: mcpState.port,
+    endpoint: `http://127.0.0.1:${mcpState.port}/mcp`,
+    token: mcpState.token,
+    attached: mcpState.attached,
+    error: null,
+    tools: [...MCP_TOOLS],
+    resources: [...MCP_RESOURCES],
+  };
+}
+
 // --------------------------------------------------------------------------
 // Command handlers
 // --------------------------------------------------------------------------
@@ -349,19 +502,35 @@ export async function mockInvoke(command, args = {}) {
       const files = loadFiles();
       const markdown = files[args.path];
       if (markdown == null) throw `file not found: ${args.path}`;
-      return { path: args.path, markdown, diagram: parseMarkdown(markdown) };
+      return { path: args.path, markdown, diagram: parseMarkdown(markdown), modifiedMs: Date.now() };
     }
     case "save_document": {
       const markdown = encodeMarkdown(args.diagram);
       const files = loadFiles();
       files[args.path] = markdown;
       saveFiles(files);
-      return { path: args.path, markdown };
+      return { path: args.path, markdown, modifiedMs: Date.now() };
     }
-    case "export_diagram":
-      return mockExport(args.diagram, args.format);
+    case "export_diagram": {
+      const format = exportFormatId(args.format);
+      if (format === "png") throw PNG_UNSUPPORTED;
+      return mockExport(args.diagram, format);
+    }
+    case "export_diagram_bytes": {
+      const format = exportFormatId(args.format);
+      if (format === "png") throw PNG_UNSUPPORTED;
+      const text = mockExport(args.diagram, format);
+      return {
+        format,
+        mimeType: format === "svg" ? "image/svg+xml" : "text/plain; charset=utf-8",
+        base64: toBase64(text),
+        byteLength: new TextEncoder().encode(text).length,
+      };
+    }
     case "save_export_file": {
-      const contents = mockExport(args.diagram, args.format);
+      const format = exportFormatId(args.format);
+      if (format === "png") throw PNG_UNSUPPORTED;
+      const contents = mockExport(args.diagram, format);
       if (args.path && args.path.startsWith("/mock/")) {
         const files = loadFiles();
         files[args.path] = contents;
@@ -373,8 +542,42 @@ export async function mockInvoke(command, args = {}) {
       const response = await fetch(`examples/sample-${args.kind}.md`);
       if (!response.ok) throw `example not found for ${args.kind}`;
       const markdown = await response.text();
-      return { path: null, markdown, diagram: parseMarkdown(markdown) };
+      return { path: null, markdown, diagram: parseMarkdown(markdown), modifiedMs: null };
     }
+    case "validate_diagram":
+      return validationReport(args.diagram, args.options ?? null);
+    case "layout_diagram":
+      return mockLayoutDiagram(args.diagram, args.direction, args.options ?? null);
+    case "layout_report_command":
+      return layoutReport(args.diagram, args.options ?? null);
+    case "poll_document":
+      // Mock paths (/mock/...) and empty paths are never watched on disk,
+      // matching the Rust `poll_document` command.
+      return { exists: false, modifiedMs: null, changed: false };
+    case "mcp_status":
+      return mcpStatusDto();
+    case "mcp_attach":
+      mcpState.attached = true;
+      return mcpStatusDto();
+    case "mcp_detach":
+      mcpState.attached = false;
+      return mcpStatusDto();
+    case "mcp_set_enabled":
+      mcpState.enabled = args.enabled === true;
+      return mcpStatusDto();
+    case "mcp_set_port": {
+      const port = Number(args.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw `invalid MCP port: ${args.port}`;
+      mcpState.port = port;
+      return mcpStatusDto();
+    }
+    case "mcp_regenerate_token":
+      mcpState.token = randomToken();
+      return mcpStatusDto();
+    case "mcp_guide":
+      return "FlexUML MCP guide: the embedded MCP server runs only in the desktop app.";
+    case "mcp_respond":
+      return null;
     default:
       throw `unknown mock command: ${command}`;
   }

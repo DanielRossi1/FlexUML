@@ -5,6 +5,7 @@ import { mockInvoke, mockOpenDialog, mockSaveDialog } from "./mock.js";
 const tauri = typeof window !== "undefined" ? window.__TAURI__ : null;
 const tauriInvoke = tauri && tauri.core && tauri.core.invoke ? tauri.core.invoke.bind(tauri.core) : null;
 const tauriDialog = tauri && tauri.dialog ? tauri.dialog : null;
+const tauriEvent = tauri && tauri.event ? tauri.event : null;
 
 export const runtime = {
   isTauri: !!tauriInvoke,
@@ -41,9 +42,45 @@ export const api = {
   openDocument: (path) => invoke("open_document", { path }),
   saveDocument: (path, diagram) => invoke("save_document", { path, diagram }),
   exportDiagram: (diagram, format) => invoke("export_diagram", { diagram, format }),
+  exportDiagramBytes: (diagram, format) => invoke("export_diagram_bytes", { diagram, format }),
   saveExportFile: (path, diagram, format) => invoke("save_export_file", { path, diagram, format }),
   getExample: (kind) => invoke("get_example", { kind }),
+  validateDiagram: (diagram, options = null) => invoke("validate_diagram", { diagram, options }),
+  layoutDiagram: (diagram, direction = "left-to-right", options = null) =>
+    invoke("layout_diagram", { diagram, direction, options }),
+  layoutReport: (diagram, options = null) => invoke("layout_report_command", { diagram, options }),
+  pollDocument: (path, sinceMs = null) => invoke("poll_document", { path, sinceMs }),
+  mcpStatus: () => invoke("mcp_status"),
+  mcpAttach: () => invoke("mcp_attach"),
+  mcpDetach: () => invoke("mcp_detach"),
+  mcpSetEnabled: (enabled) => invoke("mcp_set_enabled", { enabled }),
+  mcpSetPort: (port) => invoke("mcp_set_port", { port }),
+  mcpRegenerateToken: () => invoke("mcp_regenerate_token"),
+  mcpGuide: () => invoke("mcp_guide"),
+  mcpRespond: (id, ok, result = null, error = null) =>
+    invoke("mcp_respond", { id, ok, result, error }),
 };
+
+// Subscribes to bridge requests emitted by the embedded MCP server. Returns an
+// unsubscribe function (or a promise resolving to one in Tauri).
+export async function onMcpRequest(handler) {
+  if (tauriEvent && tauriEvent.listen) {
+    const unlisten = await tauriEvent.listen("flexuml-mcp-request", (event) => {
+      try {
+        handler(event.payload);
+      } catch { /* ignore handler failures */ }
+    });
+    return unlisten;
+  }
+  if (typeof window !== "undefined") {
+    const listener = (event) => {
+      try { handler(event.detail); } catch { /* ignore */ }
+    };
+    window.addEventListener("flexuml-mcp-request", listener);
+    return () => window.removeEventListener("flexuml-mcp-request", listener);
+  }
+  return () => {};
+}
 
 export async function chooseOpenPath() {
   if (tauriDialog && tauriDialog.open) {
@@ -61,11 +98,12 @@ export async function chooseOpenPath() {
 }
 
 export async function chooseSavePath(defaultName, kind = "document") {
-  const filters = kind === "mermaid"
-    ? [{ name: "Mermaid", extensions: ["mmd", "mermaid", "md"] }]
-    : kind === "plantuml"
-      ? [{ name: "PlantUML", extensions: ["puml", "plantuml", "pu"] }]
-      : [{ name: "FlexUML Markdown", extensions: ["md"] }];
+  let filters;
+  if (kind === "mermaid") filters = [{ name: "Mermaid", extensions: ["mmd", "mermaid", "md"] }];
+  else if (kind === "plantuml") filters = [{ name: "PlantUML", extensions: ["puml", "plantuml", "pu"] }];
+  else if (kind === "svg") filters = [{ name: "SVG image", extensions: ["svg"] }];
+  else if (kind === "png") filters = [{ name: "PNG image", extensions: ["png"] }];
+  else filters = [{ name: "FlexUML Markdown", extensions: ["md"] }];
   if (tauriDialog && tauriDialog.save) {
     const selected = await tauriDialog.save({
       title: kind === "document" ? "Save FlexUML diagram" : "Export diagram",

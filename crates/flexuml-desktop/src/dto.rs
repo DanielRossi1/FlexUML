@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 
 use flexuml_domain::{
-    find_element, find_relationship, Diagram, DiagramKind, Element, Relationship, DIAGRAM_SPECS,
+    find_element, find_relationship, Diagram, DiagramKind, Element, LayoutIssue, LayoutOptions,
+    Point, Relationship, DIAGRAM_SPECS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +33,15 @@ pub struct ElementDto {
     #[serde(default)]
     pub parent: Option<String>,
     #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
     pub props: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PointDto {
+    pub x: f64,
+    pub y: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +61,8 @@ pub struct RelationshipDto {
     pub stereotype: Option<String>,
     #[serde(default)]
     pub order: Option<u32>,
+    #[serde(default)]
+    pub waypoints: Vec<PointDto>,
     #[serde(default)]
     pub props: BTreeMap<String, String>,
 }
@@ -95,6 +106,7 @@ impl DiagramDto {
                     methods: element.methods,
                     color: element.color,
                     parent: element.parent,
+                    locked: element.locked,
                     props: element.props,
                 })
                 .collect(),
@@ -111,6 +123,11 @@ impl DiagramDto {
                     target_multiplicity: relationship.target_multiplicity,
                     stereotype: relationship.stereotype,
                     order: relationship.order,
+                    waypoints: relationship
+                        .waypoints
+                        .into_iter()
+                        .map(|point| Point::new(point.x, point.y))
+                        .collect(),
                     props: relationship.props,
                 })
                 .collect(),
@@ -141,6 +158,7 @@ impl From<&Diagram> for DiagramDto {
                     methods: element.methods.clone(),
                     color: element.color.clone(),
                     parent: element.parent.clone(),
+                    locked: element.locked,
                     props: element.props.clone(),
                 })
                 .collect(),
@@ -157,6 +175,14 @@ impl From<&Diagram> for DiagramDto {
                     target_multiplicity: relationship.target_multiplicity.clone(),
                     stereotype: relationship.stereotype.clone(),
                     order: relationship.order,
+                    waypoints: relationship
+                        .waypoints
+                        .iter()
+                        .map(|point| PointDto {
+                            x: point.x,
+                            y: point.y,
+                        })
+                        .collect(),
                     props: relationship.props.clone(),
                 })
                 .collect(),
@@ -248,12 +274,100 @@ pub fn build_catalog() -> CatalogDto {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutOptionsDto {
+    #[serde(default = "default_node_node")]
+    pub node_node: f64,
+    #[serde(default = "default_node_edge")]
+    pub node_edge: f64,
+    #[serde(default = "default_edge_edge")]
+    pub edge_edge: f64,
+    #[serde(default = "default_true")]
+    pub include_isolated: bool,
+}
+
+fn default_node_node() -> f64 {
+    24.0
+}
+fn default_node_edge() -> f64 {
+    16.0
+}
+fn default_edge_edge() -> f64 {
+    12.0
+}
+fn default_true() -> bool {
+    true
+}
+
+impl Default for LayoutOptionsDto {
+    fn default() -> Self {
+        Self {
+            node_node: 24.0,
+            node_edge: 16.0,
+            edge_edge: 12.0,
+            include_isolated: true,
+        }
+    }
+}
+
+impl From<&LayoutOptionsDto> for LayoutOptions {
+    fn from(value: &LayoutOptionsDto) -> Self {
+        LayoutOptions {
+            node_node: value.node_node.max(0.0),
+            node_edge: value.node_edge.max(0.0),
+            edge_edge: value.edge_edge.max(0.0),
+            include_isolated: value.include_isolated,
+        }
+    }
+}
+
+impl From<&LayoutOptions> for LayoutOptionsDto {
+    fn from(value: &LayoutOptions) -> Self {
+        Self {
+            node_node: value.node_node,
+            node_edge: value.node_edge,
+            edge_edge: value.edge_edge,
+            include_isolated: value.include_isolated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutIssueDto {
+    pub kind: &'static str,
+    pub message: String,
+    pub elements: Vec<String>,
+    pub relationships: Vec<String>,
+}
+
+impl From<&LayoutIssue> for LayoutIssueDto {
+    fn from(issue: &LayoutIssue) -> Self {
+        Self {
+            kind: issue.kind.id(),
+            message: issue.message.clone(),
+            elements: issue.elements.clone(),
+            relationships: issue.relationships.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutReportDto {
+    pub issues: Vec<LayoutIssueDto>,
+    pub isolated: Vec<String>,
+    pub options: LayoutOptionsDto,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenedDocumentDto {
     pub path: Option<String>,
     pub markdown: String,
     pub diagram: DiagramDto,
+    pub modified_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -261,4 +375,44 @@ pub struct OpenedDocumentDto {
 pub struct SavedDocumentDto {
     pub path: String,
     pub markdown: String,
+    pub modified_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationReportDto {
+    pub semantic_valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<LayoutIssueDto>,
+    pub layout_issues: Vec<LayoutIssueDto>,
+    pub isolated: Vec<String>,
+    pub options: LayoutOptionsDto,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutResultDto {
+    pub diagram: DiagramDto,
+    pub direction: &'static str,
+    pub report: LayoutReportDto,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedBytesDto {
+    pub format: &'static str,
+    pub mime_type: &'static str,
+    pub base64: String,
+    pub byte_length: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentPollDto {
+    pub exists: bool,
+    pub modified_ms: Option<u64>,
+    pub changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
 }

@@ -2,6 +2,7 @@
 
 mod mermaid;
 mod plantuml;
+mod svg;
 mod util;
 
 use flexuml_application::{AppError, DiagramExporter, ExportFormat};
@@ -23,6 +24,14 @@ impl CompositeExporter {
     pub fn export_plantuml(&self, diagram: &Diagram) -> String {
         plantuml::export(diagram)
     }
+
+    pub fn export_svg(&self, diagram: &Diagram) -> String {
+        svg::export(diagram)
+    }
+
+    pub fn export_png(&self, diagram: &Diagram, scale: f32) -> Result<Vec<u8>, String> {
+        svg::render_png(diagram, scale)
+    }
 }
 
 impl DiagramExporter for CompositeExporter {
@@ -30,7 +39,22 @@ impl DiagramExporter for CompositeExporter {
         Ok(match format {
             ExportFormat::Mermaid => self.export_mermaid(diagram),
             ExportFormat::PlantUml => self.export_plantuml(diagram),
+            ExportFormat::Svg => self.export_svg(diagram),
+            ExportFormat::Png => {
+                return Err(AppError::Export(
+                    "PNG is binary: use export_bytes".to_owned(),
+                ))
+            }
         })
+    }
+
+    fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
+        match format {
+            ExportFormat::Png => self
+                .export_png(diagram, 2.0)
+                .map_err(|message| AppError::Export(format!("PNG export failed: {message}"))),
+            other => self.export(diagram, other).map(String::into_bytes),
+        }
     }
 }
 

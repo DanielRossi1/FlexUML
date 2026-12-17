@@ -1,10 +1,12 @@
-//! UML 2.5 diagram catalogue: the 14 diagram kinds and, for each kind, which
-//! element and relationship kinds are valid. This is pure domain knowledge:
-//! it does not know anything about SVG, Markdown or Tauri.
+//! FlexUML diagram catalogue: the 14 UML 2.5 diagram kinds, four C4 levels,
+//! DAG, data flow and generic graph kinds, and for each kind which element and
+//! relationship kinds are valid. This is pure domain knowledge: it does not
+//! know anything about SVG, Markdown or Tauri.
 
 use std::fmt;
 
-/// The 14 UML 2.5 diagram kinds supported by FlexUML.
+/// The diagram kinds supported by FlexUML: 14 UML 2.5 kinds, the four C4
+/// levels, DAG, data flow and generic graph diagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DiagramKind {
     Class,
@@ -21,10 +23,17 @@ pub enum DiagramKind {
     Communication,
     InteractionOverview,
     Timing,
+    C4Context,
+    C4Container,
+    C4Component,
+    C4Code,
+    Dag,
+    Dfd,
+    Graph,
 }
 
 impl DiagramKind {
-    pub const ALL: [DiagramKind; 14] = [
+    pub const ALL: [DiagramKind; 21] = [
         DiagramKind::Class,
         DiagramKind::Object,
         DiagramKind::Component,
@@ -39,6 +48,13 @@ impl DiagramKind {
         DiagramKind::Communication,
         DiagramKind::InteractionOverview,
         DiagramKind::Timing,
+        DiagramKind::C4Context,
+        DiagramKind::C4Container,
+        DiagramKind::C4Component,
+        DiagramKind::C4Code,
+        DiagramKind::Dag,
+        DiagramKind::Dfd,
+        DiagramKind::Graph,
     ];
 
     pub fn id(self) -> &'static str {
@@ -57,6 +73,13 @@ impl DiagramKind {
             DiagramKind::Communication => "communication",
             DiagramKind::InteractionOverview => "interaction-overview",
             DiagramKind::Timing => "timing",
+            DiagramKind::C4Context => "c4-context",
+            DiagramKind::C4Container => "c4-container",
+            DiagramKind::C4Component => "c4-component",
+            DiagramKind::C4Code => "c4-code",
+            DiagramKind::Dag => "dag",
+            DiagramKind::Dfd => "dfd",
+            DiagramKind::Graph => "graph",
         }
     }
 
@@ -196,6 +219,13 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
     el("package", "Package", "Package", 200.0, 120.0),
     comp(el("object", "Object", "newObject", 230.0, 140.0)),
     el("component", "Component", "Component", 230.0, 100.0),
+    back(el(
+        "architecture_boundary",
+        "Architectural boundary",
+        "Boundary",
+        560.0,
+        380.0,
+    )),
     el(
         "provided_interface",
         "Provided interface",
@@ -229,6 +259,14 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
         220.0,
         130.0,
     ),
+    el(
+        "container",
+        "Deployment container",
+        "Container",
+        260.0,
+        170.0,
+    ),
+    el("process", "Process", "Process", 200.0, 130.0),
     el("profile", "Profile", "Profile", 200.0, 110.0),
     comp(el("stereotype", "Stereotype", "Stereotype", 230.0, 140.0)),
     comp(el("metaclass", "Metaclass", "Metaclass", 220.0, 120.0)),
@@ -270,6 +308,13 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
     el("fork_bar", "Fork", "", 120.0, 12.0),
     el("join_bar", "Join", "", 120.0, 12.0),
     el("history_pseudo", "History", "H", 40.0, 40.0),
+    back(el(
+        "state_region",
+        "Concurrent region",
+        "Region",
+        280.0,
+        180.0,
+    )),
     // Sequence
     el("lifeline", "Lifeline", "Object", 170.0, 420.0),
     el("actor_lifeline", "Actor", "Actor", 110.0, 420.0),
@@ -283,6 +328,7 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
         420.0,
         220.0,
     )),
+    el("activation", "Activation bar", "", 14.0, 90.0),
     // Interaction overview
     el(
         "interaction_use",
@@ -300,6 +346,55 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
         64.0,
     )),
     el("timing_state", "State over time", "State", 150.0, 44.0),
+    // C4 model
+    el("c4_person", "Person", "Person", 220.0, 120.0),
+    el(
+        "c4_system",
+        "Software system",
+        "Software System",
+        260.0,
+        130.0,
+    ),
+    el(
+        "c4_external_system",
+        "External system",
+        "External System",
+        240.0,
+        120.0,
+    ),
+    el("c4_container", "C4 container", "Container", 250.0, 130.0),
+    el("c4_component", "C4 component", "Component", 230.0, 110.0),
+    comp(el(
+        "c4_code",
+        "C4 code element",
+        "CodeElement",
+        230.0,
+        130.0,
+    )),
+    el(
+        "c4_database",
+        "Database / data store",
+        "Database",
+        220.0,
+        120.0,
+    ),
+    // DAG
+    el("dag_node", "Task / node", "Task", 190.0, 80.0),
+    el("dag_input", "Input", "Input", 170.0, 70.0),
+    el("dag_output", "Output", "Output", 170.0, 70.0),
+    // Data flow
+    el("dfd_process", "Process", "Process", 190.0, 100.0),
+    el("dfd_data_store", "Data store", "Data Store", 200.0, 80.0),
+    el(
+        "dfd_external_entity",
+        "External entity",
+        "External Entity",
+        180.0,
+        90.0,
+    ),
+    // Generic graph
+    el("graph_node", "Graph node", "Node", 180.0, 90.0),
+    back(el("graph_group", "Group / cluster", "Group", 400.0, 300.0)),
     // Generic
     el("note", "Note", "Note", 200.0, 100.0),
 ];
@@ -334,6 +429,15 @@ pub static RELATIONSHIP_SPECS: &[RelationshipSpec] = &[
     rel("message_create", "Creation", "«create»", true),
     rel("message_destroy", "Destruction", "«destroy»", true),
     rel("timing_transition", "State transition", "", true),
+    rel("interface_provided", "Provided interface", "", false),
+    rel("interface_required", "Required interface", "", false),
+    rel("exception_handler", "Exception handler", "", false),
+    rel("c4_uses", "Uses", "", false),
+    rel("c4_contains", "Contains", "", false),
+    rel("dag_dependency", "Dependency", "", false),
+    rel("data_flow", "Data flow", "", true),
+    rel("graph_edge", "Directed edge", "", true),
+    rel("graph_link", "Undirected edge", "", true),
 ];
 
 pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
@@ -372,6 +476,9 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "required_interface",
             "port",
             "artifact",
+            "package",
+            "architecture_boundary",
+            "system_boundary",
             "note",
         ],
         relationships: &[
@@ -381,6 +488,8 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "realization",
             "usage",
             "connector",
+            "interface_provided",
+            "interface_required",
         ],
         default_relationship: "association",
     },
@@ -416,8 +525,11 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "node",
             "device",
             "execution_environment",
+            "container",
+            "process",
             "artifact",
             "component",
+            "architecture_boundary",
             "note",
         ],
         relationships: &[
@@ -483,7 +595,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "accept_event",
             "note",
         ],
-        relationships: &["flow", "object_flow"],
+        relationships: &["flow", "object_flow", "exception_handler"],
         default_relationship: "flow",
     },
     DiagramSpec {
@@ -499,9 +611,10 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "fork_bar",
             "join_bar",
             "history_pseudo",
+            "state_region",
             "note",
         ],
-        relationships: &["transition", "dependency"],
+        relationships: &["transition", "dependency", "exception_handler"],
         default_relationship: "transition",
     },
     DiagramSpec {
@@ -515,6 +628,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "control_lifeline",
             "entity_lifeline",
             "fragment",
+            "activation",
             "note",
         ],
         relationships: &[
@@ -558,5 +672,105 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         elements: &["timing_lifeline", "timing_state", "note"],
         relationships: &["timing_transition"],
         default_relationship: "timing_transition",
+    },
+    DiagramSpec {
+        kind: DiagramKind::C4Context,
+        label: "C4 context diagram",
+        description: "People, software systems and external dependencies at the C4 context level.",
+        elements: &[
+            "c4_person",
+            "c4_system",
+            "c4_external_system",
+            "system_boundary",
+            "note",
+        ],
+        relationships: &["c4_uses", "c4_contains", "dependency"],
+        default_relationship: "c4_uses",
+    },
+    DiagramSpec {
+        kind: DiagramKind::C4Container,
+        label: "C4 container diagram",
+        description: "Containers, applications and data stores that make up a software system.",
+        elements: &[
+            "c4_person",
+            "c4_container",
+            "c4_database",
+            "c4_external_system",
+            "c4_system",
+            "system_boundary",
+            "note",
+        ],
+        relationships: &["c4_uses", "c4_contains", "dependency"],
+        default_relationship: "c4_uses",
+    },
+    DiagramSpec {
+        kind: DiagramKind::C4Component,
+        label: "C4 component diagram",
+        description: "Components inside a container and their collaborations.",
+        elements: &[
+            "c4_person",
+            "c4_container",
+            "c4_component",
+            "c4_database",
+            "c4_external_system",
+            "system_boundary",
+            "note",
+        ],
+        relationships: &["c4_uses", "c4_contains", "dependency"],
+        default_relationship: "c4_uses",
+    },
+    DiagramSpec {
+        kind: DiagramKind::C4Code,
+        label: "C4 code diagram",
+        description: "Classes, interfaces and code elements inside a component.",
+        elements: &[
+            "c4_component",
+            "c4_code",
+            "class",
+            "interface",
+            "enum",
+            "note",
+        ],
+        relationships: &[
+            "c4_uses",
+            "association",
+            "directed_association",
+            "aggregation",
+            "composition",
+            "generalization",
+            "realization",
+            "dependency",
+        ],
+        default_relationship: "c4_uses",
+    },
+    DiagramSpec {
+        kind: DiagramKind::Dag,
+        label: "DAG / pipeline diagram",
+        description: "Directed acyclic graph of tasks, inputs, outputs and dependencies.",
+        elements: &["dag_input", "dag_node", "dag_output", "note"],
+        relationships: &["dag_dependency"],
+        default_relationship: "dag_dependency",
+    },
+    DiagramSpec {
+        kind: DiagramKind::Dfd,
+        label: "Data flow diagram",
+        description: "Processes, data stores, external entities and data flows.",
+        elements: &[
+            "dfd_process",
+            "dfd_data_store",
+            "dfd_external_entity",
+            "note",
+        ],
+        relationships: &["data_flow"],
+        default_relationship: "data_flow",
+    },
+    DiagramSpec {
+        kind: DiagramKind::Graph,
+        label: "Generic graph",
+        description:
+            "Customizable nodes, groups and relationships with configurable shapes and styles.",
+        elements: &["graph_node", "graph_group", "note"],
+        relationships: &["graph_edge", "graph_link", "dependency"],
+        default_relationship: "graph_edge",
     },
 ];

@@ -6,7 +6,7 @@ title: Order processing
 
 # Order processing
 
-Activity flow for validating and confirming an order, with decision and final nodes.
+Activity flow with a horizontal swimlane, guarded branches, decision and explicit exception handling.
 
 ```flexuml
 id: sample-activity
@@ -16,8 +16,10 @@ elements:
   name: Order management
   x: 40.0
   y: 30.0
-  width: 920.0
-  height: 660.0
+  width: 940.0
+  height: 670.0
+  props:
+    orientation: horizontal
 - id: start
   kind: initial_node
   name: ''
@@ -92,11 +94,15 @@ relationships:
   from: decision
   to: confirm
   label: '[valid]'
+  props:
+    guard: valid
 - id: f5
   kind: flow
   from: decision
   to: notify
   label: '[invalid]'
+  props:
+    guard: invalid
 - id: f6
   kind: flow
   from: confirm
@@ -105,4 +111,9 @@ relationships:
   kind: flow
   from: notify
   to: flow_final
+- id: f8
+  kind: exception_handler
+  from: validate
+  to: notify
+  label: validation error
 ```

@@ -122,15 +122,37 @@ fn is_reserved(value: &str) -> bool {
             | "fork"
             | "split"
             | "skinparam"
+            | "as"
+            | "left"
+            | "right"
+            | "up"
+            | "down"
+            | "together"
+            | "rectangle"
+            | "component"
+            | "usecase"
+            | "node"
+            | "database"
+            | "queue"
+            | "artifact"
+            | "folder"
+            | "frame"
+            | "cloud"
     )
 }
 
 /// Single-line label for Mermaid (node text, relationship labels).
 pub fn mermaid_text(raw: &str) -> String {
     raw.replace(['\r', '\n'], " ")
+        .replace(';', "#59;")
         .replace('"', "#quot;")
         .trim()
         .to_owned()
+}
+
+/// Relationship label inside flowchart pipes: `A -->|label| B`.
+pub fn mermaid_edge_label(raw: &str) -> String {
+    mermaid_text(raw).replace('|', "#124;")
 }
 
 /// Multi-line label for Mermaid sequence messages.
@@ -138,7 +160,12 @@ pub fn mermaid_message(raw: &str) -> String {
     raw.replace("\r\n", "\n")
         .replace('\r', "\n")
         .split('\n')
-        .map(|line| line.replace('"', "'").trim().to_owned())
+        .map(|line| {
+            line.replace('"', "'")
+                .replace(';', "#59;")
+                .trim()
+                .to_owned()
+        })
         .collect::<Vec<_>>()
         .join("<br/>")
 }
@@ -197,4 +224,27 @@ pub fn non_empty(optional: &Option<String>) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_keyword_names_get_a_safe_alias() {
+        let mut ids = IdAllocator::new();
+        assert_eq!(ids.alias("a", "as", "class"), "n_as");
+        assert_eq!(ids.alias("b", "Rectangle", "class"), "n_Rectangle");
+        assert_eq!(ids.alias("c", "Customer", "class"), "Customer");
+    }
+
+    #[test]
+    fn mermaid_labels_escape_semicolons_and_pipes() {
+        assert_eq!(mermaid_text("a; b"), "a#59; b");
+        assert_eq!(
+            mermaid_edge_label("x | y; \"z\""),
+            "x #124; y#59; #quot;z#quot;"
+        );
+        assert_eq!(mermaid_message("one; two\nthree"), "one#59; two<br/>three");
+    }
 }

@@ -35,6 +35,13 @@ pub fn sample_diagram(kind: DiagramKind) -> Diagram {
         DiagramKind::Communication => communication_sample(),
         DiagramKind::InteractionOverview => interaction_overview_sample(),
         DiagramKind::Timing => timing_sample(),
+        DiagramKind::C4Context => c4_context_sample(),
+        DiagramKind::C4Container => c4_container_sample(),
+        DiagramKind::C4Component => c4_component_sample(),
+        DiagramKind::C4Code => c4_code_sample(),
+        DiagramKind::Dag => dag_sample(),
+        DiagramKind::Dfd => dfd_sample(),
+        DiagramKind::Graph => graph_sample(),
     }
 }
 
@@ -116,31 +123,44 @@ fn component_sample() -> Diagram {
     Diagram::new(DiagramKind::Component, "Application architecture")
         .with_id(sample_id(DiagramKind::Component))
         .with_description(
-            "Main system components, provided/required interfaces and communication dependencies.",
+            "Layered components with nested modules, package grouping, provided/required interfaces and cross-container dependencies.",
         )
         .with_elements([
-            el("web", "component", "Web Portal", 40.0, 80.0),
-            el("api", "component", "API Gateway", 320.0, 80.0),
-            el("orders", "component", "Order Service", 640.0, 80.0),
-            el(
-                "iface",
-                "provided_interface",
-                "IRegisterOrders",
-                700.0,
-                260.0,
-            ),
-            el("req", "required_interface", "ICatalog", 470.0, 465.0),
-            el("inventory", "component", "Inventory Service", 640.0, 440.0),
-            el("db", "component", "PostgreSQL Database", 40.0, 420.0),
-            el("schema", "artifact", "schema.sql", 65.0, 260.0),
+            sized(
+                "boundary",
+                "architecture_boundary",
+                "E-commerce platform",
+                20.0,
+                20.0,
+                1050.0,
+                640.0,
+            )
+            .with_color("#6366f1")
+            .with_prop("style", "dashed"),
+            sized("web", "component", "Web Portal", 70.0, 120.0, 200.0, 110.0),
+            sized("core", "package", "Core services", 320.0, 60.0, 660.0, 310.0),
+            sized("api", "component", "API Gateway", 350.0, 100.0, 220.0, 170.0)
+                .with_parent("core"),
+            sized("auth", "component", "Auth Module", 370.0, 170.0, 180.0, 70.0)
+                .with_parent("api"),
+            sized("orders", "component", "Order Service", 610.0, 100.0, 230.0, 100.0)
+                .with_parent("core"),
+            el("iface", "provided_interface", "IOrders", 835.0, 230.0).with_parent("core"),
+            el("req", "required_interface", "ICatalog", 610.0, 235.0).with_parent("core"),
+            sized("inventory", "component", "Inventory Service", 70.0, 400.0, 220.0, 100.0),
+            sized("data", "package", "Data access", 330.0, 420.0, 560.0, 170.0),
+            sized("db", "component", "PostgreSQL", 360.0, 470.0, 220.0, 90.0)
+                .with_parent("data"),
+            sized("schema", "artifact", "schema.sql", 650.0, 480.0, 180.0, 80.0)
+                .with_parent("data"),
         ])
         .with_relationships([
             rel("r1", "dependency", "web", "api").with_label("HTTPS"),
             rel("r2", "dependency", "api", "orders").with_label("REST"),
-            rel("r3", "association", "orders", "iface"),
-            rel("r4", "usage", "api", "iface"),
+            rel("r3", "interface_provided", "orders", "iface"),
+            rel("r4", "interface_required", "api", "req"),
             rel("r5", "dependency", "inventory", "orders").with_label("events"),
-            rel("r6", "association", "inventory", "req"),
+            rel("r6", "interface_required", "inventory", "req"),
             rel("r7", "dependency", "orders", "db").with_label("SQL"),
             rel("r8", "dependency", "schema", "db"),
         ])
@@ -213,19 +233,50 @@ fn deployment_sample() -> Diagram {
     Diagram::new(DiagramKind::Deployment, "Production infrastructure")
         .with_id(sample_id(DiagramKind::Deployment))
         .with_description(
-            "Nodes, deployed artifacts and communication paths in the production environment.",
+            "Physical devices, nodes, nested execution environments, containers and processes with protocol-aware communication paths.",
         )
         .with_elements([
             el("client", "device", "Web Client", 40.0, 110.0),
             el("lb", "node", "Load Balancer", 320.0, 110.0),
-            el("app", "node", "Application Server", 640.0, 70.0),
-            el("war", "artifact", "orders.war", 330.0, 420.0),
-            el("db", "node", "Database Server", 640.0, 410.0),
+            sized("app", "node", "Application Server", 640.0, 60.0, 300.0, 260.0),
+            sized(
+                "runtime",
+                "execution_environment",
+                "JVM runtime",
+                660.0,
+                95.0,
+                260.0,
+                80.0,
+            )
+            .with_parent("app"),
+            sized(
+                "app_container",
+                "container",
+                "app-container",
+                660.0,
+                200.0,
+                260.0,
+                100.0,
+            )
+            .with_parent("app"),
+            sized("worker", "process", "order-worker", 680.0, 220.0, 220.0, 60.0)
+                .with_parent("app_container"),
+            el("war", "artifact", "orders.war", 350.0, 440.0),
+            el("db", "node", "Database Server", 640.0, 430.0),
         ])
         .with_relationships([
-            rel("c1", "communication_path", "client", "lb").with_label("HTTPS :443"),
-            rel("c2", "communication_path", "lb", "app").with_label("HTTP :8080"),
-            rel("c3", "communication_path", "app", "db").with_label("TCP :5432"),
+            rel("c1", "communication_path", "client", "lb")
+                .with_label("HTTPS :443")
+                .with_prop("protocol", "HTTPS")
+                .with_prop("direction", "forward"),
+            rel("c2", "communication_path", "lb", "app")
+                .with_label("HTTP :8080")
+                .with_prop("protocol", "HTTP")
+                .with_prop("direction", "forward"),
+            rel("c3", "communication_path", "app", "db")
+                .with_label("TCP :5432")
+                .with_prop("protocol", "TCP")
+                .with_prop("direction", "bidirectional"),
             rel("c4", "deployment", "war", "app"),
         ])
 }
@@ -293,7 +344,7 @@ fn activity_sample() -> Diagram {
     Diagram::new(DiagramKind::Activity, "Order processing")
         .with_id(sample_id(DiagramKind::Activity))
         .with_description(
-            "Activity flow for validating and confirming an order, with decision and final nodes.",
+            "Activity flow with a horizontal swimlane, guarded branches, decision and explicit exception handling.",
         )
         .with_elements([
             sized(
@@ -302,9 +353,10 @@ fn activity_sample() -> Diagram {
                 "Order management",
                 40.0,
                 30.0,
-                920.0,
-                660.0,
-            ),
+                940.0,
+                670.0,
+            )
+            .with_prop("orientation", "horizontal"),
             el("start", "initial_node", "", 480.0, 80.0),
             el("receive", "action", "Receive order", 395.0, 155.0),
             el("validate", "action", "Validate data", 395.0, 270.0),
@@ -318,10 +370,16 @@ fn activity_sample() -> Diagram {
             rel("f1", "flow", "start", "receive"),
             rel("f2", "flow", "receive", "validate"),
             rel("f3", "flow", "validate", "decision"),
-            rel("f4", "flow", "decision", "confirm").with_label("[valid]"),
-            rel("f5", "flow", "decision", "notify").with_label("[invalid]"),
+            rel("f4", "flow", "decision", "confirm")
+                .with_label("[valid]")
+                .with_prop("guard", "valid"),
+            rel("f5", "flow", "decision", "notify")
+                .with_label("[invalid]")
+                .with_prop("guard", "invalid"),
             rel("f6", "flow", "confirm", "final"),
             rel("f7", "flow", "notify", "flow_final"),
+            rel("f8", "exception_handler", "validate", "notify")
+                .with_label("validation error"),
         ])
 }
 
@@ -329,19 +387,40 @@ fn state_sample() -> Diagram {
     Diagram::new(DiagramKind::StateMachine, "Order lifecycle")
         .with_id(sample_id(DiagramKind::StateMachine))
         .with_description(
-            "States and transitions of an order, from draft to delivery or cancellation.",
+            "States and transitions of an order, with a composite state, a concurrent region, internal transitions and exception handling.",
         )
         .with_elements([
             el("start", "initial_pseudo", "", 55.0, 135.0),
             el("draft", "state", "Draft", 150.0, 105.0),
-            el("confirmed", "state", "Confirmed", 500.0, 105.0)
-                .with_attributes(["entry / reserveStock()"]),
-            el("shipped", "state", "Shipped", 830.0, 105.0)
+            sized(
+                "processing",
+                "composite_state",
+                "Processing",
+                470.0,
+                55.0,
+                610.0,
+                220.0,
+            ),
+            sized(
+                "processing_region",
+                "state_region",
+                "fulfilment",
+                490.0,
+                95.0,
+                570.0,
+                160.0,
+            )
+            .with_parent("processing"),
+            el("confirmed", "state", "Confirmed", 505.0, 125.0)
+                .with_parent("processing_region")
+                .with_attributes(["entry / reserveStock()", "internal / recalcTotal()"]),
+            el("shipped", "state", "Shipped", 835.0, 125.0)
+                .with_parent("processing_region")
                 .with_attributes(["do / track shipment"]),
-            el("delivered", "state", "Delivered", 830.0, 310.0),
-            el("cancelled", "state", "Cancelled", 150.0, 310.0),
-            el("end_ok", "final_state", "", 910.0, 460.0),
-            el("end_ko", "final_state", "", 230.0, 460.0),
+            el("delivered", "state", "Delivered", 835.0, 320.0),
+            el("cancelled", "state", "Cancelled", 150.0, 320.0),
+            el("end_ok", "final_state", "", 915.0, 470.0),
+            el("end_ko", "final_state", "", 230.0, 470.0),
         ])
         .with_relationships([
             rel("t1", "transition", "start", "draft"),
@@ -352,6 +431,8 @@ fn state_sample() -> Diagram {
             rel("t6", "transition", "draft", "cancelled").with_label("cancel"),
             rel("t7", "transition", "confirmed", "cancelled").with_label("cancel [unpaid]"),
             rel("t8", "transition", "cancelled", "end_ko"),
+            rel("t9", "exception_handler", "shipped", "cancelled")
+                .with_label("delivery failed"),
         ])
 }
 
@@ -359,15 +440,23 @@ fn sequence_sample() -> Diagram {
     Diagram::new(DiagramKind::Sequence, "Order checkout")
         .with_id(sample_id(DiagramKind::Sequence))
         .with_description(
-            "Interaction between customer and services during checkout; messages are ordered from top to bottom.",
+            "Checkout interaction with nested combined fragments (alt/else with an inner loop), guard conditions and activation bars.",
         )
         .with_elements([
-            sized("customer", "actor_lifeline", "Customer", 60.0, 60.0, 110.0, 470.0),
-            sized("portal", "lifeline", "Portal", 250.0, 60.0, 170.0, 470.0),
-            sized("orders", "lifeline", "Orders", 500.0, 60.0, 170.0, 470.0),
-            sized("payments", "lifeline", "Payments", 760.0, 60.0, 170.0, 470.0),
-            sized("fragment", "fragment", "[payment successful]", 230.0, 222.0, 720.0, 248.0)
-                .with_prop("operator", "alt"),
+            sized("customer", "actor_lifeline", "Customer", 60.0, 60.0, 110.0, 540.0),
+            sized("portal", "lifeline", "Portal", 250.0, 60.0, 170.0, 540.0),
+            sized("orders", "lifeline", "Orders", 500.0, 60.0, 170.0, 540.0),
+            sized("payments", "lifeline", "Payments", 760.0, 60.0, 170.0, 540.0),
+            sized("fragment", "fragment", "Payment", 190.0, 240.0, 760.0, 350.0)
+                .with_prop("operator", "alt")
+                .with_attributes(["[payment successful]", "[payment failed]"]),
+            sized("retry", "fragment", "[retry up to 3]", 470.0, 272.0, 470.0, 144.0)
+                .with_prop("operator", "loop")
+                .with_parent("fragment"),
+            sized("portal_active", "activation", "", 328.0, 250.0, 14.0, 300.0)
+                .with_parent("portal"),
+            sized("payments_active", "activation", "", 838.0, 300.0, 14.0, 100.0)
+                .with_parent("payments"),
         ])
         .with_relationships([
             rel("m1", "message_sync", "customer", "portal")
@@ -375,19 +464,35 @@ fn sequence_sample() -> Diagram {
                 .with_order(1),
             rel("m2", "message_sync", "portal", "orders")
                 .with_label("createOrder()")
-                .with_order(2),
+                .with_order(2)
+                .with_prop("fragment", "fragment")
+                .with_prop("branch", "0"),
             rel("m3", "message_sync", "portal", "payments")
                 .with_label("authorize(amount)")
-                .with_order(3),
+                .with_order(3)
+                .with_prop("guard", "amount > 0")
+                .with_prop("fragment", "retry")
+                .with_prop("branch", "0"),
             rel("m4", "message_reply", "payments", "portal")
                 .with_label("result: OK")
-                .with_order(4),
+                .with_order(4)
+                .with_prop("fragment", "retry")
+                .with_prop("branch", "0"),
             rel("m5", "message_sync", "portal", "orders")
                 .with_label("confirmOrder()")
-                .with_order(5),
+                .with_order(5)
+                .with_prop("fragment", "fragment")
+                .with_prop("branch", "0"),
             rel("m6", "message_async", "orders", "customer")
                 .with_label("confirmation email")
-                .with_order(6),
+                .with_order(6)
+                .with_prop("fragment", "fragment")
+                .with_prop("branch", "0"),
+            rel("m7", "message_async", "payments", "orders")
+                .with_label("declineOrder()")
+                .with_order(7)
+                .with_prop("fragment", "fragment")
+                .with_prop("branch", "1"),
         ])
 }
 
@@ -514,6 +619,355 @@ fn timing_sample() -> Diagram {
         .with_relationships([])
 }
 
+fn c4_context_sample() -> Diagram {
+    Diagram::new(DiagramKind::C4Context, "Shop system context")
+        .with_id(sample_id(DiagramKind::C4Context))
+        .with_description(
+            "C4 context view: the customer, the e-commerce software system and an external payment provider.",
+        )
+        .with_elements([
+            sized("person", "c4_person", "Customer", 60.0, 160.0, 210.0, 120.0)
+                .with_attributes(["[Person]", "Browses and buys products"]),
+            sized(
+                "boundary",
+                "system_boundary",
+                "E-commerce System",
+                340.0,
+                90.0,
+                340.0,
+                240.0,
+            ),
+            sized("shop", "c4_system", "Shop Platform", 390.0, 145.0, 240.0, 140.0)
+                .with_attributes(["[Software System]", "Order and catalog management"]),
+            sized(
+                "payments",
+                "c4_external_system",
+                "Payment Provider",
+                770.0,
+                155.0,
+                240.0,
+                125.0,
+            )
+            .with_attributes(["[External System]", "Card authorization"]),
+        ])
+        .with_relationships([
+            rel("u1", "c4_uses", "person", "shop")
+                .with_label("Browses, buys")
+                .with_prop("technology", "HTTPS"),
+            rel("u2", "c4_uses", "shop", "payments")
+                .with_label("Authorizes payments")
+                .with_prop("technology", "REST/HTTPS"),
+        ])
+}
+
+fn c4_container_sample() -> Diagram {
+    Diagram::new(DiagramKind::C4Container, "Shop containers")
+        .with_id(sample_id(DiagramKind::C4Container))
+        .with_description(
+            "C4 container view: web app, API, database and an external payment provider.",
+        )
+        .with_elements([
+            sized("person", "c4_person", "Customer", 40.0, 150.0, 200.0, 120.0)
+                .with_attributes(["[Person]"]),
+            sized(
+                "boundary",
+                "system_boundary",
+                "E-commerce System",
+                290.0,
+                60.0,
+                740.0,
+                430.0,
+            ),
+            sized(
+                "web",
+                "c4_container",
+                "Web Application",
+                330.0,
+                110.0,
+                240.0,
+                130.0,
+            )
+            .with_attributes(["[Container: SPA]", "React"]),
+            sized(
+                "api",
+                "c4_container",
+                "API Application",
+                660.0,
+                110.0,
+                250.0,
+                130.0,
+            )
+            .with_attributes(["[Container: Java]", "Spring Boot"]),
+            sized(
+                "db",
+                "c4_database",
+                "Orders Database",
+                660.0,
+                330.0,
+                240.0,
+                120.0,
+            )
+            .with_attributes(["[Container: PostgreSQL]"]),
+            sized(
+                "payment",
+                "c4_external_system",
+                "Payment Provider",
+                1080.0,
+                110.0,
+                240.0,
+                120.0,
+            )
+            .with_attributes(["[External System]"]),
+        ])
+        .with_relationships([
+            rel("u1", "c4_uses", "person", "web")
+                .with_label("Uses")
+                .with_prop("technology", "HTTPS"),
+            rel("u2", "c4_uses", "web", "api")
+                .with_label("Calls")
+                .with_prop("technology", "JSON/HTTPS"),
+            rel("u3", "c4_uses", "api", "db")
+                .with_label("Reads/writes")
+                .with_prop("technology", "SQL/TCP"),
+            rel("u4", "c4_uses", "api", "payment")
+                .with_label("Authorizes")
+                .with_prop("technology", "HTTPS"),
+        ])
+}
+
+fn c4_component_sample() -> Diagram {
+    Diagram::new(DiagramKind::C4Component, "API components")
+        .with_id(sample_id(DiagramKind::C4Component))
+        .with_description("C4 component view inside the API application.")
+        .with_elements([
+            sized(
+                "boundary",
+                "system_boundary",
+                "API Application",
+                40.0,
+                40.0,
+                990.0,
+                520.0,
+            ),
+            sized(
+                "controller",
+                "c4_component",
+                "Order Controller",
+                90.0,
+                120.0,
+                230.0,
+                120.0,
+            )
+            .with_attributes(["[Component: Spring MVC]"]),
+            sized(
+                "service",
+                "c4_component",
+                "Order Service",
+                420.0,
+                120.0,
+                230.0,
+                120.0,
+            )
+            .with_attributes(["[Component: Spring Bean]"]),
+            sized(
+                "repo",
+                "c4_component",
+                "Order Repository",
+                750.0,
+                120.0,
+                230.0,
+                120.0,
+            )
+            .with_attributes(["[Component: JPA]"]),
+            sized(
+                "payment",
+                "c4_external_system",
+                "Payment Provider",
+                90.0,
+                380.0,
+                230.0,
+                120.0,
+            )
+            .with_attributes(["[External System]"]),
+            sized(
+                "db",
+                "c4_database",
+                "Orders Database",
+                420.0,
+                380.0,
+                230.0,
+                120.0,
+            )
+            .with_attributes(["[Container: PostgreSQL]"]),
+        ])
+        .with_relationships([
+            rel("u1", "c4_uses", "controller", "service")
+                .with_label("Invokes")
+                .with_prop("technology", "in-process"),
+            rel("u2", "c4_uses", "service", "repo")
+                .with_label("Persists via")
+                .with_prop("technology", "interface"),
+            rel("u3", "c4_uses", "repo", "db")
+                .with_label("Reads/writes")
+                .with_prop("technology", "SQL"),
+            rel("u4", "c4_uses", "service", "payment")
+                .with_label("Authorizes")
+                .with_prop("technology", "REST"),
+        ])
+}
+
+fn c4_code_sample() -> Diagram {
+    Diagram::new(DiagramKind::C4Code, "Order component code")
+        .with_id(sample_id(DiagramKind::C4Code))
+        .with_description(
+            "C4 code view of the order component: classes, interface and enumeration.",
+        )
+        .with_elements([
+            sized(
+                "orders",
+                "c4_component",
+                "Order Component",
+                40.0,
+                160.0,
+                240.0,
+                120.0,
+            )
+            .with_attributes(["[Component]"]),
+            sized("order", "c4_code", "Order", 360.0, 90.0, 230.0, 130.0)
+                .with_attributes(["+ id: UUID", "+ total: Money"])
+                .with_methods(["+ confirm(): void"]),
+            sized(
+                "service",
+                "c4_code",
+                "OrderService",
+                360.0,
+                320.0,
+                230.0,
+                130.0,
+            )
+            .with_attributes(["- repository: OrderRepository"])
+            .with_methods(["+ place(order: Order): Receipt"]),
+            sized(
+                "repo",
+                "interface",
+                "OrderRepository",
+                700.0,
+                90.0,
+                230.0,
+                120.0,
+            )
+            .with_methods(["+ save(o: Order): void", "+ find(id: UUID): Order"]),
+            sized("status", "enum", "OrderStatus", 700.0, 320.0, 220.0, 120.0).with_attributes([
+                "DRAFT",
+                "CONFIRMED",
+                "SHIPPED",
+                "CANCELLED",
+            ]),
+        ])
+        .with_relationships([
+            rel("u1", "c4_uses", "orders", "service").with_label("Delegates"),
+            rel("u2", "dependency", "service", "order").with_label("creates"),
+            rel("u3", "realization", "service", "repo"),
+            rel("u4", "association", "order", "status").with_label("has"),
+        ])
+}
+
+fn dag_sample() -> Diagram {
+    Diagram::new(DiagramKind::Dag, "Analytics pipeline")
+        .with_id(sample_id(DiagramKind::Dag))
+        .with_description(
+            "Directed acyclic pipeline: ingest raw data, branch into clean and enrich tasks, then merge and load.",
+        )
+        .with_elements([
+            el("source", "dag_input", "Raw events", 40.0, 180.0),
+            el("extract", "dag_node", "Extract", 280.0, 170.0),
+            el("clean", "dag_node", "Clean", 540.0, 80.0),
+            el("enrich", "dag_node", "Enrich", 540.0, 280.0),
+            el("merge", "dag_node", "Merge", 800.0, 170.0),
+            el("load", "dag_output", "Load warehouse", 1060.0, 180.0),
+        ])
+        .with_relationships([
+            rel("d1", "dag_dependency", "source", "extract"),
+            rel("d2", "dag_dependency", "extract", "clean"),
+            rel("d3", "dag_dependency", "extract", "enrich"),
+            rel("d4", "dag_dependency", "clean", "merge"),
+            rel("d5", "dag_dependency", "enrich", "merge"),
+            rel("d6", "dag_dependency", "merge", "load"),
+        ])
+}
+
+fn dfd_sample() -> Diagram {
+    Diagram::new(DiagramKind::Dfd, "Order data flow")
+        .with_id(sample_id(DiagramKind::Dfd))
+        .with_description(
+            "Data flow view: customer order, validation, persistent stores and supplier reordering.",
+        )
+        .with_elements([
+            el("customer", "dfd_external_entity", "Customer", 40.0, 180.0),
+            el("validate", "dfd_process", "Validate order", 300.0, 110.0),
+            el("fulfil", "dfd_process", "Fulfil order", 300.0, 300.0),
+            el("orders", "dfd_data_store", "Orders", 580.0, 120.0),
+            el("inventory", "dfd_data_store", "Inventory", 580.0, 330.0),
+            el("supplier", "dfd_external_entity", "Supplier", 860.0, 330.0),
+        ])
+        .with_relationships([
+            rel("f1", "data_flow", "customer", "validate").with_label("order details"),
+            rel("f2", "data_flow", "validate", "orders").with_label("valid order"),
+            rel("f3", "data_flow", "orders", "fulfil").with_label("order to fulfil"),
+            rel("f4", "data_flow", "fulfil", "inventory").with_label("reserve items"),
+            rel("f5", "data_flow", "inventory", "supplier")
+                .with_label("reorder request"),
+        ])
+}
+
+fn graph_sample() -> Diagram {
+    Diagram::new(DiagramKind::Graph, "Publishing pipeline graph")
+        .with_id(sample_id(DiagramKind::Graph))
+        .with_description(
+            "Generic graph with custom node shapes, colors and edge styles, grouped in a cluster.",
+        )
+        .with_elements([
+            sized(
+                "group",
+                "graph_group",
+                "Publishing pipeline",
+                280.0,
+                40.0,
+                540.0,
+                450.0,
+            ),
+            sized("idea", "graph_node", "Idea", 40.0, 220.0, 190.0, 100.0)
+                .with_color("#6366f1")
+                .with_prop("shape", "hexagon"),
+            sized("draft", "graph_node", "Draft", 310.0, 90.0, 180.0, 90.0)
+                .with_prop("shape", "rounded"),
+            sized("review", "graph_node", "Review", 310.0, 320.0, 180.0, 130.0)
+                .with_prop("shape", "diamond"),
+            sized("publish", "graph_node", "Publish", 600.0, 90.0, 190.0, 90.0)
+                .with_prop("shape", "ellipse"),
+            sized(
+                "archive",
+                "graph_node",
+                "Archive",
+                600.0,
+                330.0,
+                180.0,
+                90.0,
+            )
+            .with_color("#64748b")
+            .with_prop("shape", "box"),
+        ])
+        .with_relationships([
+            rel("g1", "graph_edge", "idea", "draft").with_label("creates"),
+            rel("g2", "graph_edge", "draft", "review")
+                .with_label("review")
+                .with_prop("style", "dashed"),
+            rel("g3", "graph_edge", "review", "archive").with_label("publish"),
+            rel("g4", "graph_link", "draft", "publish").with_label("shares"),
+            rel("g5", "graph_link", "publish", "archive").with_label("syncs"),
+        ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,6 +989,27 @@ mod tests {
 
     #[test]
     fn catalog_covers_all_diagram_kinds() {
-        assert_eq!(all_samples().len(), 14);
+        assert_eq!(all_samples().len(), flexuml_domain::DiagramKind::ALL.len());
+    }
+
+    #[test]
+    fn auto_layout_clears_geometric_issues_for_every_sample() {
+        use flexuml_domain::{auto_layout, check_layout, LayoutDirection, LayoutOptions};
+
+        for diagram in all_samples() {
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::TopToBottom] {
+                let laid = auto_layout(&diagram, &LayoutOptions::default(), direction);
+                let issues: Vec<_> = check_layout(&laid, &LayoutOptions::default())
+                    .into_iter()
+                    .filter(|issue| issue.kind.is_geometric())
+                    .collect();
+                assert!(
+                    issues.is_empty(),
+                    "{:?} ({:?}) left geometric issues: {issues:?}",
+                    diagram.kind,
+                    direction
+                );
+            }
+        }
     }
 }

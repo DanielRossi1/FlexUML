@@ -33,7 +33,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use flexuml_application::{AppError, MarkdownCodec};
-use flexuml_domain::{Diagram, DiagramKind, Element, ElementKind, Relationship, RelationshipKind};
+use flexuml_domain::{
+    Diagram, DiagramKind, Element, ElementKind, Point, Relationship, RelationshipKind,
+};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
@@ -70,7 +72,7 @@ impl fmt::Display for MarkdownError {
             ),
             MarkdownError::UnknownDiagramType(kind) => write!(
                 f,
-                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing)"
+                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing, c4-context, c4-container, c4-component, c4-code, dag, dfd, graph)"
             ),
             MarkdownError::MissingModelBlock => write!(
                 f,
@@ -151,8 +153,22 @@ struct ElementBlock {
         deserialize_with = "de_opt_string_lenient"
     )]
     parent: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    locked: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     props: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PointBlock {
+    #[serde(deserialize_with = "de_f64_lenient")]
+    x: f64,
+    #[serde(deserialize_with = "de_f64_lenient")]
+    y: f64,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -191,6 +207,8 @@ struct RelationshipBlock {
         deserialize_with = "de_opt_u32_lenient"
     )]
     order: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waypoints: Vec<PointBlock>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     props: BTreeMap<String, String>,
 }
@@ -317,6 +335,7 @@ impl FlexMarkdownCodec {
                     methods: element.methods.clone(),
                     color: element.color.clone(),
                     parent: element.parent.clone(),
+                    locked: element.locked,
                     props: element.props.clone(),
                 })
                 .collect(),
@@ -333,6 +352,14 @@ impl FlexMarkdownCodec {
                     target_multiplicity: relationship.target_multiplicity.clone(),
                     stereotype: relationship.stereotype.clone(),
                     order: relationship.order,
+                    waypoints: relationship
+                        .waypoints
+                        .iter()
+                        .map(|point| PointBlock {
+                            x: point.x,
+                            y: point.y,
+                        })
+                        .collect(),
                     props: relationship.props.clone(),
                 })
                 .collect(),
@@ -340,7 +367,7 @@ impl FlexMarkdownCodec {
         let block_yaml = serde_yaml::to_string(&block)
             .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))?;
 
-        let heading = format!("# {}", diagram.title.replace(['\r', '\n'], " ").trim());
+        let heading = title_heading(&diagram.title);
         let description = diagram.description.trim();
         let mut output = String::new();
         output.push_str("---\n");
@@ -376,7 +403,7 @@ impl FlexMarkdownCodec {
         let kind = DiagramKind::from_id(front.kind.trim())
             .ok_or_else(|| MarkdownError::UnknownDiagramType(front.kind.clone()))?;
 
-        let (block_text, description) = extract_model_block(body)?;
+        let (block_text, description) = extract_model_block(body, &front.title)?;
         let block: ModelBlock = serde_yaml::from_str(&block_text)
             .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))?;
 
@@ -401,6 +428,7 @@ impl FlexMarkdownCodec {
                     methods: element.methods,
                     color: element.color,
                     parent: element.parent,
+                    locked: element.locked,
                     props: element.props,
                 })
                 .collect(),
@@ -417,6 +445,11 @@ impl FlexMarkdownCodec {
                     target_multiplicity: relationship.target_multiplicity,
                     stereotype: relationship.stereotype,
                     order: relationship.order,
+                    waypoints: relationship
+                        .waypoints
+                        .into_iter()
+                        .map(|point| Point::new(point.x, point.y))
+                        .collect(),
                     props: relationship.props,
                 })
                 .collect(),
@@ -456,7 +489,14 @@ fn split_front_matter(text: &str) -> Result<(&str, &str), MarkdownError> {
 
 /// Returns the YAML inside the first ```flexuml fence and the Markdown
 /// description (body text without the first H1 heading and the model block).
-fn extract_model_block(body: &str) -> Result<(String, String), MarkdownError> {
+/// The title heading the encoder writes below the front matter.
+fn title_heading(title: &str) -> String {
+    format!("# {}", title.replace(['\r', '\n'], " ").trim())
+        .trim_end()
+        .to_owned()
+}
+
+fn extract_model_block(body: &str, title: &str) -> Result<(String, String), MarkdownError> {
     let lines: Vec<&str> = body.split('\n').collect();
     let mut start: Option<usize> = None;
     let mut end: Option<usize> = None;
@@ -494,11 +534,10 @@ fn extract_model_block(body: &str) -> Result<(String, String), MarkdownError> {
         remaining.push(line);
     }
 
-    // Drop the title heading (first line that starts with "# ").
-    if let Some(position) = remaining
-        .iter()
-        .position(|line| line.trim_start().starts_with("# "))
-    {
+    // Drop the title heading written by the encoder; other `#` lines (such as
+    // a description heading) are user content and are kept.
+    let heading = title_heading(title);
+    if let Some(position) = remaining.iter().position(|line| line.trim_end() == heading) {
         remaining.remove(position);
     }
 
@@ -510,7 +549,7 @@ fn extract_model_block(body: &str) -> Result<(String, String), MarkdownError> {
 pub fn yaml_snapshot(diagram: &Diagram) -> Result<Value, MarkdownError> {
     let markdown = FlexMarkdownCodec.encode_diagram(diagram)?;
     let (_, body) = split_front_matter(&markdown)?;
-    let (block, _) = extract_model_block(body)?;
+    let (block, _) = extract_model_block(body, &diagram.title)?;
     serde_yaml::from_str(&block)
         .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))
 }
@@ -525,6 +564,7 @@ mod tests {
             .with_description("Order **domain** diagram.\n\nSecond line.")
             .with_elements([
                 Element::new("customer", "class", "Customer", 80.0, 100.0, 230.0, 150.0)
+                    .with_locked(true)
                     .with_stereotype("entity")
                     .with_attributes(["+ id: UUID", "+ name: String"])
                     .with_methods(["+ placeOrder(): Order"])
@@ -535,7 +575,8 @@ mod tests {
             .with_relationships([Relationship::new("r1", "association", "customer", "order")
                 .with_label("places")
                 .with_source_multiplicity("1")
-                .with_target_multiplicity("0..*")])
+                .with_target_multiplicity("0..*")
+                .with_waypoints([Point::new(360.0, 180.0), Point::new(360.0, 240.0)])])
     }
 
     #[test]
@@ -557,6 +598,15 @@ mod tests {
         // Encoding twice is stable.
         let again = FlexMarkdownCodec.encode_diagram(&decoded).unwrap();
         assert_eq!(markdown, again);
+    }
+
+    #[test]
+    fn roundtrip_keeps_user_heading_in_description() {
+        let original = sample_diagram().with_description("# Overview\n\nDetails here.");
+        let markdown = FlexMarkdownCodec.encode_diagram(&original).unwrap();
+        let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+        assert_eq!(decoded.description, "# Overview\n\nDetails here.");
+        assert_eq!(original, decoded);
     }
 
     #[test]

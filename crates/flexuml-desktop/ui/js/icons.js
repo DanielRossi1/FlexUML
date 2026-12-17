@@ -48,6 +48,12 @@ const ICONS = {
   bold: `<path ${STROKE} d="M7 4h6a4 4 0 0 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z"/>`,
   frame: `<path ${STROKE} d="M8 3v18M16 3v18M3 8h18M3 16h18"/>`,
   eye: `<path ${STROKE} d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle ${STROKE} cx="12" cy="12" r="3"/>`,
+  lock: `<rect ${STROKE} x="5" y="11" width="14" height="10" rx="2"/><path ${STROKE} d="M8 11V7a4 4 0 0 1 8 0v4"/>`,
+  unlock: `<rect ${STROKE} x="5" y="11" width="14" height="10" rx="2"/><path ${STROKE} d="M8 11V7a4 4 0 0 1 7.7-1.5"/>`,
+  mcp: `<path ${STROKE} d="M9 2v4M15 2v4"/><path ${STROKE} d="M6 6h12v4a6 6 0 0 1-12 0z"/><path ${STROKE} d="M12 16v6"/>`,
+  layout: `<rect ${STROKE} x="9" y="3" width="6" height="5" rx="1"/><rect ${STROKE} x="3" y="16" width="6" height="5" rx="1"/><rect ${STROKE} x="15" y="16" width="6" height="5" rx="1"/><path ${STROKE} d="M12 8v4M6 16v-4h12v4"/>`,
+  waypoint: `<path ${STROKE} d="M4 18 10 8l10 6"/><circle ${STROKE} cx="10" cy="8" r="2.5"/>`,
+  warning: `<path ${STROKE} d="M10.3 4.2 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path ${STROKE} d="M12 9v4M12 17h.01"/>`,
 };
 
 export function icon(name, size = 18, extra = "") {
