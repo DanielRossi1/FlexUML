@@ -1,19 +1,19 @@
 ---
 flexuml: 1
 type: deployment
-title: Infrastruttura di produzione
+title: Production infrastructure
 ---
 
-# Infrastruttura di produzione
+# Production infrastructure
 
-Nodi, artefatti distribuiti e percorsi di comunicazione dell'ambiente di produzione.
+Nodes, deployed artifacts and communication paths in the production environment.
 
 ```flexuml
 id: sample-deployment
 elements:
 - id: client
   kind: device
-  name: Client Web
+  name: Web Client
   x: 40.0
   y: 110.0
   width: 220.0
@@ -34,7 +34,7 @@ elements:
   height: 130.0
 - id: war
   kind: artifact
-  name: ordini.war
+  name: orders.war
   x: 330.0
   y: 420.0
   width: 180.0

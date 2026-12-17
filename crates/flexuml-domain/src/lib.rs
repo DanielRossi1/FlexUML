@@ -11,6 +11,4 @@ pub use catalog::{
     relationship_allowed, DiagramKind, DiagramSpec, ElementSpec, RelationshipSpec, DIAGRAM_SPECS,
     ELEMENT_SPECS, RELATIONSHIP_SPECS,
 };
-pub use model::{
-    Diagram, Element, ElementKind, Relationship, RelationshipKind, ValidationIssue,
-};
+pub use model::{Diagram, Element, ElementKind, Relationship, RelationshipKind, ValidationIssue};

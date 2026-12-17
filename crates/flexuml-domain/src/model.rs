@@ -361,66 +361,73 @@ impl Diagram {
         let mut issues = Vec::new();
 
         if self.title.trim().is_empty() {
-            issues.push(ValidationIssue::new("title", "il titolo non può essere vuoto"));
+            issues.push(ValidationIssue::new("title", "title cannot be empty"));
         }
         if self.id.trim().is_empty() {
-            issues.push(ValidationIssue::new("id", "l'identificativo non può essere vuoto"));
+            issues.push(ValidationIssue::new("id", "identifier cannot be empty"));
         }
 
         let mut element_ids: BTreeSet<&str> = BTreeSet::new();
         for (index, element) in self.elements.iter().enumerate() {
             let path = format!("elements[{index}] ({})", element.id);
             if element.id.trim().is_empty() {
-                issues.push(ValidationIssue::new(&path, "id mancante"));
+                issues.push(ValidationIssue::new(&path, "missing id"));
             } else if !element_ids.insert(element.id.as_str()) {
-                issues.push(ValidationIssue::new(&path, "id duplicato"));
+                issues.push(ValidationIssue::new(&path, "duplicate id"));
             }
 
             match element.kind.spec() {
                 None => issues.push(ValidationIssue::new(
                     &path,
-                    format!("tipo di elemento sconosciuto `{}`", element.kind),
+                    format!("unknown element kind `{}`", element.kind),
                 )),
                 Some(spec) => {
                     if !element_allowed(self.kind, element.kind.as_str()) {
                         issues.push(ValidationIssue::new(
                             &path,
                             format!(
-                                "`{}` non è valido in un diagramma di tipo `{}`",
+                                "`{}` is not valid in a diagram of kind `{}`",
                                 element.kind,
                                 self.kind.id()
                             ),
                         ));
                     }
                     if element.name.trim().is_empty() && !spec.default_name.is_empty() {
-                        issues.push(ValidationIssue::new(&path, "nome mancante"));
+                        issues.push(ValidationIssue::new(&path, "missing name"));
                     }
                 }
             }
 
             if !finite(element.x) || !finite(element.y) {
-                issues.push(ValidationIssue::new(&path, "coordinate non valide"));
+                issues.push(ValidationIssue::new(&path, "invalid coordinates"));
             }
             if !finite(element.width) || element.width < 8.0 || element.width > 20000.0 {
                 issues.push(ValidationIssue::new(
                     &path,
-                    "larghezza non valida (minimo 8, massimo 20000)",
+                    "invalid width (minimum 8, maximum 20000)",
                 ));
             }
             if !finite(element.height) || element.height < 8.0 || element.height > 20000.0 {
                 issues.push(ValidationIssue::new(
                     &path,
-                    "altezza non valida (minimo 8, massimo 20000)",
+                    "invalid height (minimum 8, maximum 20000)",
                 ));
             }
 
             if let Some(parent) = &element.parent {
                 if parent == &element.id {
-                    issues.push(ValidationIssue::new(&path, "un elemento non può essere figlio di sé stesso"));
-                } else if !self.elements.iter().any(|candidate| &candidate.id == parent) {
                     issues.push(ValidationIssue::new(
                         &path,
-                        format!("elemento contenitore `{parent}` inesistente"),
+                        "an element cannot be its own child",
+                    ));
+                } else if !self
+                    .elements
+                    .iter()
+                    .any(|candidate| &candidate.id == parent)
+                {
+                    issues.push(ValidationIssue::new(
+                        &path,
+                        format!("container element `{parent}` does not exist"),
                     ));
                 }
             }
@@ -430,22 +437,22 @@ impl Diagram {
         for (index, relationship) in self.relationships.iter().enumerate() {
             let path = format!("relationships[{index}] ({})", relationship.id);
             if relationship.id.trim().is_empty() {
-                issues.push(ValidationIssue::new(&path, "id mancante"));
+                issues.push(ValidationIssue::new(&path, "missing id"));
             } else if !relationship_ids.insert(relationship.id.as_str()) {
-                issues.push(ValidationIssue::new(&path, "id duplicato"));
+                issues.push(ValidationIssue::new(&path, "duplicate id"));
             }
 
             match relationship.kind.spec() {
                 None => issues.push(ValidationIssue::new(
                     &path,
-                    format!("tipo di relazione sconosciuto `{}`", relationship.kind),
+                    format!("unknown relationship kind `{}`", relationship.kind),
                 )),
                 Some(spec) => {
                     if !relationship_allowed(self.kind, relationship.kind.as_str()) {
                         issues.push(ValidationIssue::new(
                             &path,
                             format!(
-                                "`{}` non è valido in un diagramma di tipo `{}`",
+                                "`{}` is not valid in a diagram of kind `{}`",
                                 relationship.kind,
                                 self.kind.id()
                             ),
@@ -454,7 +461,10 @@ impl Diagram {
                     if relationship.from == relationship.to && !spec.allow_self {
                         issues.push(ValidationIssue::new(
                             &path,
-                            format!("`{}` non può collegare un elemento a sé stesso", relationship.kind),
+                            format!(
+                                "`{}` cannot connect an element to itself",
+                                relationship.kind
+                            ),
                         ));
                     }
                 }
@@ -463,13 +473,13 @@ impl Diagram {
             if !element_ids.contains(relationship.from.as_str()) {
                 issues.push(ValidationIssue::new(
                     &path,
-                    format!("elemento di partenza `{}` inesistente", relationship.from),
+                    format!("source element `{}` does not exist", relationship.from),
                 ));
             }
             if !element_ids.contains(relationship.to.as_str()) {
                 issues.push(ValidationIssue::new(
                     &path,
-                    format!("elemento di arrivo `{}` inesistente", relationship.to),
+                    format!("target element `{}` does not exist", relationship.to),
                 ));
             }
         }
@@ -488,10 +498,10 @@ mod tests {
 
     #[test]
     fn validates_a_simple_class_diagram() {
-        let diagram = Diagram::new(DiagramKind::Class, "Ordini")
+        let diagram = Diagram::new(DiagramKind::Class, "Orders")
             .with_elements([
-                Element::with_catalog_size("a", "class", "Cliente", 10.0, 10.0),
-                Element::with_catalog_size("b", "class", "Ordine", 300.0, 10.0),
+                Element::with_catalog_size("a", "class", "Customer", 10.0, 10.0),
+                Element::with_catalog_size("b", "class", "Order", 300.0, 10.0),
             ])
             .with_relationships([Relationship::new("r1", "association", "a", "b")
                 .with_source_multiplicity("1")
@@ -501,11 +511,13 @@ mod tests {
 
     #[test]
     fn rejects_unknown_relationship_endpoints() {
-        let diagram = Diagram::new(DiagramKind::Class, "Rotto")
+        let diagram = Diagram::new(DiagramKind::Class, "Broken")
             .with_elements([Element::with_catalog_size("a", "class", "A", 0.0, 0.0)])
             .with_relationships([Relationship::new("r1", "association", "a", "missing")]);
         let issues = diagram.validate().unwrap_err();
-        assert!(issues.iter().any(|issue| issue.message.contains("inesistente")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("does not exist")));
     }
 
     #[test]
@@ -513,7 +525,9 @@ mod tests {
         let diagram = Diagram::new(DiagramKind::UseCase, "U")
             .with_elements([Element::with_catalog_size("a", "class", "A", 0.0, 0.0)]);
         let issues = diagram.validate().unwrap_err();
-        assert!(issues.iter().any(|issue| issue.message.contains("non è valido")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("is not valid")));
     }
 
     #[test]

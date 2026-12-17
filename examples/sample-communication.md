@@ -1,49 +1,49 @@
 ---
 flexuml: 1
 type: communication
-title: Collaborazione checkout
+title: Checkout collaboration
 ---
 
-# Collaborazione checkout
+# Checkout collaboration
 
-Oggetti che collaborano al checkout; i messaggi sono numerati lungo i link.
+Objects collaborating at checkout; messages are numbered along links.
 
 ```flexuml
 id: sample-communication
 elements:
 - id: customer
   kind: actor
-  name: Cliente
+  name: Customer
   x: 55.0
   y: 250.0
   width: 90.0
   height: 120.0
 - id: portal
   kind: object
-  name: 'portale : Portale'
+  name: 'portal : Portal'
   x: 330.0
   y: 240.0
   width: 230.0
   height: 140.0
   attributes:
-  - '- sessione: Sessione'
+  - '- session: Session'
 - id: orders
   kind: object
-  name: 'ordini : ServizioOrdini'
+  name: 'orders : OrderService'
   x: 700.0
   y: 110.0
   width: 230.0
   height: 140.0
 - id: payments
   kind: object
-  name: 'pagamenti : ServizioPagamenti'
+  name: 'payments : PaymentService'
   x: 700.0
   y: 300.0
   width: 230.0
   height: 140.0
 - id: stock
   kind: object
-  name: 'magazzino : Magazzino'
+  name: 'inventory : Inventory'
   x: 700.0
   y: 470.0
   width: 230.0
@@ -53,20 +53,20 @@ relationships:
   kind: link
   from: customer
   to: portal
-  label: '1: avviaCheckout()'
+  label: '1: startCheckout()'
 - id: k2
   kind: link
   from: portal
   to: orders
-  label: '2: creaOrdine()'
+  label: '2: createOrder()'
 - id: k3
   kind: link
   from: portal
   to: payments
-  label: '3: autorizza(importo)'
+  label: '3: authorize(amount)'
 - id: k4
   kind: link
   from: portal
   to: stock
-  label: '4: riservaScorte()'
+  label: '4: reserveStock()'
 ```

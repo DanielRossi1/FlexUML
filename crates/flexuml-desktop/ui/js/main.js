@@ -172,7 +172,7 @@ function uniqueId(prefix, existing) {
 function slugify(text) {
   return String(text || "")
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "diagramma";
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "diagram";
 }
 
 function clamp(value, min, max) {
@@ -190,38 +190,38 @@ function linesFromText(value) {
 }
 
 function validateDiagramForSave(diagram) {
-  if (!diagram) return "Nessun diagramma aperto.";
-  if (!String(diagram.title).trim()) return "Il titolo del diagramma non può essere vuoto.";
+  if (!diagram) return "No diagram open.";
+  if (!String(diagram.title).trim()) return "Diagram title cannot be empty.";
   const spec = S.kindMap[diagram.kind];
-  if (!spec) return `Tipo di diagramma sconosciuto: ${diagram.kind}`;
-  if (!String(diagram.id).trim()) return "L'identificativo del diagramma non può essere vuoto.";
+  if (!spec) return `Unknown diagram type: ${diagram.kind}`;
+  if (!String(diagram.id).trim()) return "Diagram id cannot be empty.";
   const allowedElements = new Set(spec.elements.map((e) => e.id));
   const allowedRelations = new Set(spec.relationships.map((r) => r.id));
   const elementIds = new Set();
   for (const el of diagram.elements) {
-    if (!el.id.trim()) return "Un elemento non ha un identificativo.";
-    if (elementIds.has(el.id)) return `Identificativo elemento duplicato: ${el.id}`;
+    if (!el.id.trim()) return "An element has no id.";
+    if (elementIds.has(el.id)) return `Duplicate element id: ${el.id}`;
     elementIds.add(el.id);
-    if (!allowedElements.has(el.kind)) return `L'elemento «${el.kind}» non è valido nel diagramma «${spec.label}».`;
+    if (!allowedElements.has(el.kind)) return `Element «${el.kind}» is not valid in diagram «${spec.label}».`;
     const elSpec = S.elementSpecs[el.kind];
-    if (elSpec && elSpec.defaultName && !String(el.name).trim()) return `L'elemento «${elSpec.label}» (${el.id}) non ha un nome.`;
-    if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) return `Coordinate non valide per l'elemento ${el.id}.`;
-    if (!(el.width >= 8) || el.width > 20000 || !(el.height >= 8) || el.height > 20000) return `Dimensioni non valide per l'elemento ${el.id} (minimo 8).`;
+    if (elSpec && elSpec.defaultName && !String(el.name).trim()) return `Element «${elSpec.label}» (${el.id}) has no name.`;
+    if (!Number.isFinite(el.x) || !Number.isFinite(el.y)) return `Invalid coordinates for element ${el.id}.`;
+    if (!(el.width >= 8) || el.width > 20000 || !(el.height >= 8) || el.height > 20000) return `Invalid size for element ${el.id} (minimum 8).`;
     if (el.parent) {
-      if (el.parent === el.id) return `L'elemento ${el.id} non può essere figlio di sé stesso.`;
-      if (!diagram.elements.some((c) => c.id === el.parent)) return `Contenitore «${el.parent}» inesistente per l'elemento ${el.id}.`;
+      if (el.parent === el.id) return `Element ${el.id} cannot be its own child.`;
+      if (!diagram.elements.some((c) => c.id === el.parent)) return `Container «${el.parent}» does not exist for element ${el.id}.`;
     }
   }
   const relIds = new Set();
   for (const rel of diagram.relationships) {
-    if (!rel.id.trim()) return "Una relazione non ha un identificativo.";
-    if (relIds.has(rel.id)) return `Identificativo relazione duplicato: ${rel.id}`;
+    if (!rel.id.trim()) return "A relationship has no id.";
+    if (relIds.has(rel.id)) return `Duplicate relationship id: ${rel.id}`;
     relIds.add(rel.id);
-    if (!allowedRelations.has(rel.kind)) return `La relazione «${rel.kind}» non è valida nel diagramma «${spec.label}».`;
+    if (!allowedRelations.has(rel.kind)) return `Relationship «${rel.kind}» is not valid in diagram «${spec.label}».`;
     const relSpec = S.relSpecs[rel.kind];
-    if (rel.from === rel.to && relSpec && !relSpec.allowSelf) return `La relazione «${relSpec.label}» non può collegare un elemento a sé stesso.`;
-    if (!elementIds.has(rel.from)) return `Elemento di partenza «${rel.from}» inesistente (${rel.id}).`;
-    if (!elementIds.has(rel.to)) return `Elemento di destinazione «${rel.to}» inesistente (${rel.id}).`;
+    if (rel.from === rel.to && relSpec && !relSpec.allowSelf) return `Relationship «${relSpec.label}» cannot connect an element to itself.`;
+    if (!elementIds.has(rel.from)) return `Source element «${rel.from}» does not exist (${rel.id}).`;
+    if (!elementIds.has(rel.to)) return `Target element «${rel.to}» does not exist (${rel.id}).`;
   }
   return null;
 }
@@ -266,15 +266,15 @@ function updateStatus() {
     return;
   }
   els.statusKind.textContent = diagramKindLabel(S.diagram.kind);
-  els.statusStats.textContent = `${S.diagram.elements.length} elementi · ${S.diagram.relationships.length} relazioni`;
-  els.statusPath.textContent = S.filePath || "Non salvato";
+  els.statusStats.textContent = `${S.diagram.elements.length} elements · ${S.diagram.relationships.length} relationships`;
+  els.statusPath.textContent = S.filePath || "Not saved";
   const hint = S.connectMode
-    ? "Connessione in corso…"
+    ? "Connecting…"
     : S.selection.type === "element"
-      ? "Trascina per spostare · maniglie per ridimensionare · cerchi per collegare"
+      ? "Drag to move · handles to resize · circles to connect"
       : S.selection.type === "relationship"
-        ? "Relazione selezionata · Canc per eliminare"
-        : "Trascina dalla palette · rotella per scorrere · Ctrl+rotella per lo zoom";
+        ? "Relationship selected · Del to delete"
+        : "Drag from the palette · wheel to scroll · Ctrl+wheel to zoom";
   els.statusHint.textContent = hint;
 }
 
@@ -296,7 +296,7 @@ function applyTheme(theme) {
   for (const btn of [els.btnTheme, els.welcomeTheme]) {
     if (!btn) continue;
     btn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 18);
-    btn.title = resolved === "dark" ? "Passa al tema chiaro" : "Passa al tema scuro";
+    btn.title = resolved === "dark" ? "Switch to light theme" : "Switch to dark theme";
   }
 }
 
@@ -376,8 +376,8 @@ function renderWelcome() {
       </div>
       <p class="dcard-desc">${esc(spec.description)}</p>
       <div class="dcard-actions">
-        <button class="btn btn-outline btn-small" data-new-kind="${spec.id}">Nuovo</button>
-        <button class="btn btn-primary btn-small" data-example-kind="${spec.id}">Esempio</button>
+        <button class="btn btn-outline btn-small" data-new-kind="${spec.id}">New</button>
+        <button class="btn btn-primary btn-small" data-example-kind="${spec.id}">Example</button>
       </div>
     </article>`).join("");
 }
@@ -436,7 +436,7 @@ async function openRecent(path) {
   } catch (error) {
     writeRecents(readRecents().filter((item) => item.path !== path));
     renderRecent();
-    toast(`Impossibile aprire il file: ${String(error)}`, "error");
+    toast(`Unable to open file: ${String(error)}`, "error");
   }
 }
 
@@ -451,11 +451,11 @@ function renderPalette() {
     els.paletteRelations.innerHTML = "";
     return;
   }
-  els.elementCountBadge.textContent = `${spec.elements.length} disponibili`;
+  els.elementCountBadge.textContent = `${spec.elements.length} available`;
   els.paletteElements.innerHTML = spec.elements.map((entry) => {
     const es = S.elementSpecs[entry.id] || entry;
     if (!es || !es.id) return "";
-    return `<button class="pal-item" draggable="true" data-add-kind="${es.id}" title="Trascina sulla tela o clicca per aggiungere: ${esc(es.label)}">
+    return `<button class="pal-item" draggable="true" data-add-kind="${es.id}" title="Drag onto the canvas or click to add: ${esc(es.label)}">
       <span class="pi-icon">${paletteGlyph(es.id)}</span>
       <span>${esc(es.label)}</span>
     </button>`;
@@ -470,7 +470,7 @@ function renderRelationsPalette() {
     const rs = S.relSpecs[entry.id] || entry;
     if (!rs || !rs.id) return "";
     const active = S.activeRelKind === entry.id;
-    return `<button class="rel-item${active ? " active" : ""}" data-rel-kind="${rs.id}" title="${esc(rs.label)}: clicca e poi collega due elementi">
+    return `<button class="rel-item${active ? " active" : ""}" data-rel-kind="${rs.id}" title="${esc(rs.label)}: click, then connect two elements">
       ${relationshipGlyph(rs.id)}<span>${esc(rs.label)}</span>
     </button>`;
   }).join("");
@@ -497,8 +497,8 @@ function activateRelation(kind) {
 // ---------------------------------------------------------------------------
 
 function defaultDocumentName() {
-  const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagramma");
-  return `${base || "diagramma"}.md`;
+  const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagram");
+  return `${base || "diagram"}.md`;
 }
 
 function hideMdError() {
@@ -553,18 +553,18 @@ function confirmUnsaved() {
       <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <div class="modal-head">
           <div>
-            <h2 id="confirm-title">Modifiche non salvate</h2>
-            <p>Il diagramma corrente contiene modifiche non ancora scritte su file.</p>
+            <h2 id="confirm-title">Unsaved changes</h2>
+            <p>The current diagram has unsaved changes.</p>
           </div>
         </div>
         <div class="modal-body confirm-body">
-          Vuoi salvare le modifiche a <strong>${esc(S.diagram?.title || "questo diagramma")}</strong> prima di continuare?
+          Do you want to save changes to <strong>${esc(S.diagram?.title || "this diagram")}</strong> before continuing?
         </div>
         <div class="modal-foot">
-          <button class="btn btn-ghost" data-choice="cancel">Annulla</button>
+          <button class="btn btn-ghost" data-choice="cancel">Cancel</button>
           <span class="spacer"></span>
-          <button class="btn btn-outline" data-choice="discard">Non salvare</button>
-          <button class="btn btn-primary" data-choice="save">Salva</button>
+          <button class="btn btn-outline" data-choice="discard">Don't save</button>
+          <button class="btn btn-primary" data-choice="save">Save</button>
         </div>
       </div>`, { onClose: () => finish("cancel") });
     modal.backdrop.querySelectorAll("[data-choice]").forEach((btn) => {
@@ -598,7 +598,7 @@ async function openNew(kind, { example = false } = {}) {
       markdown = await api.encodeMarkdown(diagram);
     }
     loadIntoEditor({ diagram, markdown, path, dirty: false });
-    if (example) toast(`Esempio «${diagram.title}» caricato: personalizzalo e salvalo come .md`, "info");
+    if (example) toast(`Example «${diagram.title}» loaded: customize it and save it as .md`, "info");
   } catch (error) {
     toast(String(error), "error");
   }
@@ -609,7 +609,7 @@ async function openPath(path) {
     const opened = await api.openDocument(path);
     loadIntoEditor({ diagram: opened.diagram, markdown: opened.markdown, path: opened.path || path, dirty: false });
     rememberRecent();
-    toast(`Aperto ${fileNameOf(path)}`, "success");
+    toast(`Opened ${fileNameOf(path)}`, "success");
   } catch (error) {
     toast(String(error), "error");
   }
@@ -639,7 +639,7 @@ async function saveFileFlow(forceDialog = false) {
   const error = validateDiagramForSave(S.diagram);
   if (error) {
     toast(error, "error");
-    if (error.includes("titolo")) els.docTitle.focus();
+    if (error.includes("title")) els.docTitle.focus();
     return false;
   }
   let path = forceDialog || !S.filePath ? null : S.filePath;
@@ -661,7 +661,7 @@ async function saveFileFlow(forceDialog = false) {
     rememberRecent();
     updateDirtyUI();
     updateStatus();
-    toast(`Salvato in ${fileNameOf(saved.path)}`, "success");
+    toast(`Saved to ${fileNameOf(saved.path)}`, "success");
     return true;
   } catch (saveError) {
     toast(String(saveError), "error");
@@ -704,10 +704,10 @@ function openNewModal() {
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-title">
       <div class="modal-head">
         <div>
-          <h2 id="new-title">Nuovo diagramma</h2>
-          <p>Scegli uno dei 14 tipi UML 2.5: potrai aggiungere elementi dalla palette.</p>
+          <h2 id="new-title">New diagram</h2>
+          <p>Choose one of the 14 UML 2.5 diagram types: you can add elements from the palette.</p>
         </div>
-        <button class="icon-btn" data-modal-close title="Chiudi">${icon("close", 18)}</button>
+        <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
       </div>
       <div class="modal-body"><div class="new-grid">${cards}</div></div>
     </div>`);
@@ -832,7 +832,7 @@ function selectionOverlayMarkup() {
         [r.x + r.w / 2, r.y + r.h, "s"], [r.x, r.y + r.h / 2, "w"],
       ];
       for (const [px, py, dir] of ports) {
-        out += `<circle class="port-handle" data-port="${dir}" cx="${px}" cy="${py}" r="${pr}"><title>Trascina per collegare</title></circle>`;
+        out += `<circle class="port-handle" data-port="${dir}" cx="${px}" cy="${py}" r="${pr}"><title>Drag to connect</title></circle>`;
       }
     }
   }
@@ -872,10 +872,10 @@ function updateConnectBanner() {
   els.canvasWrap.classList.add("connecting");
   const label = relationLabel(S.connectMode.kind);
   let text;
-  if (!S.connectMode.sourceId) text = `Crea «${label}»: seleziona l'elemento di partenza`;
-  else if (S.connectMode.drag) text = `Crea «${label}»: rilascia sull'elemento di destinazione`;
-  else text = `Crea «${label}»: seleziona l'elemento di destinazione`;
-  banner.innerHTML = `<span class="cb-dot"></span><span>${esc(text)}</span><button class="btn btn-ghost btn-small" id="connect-cancel">Annulla</button>`;
+  if (!S.connectMode.sourceId) text = `Create «${label}»: select the source element`;
+  else if (S.connectMode.drag) text = `Create «${label}»: drop onto the target element`;
+  else text = `Create «${label}»: select the target element`;
+  banner.innerHTML = `<span class="cb-dot"></span><span>${esc(text)}</span><button class="btn btn-ghost btn-small" id="connect-cancel">Cancel</button>`;
 }
 
 function cancelConnect() {
@@ -905,6 +905,14 @@ function findTimingLaneAt(point) {
   return S.diagram.elements.find((el) => el.kind === "timing_lifeline"
     && point.x >= el.x && point.x <= el.x + el.width
     && point.y >= el.y && point.y <= el.y + el.height) || null;
+}
+
+function placeTimingStateInLane(state, lane, preferredX = state.x) {
+  const minX = lane.x + 150;
+  const maxX = Math.max(lane.x + 6, lane.x + lane.width - state.width - 6);
+  state.parent = lane.id;
+  state.x = Math.round(Math.min(Math.max(preferredX, Math.min(minX, maxX)), maxX));
+  state.y = Math.round(lane.y + (lane.height - state.height) / 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,7 +1078,7 @@ function createRelationship(kind, fromId, toId) {
   const spec = currentSpec();
   if (!relSpec || !spec || !spec.relationships.some((r) => r.id === kind)) return null;
   if (fromId === toId && !relSpec.allowSelf) {
-    toast(`«${relSpec.label}» non ammette auto-collegamenti`, "error");
+    toast(`«${relSpec.label}» does not allow self-connections`, "error");
     return null;
   }
   const from = elementById(S.diagram, fromId);
@@ -1111,10 +1119,16 @@ function deleteSelected() {
   if (sel.type === "element") {
     const el = elementById(S.diagram, sel.id);
     if (!el) return;
+    const removeIds = new Set([sel.id]);
+    if (el.kind === "timing_lifeline") {
+      for (const item of S.diagram.elements) {
+        if (item.kind === "timing_state" && item.parent === sel.id) removeIds.add(item.id);
+      }
+    }
     pushUndo();
-    S.diagram.elements = S.diagram.elements.filter((item) => item.id !== sel.id);
-    S.diagram.relationships = S.diagram.relationships.filter((rel) => rel.from !== sel.id && rel.to !== sel.id);
-    for (const item of S.diagram.elements) if (item.parent === sel.id) item.parent = null;
+    S.diagram.elements = S.diagram.elements.filter((item) => !removeIds.has(item.id));
+    S.diagram.relationships = S.diagram.relationships.filter((rel) => !removeIds.has(rel.from) && !removeIds.has(rel.to));
+    for (const item of S.diagram.elements) if (removeIds.has(item.parent)) item.parent = null;
     S.selection = { type: "diagram", id: null };
   } else if (sel.type === "relationship") {
     const rel = S.diagram.relationships.find((item) => item.id === sel.id);
@@ -1143,7 +1157,11 @@ function duplicateSelected() {
   clone.id = id;
   clone.x = Math.round(el.x + 26);
   clone.y = Math.round(el.y + 26);
-  clone.parent = null;
+  clone.parent = el.parent && el.parent !== el.id ? el.parent : null;
+  if (clone.kind === "timing_state" && clone.parent) {
+    const lane = S.diagram.elements.find((item) => item.id === clone.parent && item.kind === "timing_lifeline");
+    if (lane) placeTimingStateInLane(clone, lane, clone.x);
+  }
   S.diagram.elements.push(clone);
   S.selection = { type: "element", id };
   markDirty();
@@ -1236,7 +1254,7 @@ function clickConnect(targetId) {
   }
   if (!targetId) { cancelConnect(); return; }
   if (targetId === mode.sourceId && !S.relSpecs[mode.kind]?.allowSelf) {
-    toast(`«${relationLabel(mode.kind)}» non ammette auto-collegamenti`, "error");
+    toast(`«${relationLabel(mode.kind)}» does not allow self-connections`, "error");
     return;
   }
   createRelationship(mode.kind, mode.sourceId, targetId);
@@ -1271,7 +1289,12 @@ function onCanvasPointerDown(event) {
     let clickedId = null;
     const node = target.closest && target.closest("[data-el-id]");
     if (node) clickedId = node.getAttribute("data-el-id");
-    else if (target.closest && target.closest("[data-port]") && S.selection.type === "element") clickedId = S.selection.id;
+    else if (target.closest && target.closest("[data-port]") && S.selection.type === "element") {
+      const ownerId = S.selection.id;
+      const isSource = ownerId === S.connectMode.sourceId;
+      if (!isSource || S.relSpecs[S.connectMode.kind]?.allowSelf) clickedId = ownerId;
+      else return;
+    }
     clickConnect(clickedId);
     return;
   }
@@ -1623,12 +1646,12 @@ const PSEUDO_NO_TEXT = new Set([
   "history_pseudo",
 ]);
 const FRAGMENT_OPERATORS = ["alt", "opt", "loop", "par", "critical", "neg", "ref", "break", "assert", "ignore", "consider"];
-const REL_NO_MULTIPLICITY = /^(message_|timing_transition|flow|control_flow|object_flow|transition|communication_path|deployment|manifest|include|extend|extension|generalization|realization|dependency|usage|import|access|merge)$/;
+const REL_NO_MULTIPLICITY = /^(message_[a-z_]+|timing_transition|flow|control_flow|object_flow|transition|communication_path|deployment|manifest|include|extend|extension|generalization|realization|dependency|usage|import|access|merge)$/;
 
 function elementIconName(kind) {
   if (/lifeline/.test(kind) || kind === "actor") return "arrow";
   if (kind === "note") return "file";
-  if (/state|initial|final|choice|history/.test(kind)) return "circle";
+  if (/state|initial|final|history/.test(kind)) return "circle";
   if (/fork|join/.test(kind)) return "minus";
   if (/decision|merge|choice/.test(kind)) return "diamond";
   if (/interface/.test(kind) || kind === "use_case") return "circle";
@@ -1655,16 +1678,16 @@ function bindLive(input, apply, { event = "input", coalesce = true } = {}) {
     input.addEventListener("focus", () => { snap = snapshotDiagram(); pushed = false; });
   }
   input.addEventListener(event, () => {
-    if (!pushed) {
-      pushUndoSnapshot(snap);
-      pushed = true;
-      if (!coalesce) { snap = snapshotDiagram(); pushed = false; }
-    }
     try {
       apply(input);
     } catch (error) {
       toast(String(error), "error");
       return;
+    }
+    if (!pushed) {
+      pushUndoSnapshot(snap);
+      pushed = true;
+      if (!coalesce) { snap = snapshotDiagram(); pushed = false; }
     }
     markDirty();
     renderCanvas();
@@ -1710,33 +1733,33 @@ function renderDiagramInspector(panel) {
     </div>
     <div class="diagram-summary">
       <div class="summary-card">
-        <div class="sc-label">Descrizione</div>
+        <div class="sc-label">Description</div>
         <div class="field" style="margin:8px 0 0">
-          <textarea id="f-description" class="textarea" rows="3" placeholder="Aggiungi una descrizione Markdown del diagramma…">${esc(d.description || "")}</textarea>
+          <textarea id="f-description" class="textarea" rows="3" placeholder="Add a Markdown description of the diagram…">${esc(d.description || "")}</textarea>
         </div>
       </div>
       <div class="summary-stats">
-        <div class="summary-stat"><strong>${d.elements.length}</strong><span>elementi</span></div>
-        <div class="summary-stat"><strong>${d.relationships.length}</strong><span>relazioni</span></div>
+        <div class="summary-stat"><strong>${d.elements.length}</strong><span>elements</span></div>
+        <div class="summary-stat"><strong>${d.relationships.length}</strong><span>relationships</span></div>
       </div>
       <div class="summary-card">
-        <div class="sc-label">Suggerimenti</div>
+        <div class="sc-label">Tips</div>
         <div class="sc-desc">${esc(spec?.description || "")}</div>
       </div>
       <div>
-        <div class="insp-section-title">Scorciatoie</div>
+        <div class="insp-section-title">Shortcuts</div>
         <div class="shortcut-list">
-          <div class="shortcut-row"><span>Sposta tela</span><span><span class="kbd">Spazio</span> + trascina</span></div>
-          <div class="shortcut-row"><span>Zoom</span><span class="kbd">Ctrl</span> + rotella</div>
-          <div class="shortcut-row"><span>Adatta alla tela</span><span class="kbd">Ctrl+0</span></div>
-          <div class="shortcut-row"><span>Annulla / Ripeti</span><span><span class="kbd">Ctrl+Z</span> <span class="kbd">Ctrl+Y</span></span></div>
-          <div class="shortcut-row"><span>Duplica elemento</span><span class="kbd">Ctrl+D</span></div>
-          <div class="shortcut-row"><span>Elimina selezione</span><span class="kbd">Canc</span></div>
-          <div class="shortcut-row"><span>Salva / Apri / Esporta</span><span><span class="kbd">Ctrl+S</span> <span class="kbd">Ctrl+O</span> <span class="kbd">Ctrl+E</span></span></div>
+          <div class="shortcut-row"><span>Pan canvas</span><span><span class="kbd">Space</span> + drag</span></div>
+          <div class="shortcut-row"><span>Zoom</span><span class="kbd">Ctrl</span> + wheel</div>
+          <div class="shortcut-row"><span>Fit to canvas</span><span class="kbd">Ctrl+0</span></div>
+          <div class="shortcut-row"><span>Undo / Redo</span><span><span class="kbd">Ctrl+Z</span> <span class="kbd">Ctrl+Y</span></span></div>
+          <div class="shortcut-row"><span>Duplicate element</span><span class="kbd">Ctrl+D</span></div>
+          <div class="shortcut-row"><span>Delete selection</span><span class="kbd">Del</span></div>
+          <div class="shortcut-row"><span>Save / Open / Export</span><span><span class="kbd">Ctrl+S</span> <span class="kbd">Ctrl+O</span> <span class="kbd">Ctrl+E</span></span></div>
         </div>
       </div>
       <div class="insp-actions">
-        <button class="btn btn-outline btn-small" id="btn-export-insp">${icon("share", 15)}<span>Esporta…</span></button>
+        <button class="btn btn-outline btn-small" id="btn-export-insp">${icon("share", 15)}<span>Export…</span></button>
       </div>
     </div>`;
   const desc = panel.querySelector("#f-description");
@@ -1748,12 +1771,12 @@ function colorPickerMarkup(current) {
   const value = current || "";
   return `
     <div class="field">
-      <label>Colore di accento</label>
+      <label>Accent color</label>
       <div class="color-row">
-        <input type="color" class="color-swatch" id="f-color" value="${/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#4f46e5"}" title="Scegli colore" />
+        <input type="color" class="color-swatch" id="f-color" value="${/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#4f46e5"}" title="Pick color" />
         <div class="color-presets">
           ${PRESET_COLORS.map((c) => `<button type="button" class="color-dot${value.toLowerCase() === c.toLowerCase() ? " active" : ""}" data-color="${c}" style="background:${c}" title="${c}"></button>`).join("")}
-          <button type="button" class="btn btn-ghost btn-small" id="f-color-reset" title="Rimuovi colore personalizzato">Predefinito</button>
+          <button type="button" class="btn btn-ghost btn-small" id="f-color-reset" title="Remove custom color">Default</button>
         </div>
       </div>
     </div>`;
@@ -1801,34 +1824,34 @@ function renderElementInspector(panel, el) {
   const fields = [];
   if (!noName) {
     if (isNote) {
-      fields.push(`<div class="field"><label for="f-name">Testo della nota</label><textarea id="f-name" class="textarea" rows="4" placeholder="Scrivi una nota…">${esc(el.name || "")}</textarea></div>`);
+      fields.push(`<div class="field"><label for="f-name">Note text</label><textarea id="f-name" class="textarea" rows="4" placeholder="Write a note…">${esc(el.name || "")}</textarea></div>`);
     } else {
-      fields.push(`<div class="field"><label for="f-name">Nome</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="${esc(isFragment ? "Guardia (es. [pagamento riuscito])" : "Nome elemento")}" /></div>`);
+      fields.push(`<div class="field"><label for="f-name">Name</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="${esc(isFragment ? "Guard (e.g. [payment succeeded])" : "Element name")}" /></div>`);
     }
   }
   if (isFragment) {
     const op = el.props?.operator || "alt";
-    fields.push(`<div class="field"><label for="f-operator">Operatore del frammento</label>
+    fields.push(`<div class="field"><label for="f-operator">Fragment operator</label>
       <select id="f-operator" class="select">${FRAGMENT_OPERATORS.map((o) => `<option value="${o}"${o === op ? " selected" : ""}>${o}</option>`).join("")}</select></div>`);
   }
   if (showStereotype) {
-    fields.push(`<div class="field"><label for="f-stereotype">Stereotipo</label><input id="f-stereotype" class="input" type="text" value="${esc(el.stereotype || "")}" placeholder="es. «entity»" /></div>`);
+    fields.push(`<div class="field"><label for="f-stereotype">Stereotype</label><input id="f-stereotype" class="input" type="text" value="${esc(el.stereotype || "")}" placeholder="e.g. «entity»" /></div>`);
   }
   if (isTimingState && laneOptions.length) {
-    fields.push(`<div class="field"><label for="f-parent">Linea temporale</label>
+    fields.push(`<div class="field"><label for="f-parent">Timeline lane</label>
       <select id="f-parent" class="select">${laneOptions.map((lane) => `<option value="${esc(lane.id)}"${lane.id === el.parent ? " selected" : ""}>${esc(lane.name || lane.id)}</option>`).join("")}</select>
-      <span class="hint">La lane determina l'area in cui viene disegnato lo stato.</span></div>`);
+      <span class="hint">The lane determines the area where the state is drawn.</span></div>`);
   }
   fields.push(colorPickerMarkup(el.color));
 
   if (showCompartments) {
     const enumLike = el.kind === "enum";
-    fields.push(`<div class="field"><label for="f-attributes">${enumLike ? "Valori dell'enumerazione" : el.kind === "object" ? "Slot (nome: valore)" : "Attributi"}</label>
-      <textarea id="f-attributes" class="textarea" rows="4" placeholder="${enumLike ? "VALORE_1\nVALORE_2" : "- id: UUID\n+ nome: String"}">${esc(linesTextareaValue(el.attributes))}</textarea>
-      <span class="hint">Una riga per membro. Visibilità UML: <code>+</code> pubblico, <code>-</code> privato, <code>#</code> protetto.</span></div>`);
+    fields.push(`<div class="field"><label for="f-attributes">${enumLike ? "Enumeration values" : el.kind === "object" ? "Slot (name: value)" : "Attributes"}</label>
+      <textarea id="f-attributes" class="textarea" rows="4" placeholder="${enumLike ? "VALUE_1\nVALUE_2" : "- id: UUID\n+ name: String"}">${esc(linesTextareaValue(el.attributes))}</textarea>
+      <span class="hint">One line per member. UML visibility: <code>+</code> public, <code>-</code> private, <code>#</code> protected.</span></div>`);
     if (!enumLike) {
-      fields.push(`<div class="field"><label for="f-methods">Metodi / operazioni</label>
-        <textarea id="f-methods" class="textarea" rows="4" placeholder="+ calcolaTotale(): Money">${esc(linesTextareaValue(el.methods))}</textarea></div>`);
+      fields.push(`<div class="field"><label for="f-methods">Methods / operations</label>
+        <textarea id="f-methods" class="textarea" rows="4" placeholder="+ calculateTotal(): Money">${esc(linesTextareaValue(el.methods))}</textarea></div>`);
     }
   }
 
@@ -1837,24 +1860,24 @@ function renderElementInspector(panel, el) {
       <span class="ih-icon">${icon(elementIconName(el.kind), 17)}</span>
       <div>
         <div class="ih-title">${esc(kindLabel)}</div>
-        <div class="ih-sub">${esc(el.id)} · ${isBackElementKind(el.kind) ? "livello sfondo" : "elemento"}</div>
+        <div class="ih-sub">${esc(el.id)} · ${isBackElementKind(el.kind) ? "background layer" : "element"}</div>
       </div>
     </div>
     ${fields.join("")}
     <div class="section-sep"></div>
-    <div class="insp-section-title">Geometria</div>
-    ${isLifelineEl ? `<p class="hint" style="margin:0 0 4px;color:var(--text-muted);font-size:11.5px">Per le lifeline modifica posizione e larghezza; l'altezza è calcolata automaticamente.</p>` : ""}
+    <div class="insp-section-title">Geometry</div>
+    ${isLifelineEl ? `<p class="hint" style="margin:0 0 4px;color:var(--text-muted);font-size:11.5px">For lifelines, edit position and width; height is calculated automatically.</p>` : ""}
     <div class="field-row">
       <div class="field"><label for="f-x">X</label><input id="f-x" class="input" type="number" step="1" value="${Math.round(el.x)}" /></div>
       <div class="field"><label for="f-y">Y</label><input id="f-y" class="input" type="number" step="1" value="${Math.round(el.y)}" /></div>
     </div>
     <div class="field-row">
-      <div class="field"><label for="f-w">Larghezza</label><input id="f-w" class="input" type="number" step="1" min="8" value="${Math.round(el.width)}" /></div>
-      ${isLifelineEl ? "" : `<div class="field"><label for="f-h">Altezza</label><input id="f-h" class="input" type="number" step="1" min="8" value="${Math.round(el.height)}" /></div>`}
+      <div class="field"><label for="f-w">Width</label><input id="f-w" class="input" type="number" step="1" min="8" value="${Math.round(el.width)}" /></div>
+      ${isLifelineEl ? "" : `<div class="field"><label for="f-h">Height</label><input id="f-h" class="input" type="number" step="1" min="8" value="${Math.round(el.height)}" /></div>`}
     </div>
     <div class="insp-actions">
-      <button class="btn btn-outline btn-small" id="f-duplicate">${icon("copy", 15)}<span>Duplica</span></button>
-      <button class="btn btn-outline btn-small danger" id="f-delete">${icon("trash", 15)}<span>Elimina</span></button>
+      <button class="btn btn-outline btn-small" id="f-duplicate">${icon("copy", 15)}<span>Duplicate</span></button>
+      <button class="btn btn-outline btn-small danger" id="f-delete">${icon("trash", 15)}<span>Delete</span></button>
     </div>`;
 
   // Bind name / stereotype / fragment operator
@@ -1888,7 +1911,13 @@ function renderElementInspector(panel, el) {
     el.stereotype = input.value.trim() || null;
   });
   bindLive(panel.querySelector("#f-parent"), (select) => {
-    el.parent = select.value || null;
+    const lane = S.diagram.elements.find((item) => item.id === select.value && item.kind === "timing_lifeline");
+    if (!lane) {
+      el.parent = select.value || null;
+      return;
+    }
+    placeTimingStateInLane(el, lane, el.x);
+    updateInspectorGeometry(el);
   }, { event: "change", coalesce: false });
   bindColorControls(panel, (color) => { el.color = color; });
 
@@ -1937,27 +1966,27 @@ function renderRelationshipInspector(panel, rel) {
 
   const fields = [];
   if (!isTiming) {
-    fields.push(`<div class="field"><label for="f-rel-label">${isMsg ? "Messaggio" : "Etichetta"}</label>
-      <input id="f-rel-label" class="input" type="text" value="${esc(rel.label || "")}" placeholder="${isMsg ? "es. elabora ordine()" : esc(rs.defaultLabel || rs.label || "")}" /></div>`);
+    fields.push(`<div class="field"><label for="f-rel-label">${isMsg ? "Message" : "Label"}</label>
+      <input id="f-rel-label" class="input" type="text" value="${esc(rel.label || "")}" placeholder="${isMsg ? "e.g. processOrder()" : esc(rs.defaultLabel || rs.label || "")}" /></div>`);
   }
   if (isMsg) {
-    fields.push(`<div class="field"><label for="f-rel-order">Ordine in sequenza</label>
+    fields.push(`<div class="field"><label for="f-rel-order">Order in sequence</label>
       <input id="f-rel-order" class="input" type="number" step="1" min="0" value="${rel.order ?? ""}" placeholder="auto" />
-      <span class="hint">I messaggi vengono disegnati dall'alto verso il basso in base a questo numero.</span></div>`);
+      <span class="hint">Messages are drawn from top to bottom according to this number.</span></div>`);
   }
   if (showMult) {
     fields.push(`<div class="field-row">
-      <div class="field"><label for="f-rel-sm">Molteplicità origine</label><input id="f-rel-sm" class="input" type="text" value="${esc(rel.sourceMultiplicity || "")}" placeholder="1" /></div>
-      <div class="field"><label for="f-rel-tm">Molteplicità destinazione</label><input id="f-rel-tm" class="input" type="text" value="${esc(rel.targetMultiplicity || "")}" placeholder="0..*" /></div>
+      <div class="field"><label for="f-rel-sm">Source multiplicity</label><input id="f-rel-sm" class="input" type="text" value="${esc(rel.sourceMultiplicity || "")}" placeholder="1" /></div>
+      <div class="field"><label for="f-rel-tm">Target multiplicity</label><input id="f-rel-tm" class="input" type="text" value="${esc(rel.targetMultiplicity || "")}" placeholder="0..*" /></div>
     </div>`);
   }
   if (showStereotype) {
-    fields.push(`<div class="field"><label for="f-rel-stereotype">Stereotipo</label><input id="f-rel-stereotype" class="input" type="text" value="${esc(rel.stereotype || "")}" placeholder="es. «include»" /></div>`);
+    fields.push(`<div class="field"><label for="f-rel-stereotype">Stereotype</label><input id="f-rel-stereotype" class="input" type="text" value="${esc(rel.stereotype || "")}" placeholder="e.g. «include»" /></div>`);
   }
   if (!isTiming) {
     fields.push(`<div class="field-row">
-      <div class="field"><label for="f-rel-from">Da</label><select id="f-rel-from" class="select">${fromOptions}</select></div>
-      <div class="field"><label for="f-rel-to">A</label><select id="f-rel-to" class="select">${toOptions}</select></div>
+      <div class="field"><label for="f-rel-from">From</label><select id="f-rel-from" class="select">${fromOptions}</select></div>
+      <div class="field"><label for="f-rel-to">To</label><select id="f-rel-to" class="select">${toOptions}</select></div>
     </div>`);
   }
 
@@ -1966,12 +1995,12 @@ function renderRelationshipInspector(panel, rel) {
       <span class="ih-icon">${icon("link", 17)}</span>
       <div>
         <div class="ih-title">${esc(rs.label || rel.kind)}</div>
-        <div class="ih-sub">${esc(rel.id)} · relazione</div>
+        <div class="ih-sub">${esc(rel.id)} · relationship</div>
       </div>
     </div>
     ${fields.join("")}
     <div class="insp-actions">
-      <button class="btn btn-outline btn-small danger" id="f-rel-delete">${icon("trash", 15)}<span>Elimina relazione</span></button>
+      <button class="btn btn-outline btn-small danger" id="f-rel-delete">${icon("trash", 15)}<span>Delete relationship</span></button>
     </div>`;
 
   bindLive(panel.querySelector("#f-rel-label"), (input) => {
@@ -1991,11 +2020,17 @@ function renderRelationshipInspector(panel, rel) {
     rel.stereotype = input.value.trim() || null;
   });
   bindLive(panel.querySelector("#f-rel-from"), (select) => {
-    if (select.value === rel.to && !rs.allowSelf) throw "Questa relazione non ammette auto-collegamenti";
+    if (select.value === rel.to && !rs.allowSelf) {
+      select.value = rel.from;
+      throw "This relationship does not allow self-connections";
+    }
     rel.from = select.value;
   }, { event: "change", coalesce: false });
   bindLive(panel.querySelector("#f-rel-to"), (select) => {
-    if (select.value === rel.from && !rs.allowSelf) throw "Questa relazione non ammette auto-collegamenti";
+    if (select.value === rel.from && !rs.allowSelf) {
+      select.value = rel.to;
+      throw "This relationship does not allow self-connections";
+    }
     rel.to = select.value;
   }, { event: "change", coalesce: false });
   panel.querySelector("#f-rel-delete")?.addEventListener("click", () => deleteSelected());
@@ -2049,18 +2084,22 @@ async function applyMarkdownFromEditor() {
     const parsed = normalizeDiagram(await api.parseMarkdown(text));
     if (token !== mdToken) return;
     if (parsed.kind !== S.diagram.kind) {
-      showMdError(`Il diagramma è di tipo «${parsed.kind}», ma l'editor corrente è «${S.diagram.kind}». Apri un nuovo documento del tipo corretto.`);
+      showMdError(`The diagram is of type «${parsed.kind}», but the current editor is «${S.diagram.kind}». Open a new document of the correct type.`);
       return;
     }
     const current = S.diagram;
     if (!parsed.id) parsed.id = current.id;
     pushUndo();
     S.diagram = parsed;
+    S.lastMarkdown = text;
     S.selection = { type: "diagram", id: null };
     S.connectMode = null;
     S.connectPointer = null;
     S.hoverTargetId = null;
     S.mdDirty = false;
+    mdToken += 1;
+    clearTimeout(mdRefreshTimer);
+    mdRefreshTimer = null;
     S.activeRelKind = currentSpec()?.defaultRelationship || S.activeRelKind;
     hideMdError();
     markDirty();
@@ -2070,7 +2109,7 @@ async function applyMarkdownFromEditor() {
     updateConnectBanner();
     updateUndoButtons();
     fitView();
-    toast("Markdown applicato: sketch aggiornato", "success");
+    toast("Markdown applied: sketch updated", "success");
   } catch (error) {
     showMdError(String(error));
   }
@@ -2095,8 +2134,8 @@ function setActiveTab(tab, { refresh = true } = {}) {
 // ---------------------------------------------------------------------------
 
 function exportDefaultName(format) {
-  const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagramma");
-  return `${base || "diagramma"}.${format === "mermaid" ? "mmd" : "puml"}`;
+  const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagram");
+  return `${base || "diagram"}.${format === "mermaid" ? "mmd" : "puml"}`;
 }
 
 function openExportModal() {
@@ -2106,24 +2145,24 @@ function openExportModal() {
     <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="export-title">
       <div class="modal-head">
         <div>
-          <h2 id="export-title">Esporta diagramma</h2>
-          <p>Genera il codice Mermaid o PlantUML dal modello corrente (senza perdere il layout FlexUML).</p>
+          <h2 id="export-title">Export diagram</h2>
+          <p>Generate Mermaid or PlantUML code from the current model (without losing the FlexUML layout).</p>
         </div>
-        <button class="icon-btn" data-modal-close title="Chiudi">${icon("close", 18)}</button>
+        <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
       </div>
       <div class="modal-body">
         <div class="export-tabs" role="tablist">
           <button class="export-tab active" data-format="mermaid">${icon("code", 15)}<span>Mermaid</span></button>
           <button class="export-tab" data-format="plantuml">${icon("code", 15)}<span>PlantUML</span></button>
         </div>
-        <pre class="export-preview" id="export-preview">Generazione in corso…</pre>
+        <pre class="export-preview" id="export-preview">Generating…</pre>
         <p class="export-note" id="export-note"></p>
       </div>
       <div class="modal-foot">
         <span class="spacer"></span>
-        <button class="btn btn-ghost" data-modal-close>Chiudi</button>
-        <button class="btn btn-outline" id="export-copy">${icon("copy", 15)}<span>Copia</span></button>
-        <button class="btn btn-primary" id="export-save">${icon("download", 15)}<span>Salva file…</span></button>
+        <button class="btn btn-ghost" data-modal-close>Close</button>
+        <button class="btn btn-outline" id="export-copy">${icon("copy", 15)}<span>Copy</span></button>
+        <button class="btn btn-primary" id="export-save">${icon("download", 15)}<span>Save file…</span></button>
       </div>
     </div>`);
 
@@ -2134,7 +2173,7 @@ function openExportModal() {
 
   const load = async () => {
     const request = ++latestRequest;
-    preview.textContent = "Generazione in corso…";
+    preview.textContent = "Generating…";
     note.textContent = "";
     try {
       const text = await api.exportDiagram(S.diagram, format);
@@ -2142,13 +2181,13 @@ function openExportModal() {
       lastText = text;
       preview.textContent = text;
       note.textContent = format === "mermaid"
-        ? "Mermaid è ideale per documentazione, GitHub e wiki. Il layout grafico FlexUML non viene trasferito."
-        : "PlantUML produce diagrammi completi lato server o con l'estensione PlantUML. Il layout grafico FlexUML non viene trasferito.";
+        ? "Mermaid is ideal for documentation, GitHub, and wikis. The FlexUML graphical layout is not transferred."
+        : "PlantUML produces complete diagrams server-side or with the PlantUML extension. The FlexUML graphical layout is not transferred.";
     } catch (error) {
       if (request !== latestRequest) return;
       lastText = "";
-      preview.textContent = `// Errore di esportazione\n${String(error)}`;
-      note.textContent = "Correggi il diagramma e riprova.";
+      preview.textContent = `// Export error\n${String(error)}`;
+      note.textContent = "Fix the diagram and try again.";
     }
   };
 
@@ -2161,17 +2200,17 @@ function openExportModal() {
   });
   modal.backdrop.querySelectorAll("[data-modal-close]").forEach((btn) => btn.addEventListener("click", () => modal.close()));
   modal.backdrop.querySelector("#export-copy").addEventListener("click", async () => {
-    if (!lastText) { toast("Nessun contenuto da copiare", "error"); return; }
+    if (!lastText) { toast("Nothing to copy", "error"); return; }
     const ok = await copyToClipboard(lastText);
-    toast(ok ? "Codice copiato negli appunti" : "Impossibile copiare negli appunti", ok ? "success" : "error");
+    toast(ok ? "Code copied to clipboard" : "Unable to copy to clipboard", ok ? "success" : "error");
   });
   modal.backdrop.querySelector("#export-save").addEventListener("click", async () => {
-    if (!lastText) { toast("Nessun contenuto da salvare", "error"); return; }
+    if (!lastText) { toast("Nothing to save", "error"); return; }
     try {
       const path = await chooseSavePath(exportDefaultName(format), format);
       if (!path) return;
       const saved = await api.saveExportFile(path, S.diagram, format);
-      toast(`Esportato in ${fileNameOf(saved)}`, "success");
+      toast(`Exported to ${fileNameOf(saved)}`, "success");
     } catch (error) {
       toast(String(error), "error");
     }
@@ -2295,13 +2334,17 @@ function wireEvents() {
       els.mdEditor.value = `${els.mdEditor.value.slice(0, start)}  ${els.mdEditor.value.slice(end)}`;
       els.mdEditor.selectionStart = els.mdEditor.selectionEnd = start + 2;
       S.mdDirty = true;
+      mdToken += 1;
+      clearTimeout(mdRefreshTimer);
+      mdRefreshTimer = null;
+      hideMdError();
     }
   });
   els.mdApply.addEventListener("click", () => applyMarkdownFromEditor());
-  els.mdRefresh.addEventListener("click", () => refreshMarkdownFromDiagram({ force: true }).then(() => toast("Markdown rigenerato dal diagramma", "info")));
+  els.mdRefresh.addEventListener("click", () => refreshMarkdownFromDiagram({ force: true }).then(() => toast("Markdown regenerated from the diagram", "info")));
   els.mdCopy.addEventListener("click", async () => {
     const ok = await copyToClipboard(els.mdEditor.value);
-    toast(ok ? "Markdown copiato negli appunti" : "Impossibile copiare negli appunti", ok ? "success" : "error");
+    toast(ok ? "Markdown copied to clipboard" : "Unable to copy to clipboard", ok ? "success" : "error");
   });
 
   // Global
@@ -2359,7 +2402,7 @@ async function boot() {
       for (const rel of spec.relationships || []) S.relSpecs[rel.id] = rel;
     }
   } catch (error) {
-    toast(`Impossibile caricare il catalogo: ${String(error)}`, "error");
+    toast(`Unable to load catalog: ${String(error)}`, "error");
   }
 
   renderWelcome();

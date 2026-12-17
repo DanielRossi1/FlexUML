@@ -1,429 +1,429 @@
-# Supporto UML 2.5
+# UML 2.5 Support
 
-FlexUML copre **tutti i 14 tipi di diagramma** della specifica UML 2.5 con **52 elementi** e **29 relazioni** definiti nel dominio (`crates/flexuml-domain/src/catalog.rs`). Il catalogo è la **fonte unica di verità**: da lì derivano la palette dell'interfaccia, i default di creazione, la validazione e il file `ui/catalog.json`.
+FlexUML covers **all 14 UML 2.5 diagram types** with **52 elements** and **29 relationships** defined in the domain (`crates/flexuml-domain/src/catalog.rs`). The catalog is the **single source of truth**: the UI palette, creation defaults, validation, and `ui/catalog.json` are all derived from it.
 
-Per rigenerare il catalogo JSON dal dominio:
+To regenerate the JSON catalog from the domain:
 
 ```bash
 cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
 ```
 
-## Riepilogo
+## Summary
 
-| Diagramma | `type` | Elementi | Relazioni | Export Mermaid | Export PlantUML |
+| Diagram | `type` | Elements | Relationships | Mermaid export | PlantUML export |
 | --- | --- | --- | --- | --- | --- |
-| Diagramma delle classi | `class` | 5 | 8 | `classDiagram` nativo | Diagramma classi nativo |
-| Diagramma degli oggetti | `object` | 2 | 2 | `classDiagram` (oggetti come classi con stereotipo/istanza) | Diagramma classi con oggetti |
-| Diagramma dei componenti | `component` | 6 | 6 | `flowchart LR` con forma componente | Diagramma componenti (`package`/`component`) |
-| Struttura composita | `composite` | 4 | 4 | `flowchart LR` | Diagramma componenti/oggetti con connettori |
-| Diagramma dei pacchetti | `package` | 3 | 7 | `flowchart LR` con sotto-grafi per i pacchetti | Diagramma componenti con `package` |
-| Diagramma di deployment | `deployment` | 6 | 5 | `flowchart LR` con nodi 3D | Diagramma deployment con nodi `node`/`artifact` |
-| Diagramma dei profili | `profile` | 6 | 5 | `classDiagram` con stereotipi | Diagramma classi con profili/stereotipi |
-| Diagramma dei casi d'uso | `usecase` | 4 | 5 | `flowchart LR` con attori e casi d'uso | Diagramma casi d'uso con attori e ovali |
-| Diagramma di attività | `activity` | 13 | 2 | `flowchart TD` | Diagramma attività con partizioni e azioni |
-| Macchina a stati | `state` | 9 | 2 | `stateDiagram-v2` nativo | Diagramma stati nativo |
-| Diagramma di sequenza | `sequence` | 7 | 5 | `sequenceDiagram` nativo | Diagramma sequenza nativo |
-| Diagramma di comunicazione | `communication` | 3 | 1 | `flowchart LR` con messaggi numerati sui link | Diagramma comunicazione/oggetti |
-| Panoramica delle interazioni | `interaction-overview` | 8 | 1 | `flowchart TD` con nodi `ref` | Diagramma attività con `ref` |
-| Diagramma di timing | `timing` | 3 | 1 | `flowchart LR` (linee come sotto-programmi) | Diagramma timing nativo semplificato (`robust` + `is`) |
+| Class diagram | `class` | 5 | 8 | native `classDiagram` | native class diagram |
+| Object diagram | `object` | 2 | 2 | `classDiagram` (objects as classes with stereotype/instance) | class diagram with objects |
+| Component diagram | `component` | 6 | 6 | `flowchart LR` with component shape | component diagram (`package`/`component`) |
+| Composite structure | `composite` | 4 | 4 | `flowchart LR` | component/object diagram with connectors |
+| Package diagram | `package` | 3 | 7 | `flowchart LR` with subgraphs for packages | component diagram with `package` |
+| Deployment diagram | `deployment` | 6 | 5 | `flowchart LR` with 3D nodes | deployment diagram with `node`/`artifact` |
+| Profile diagram | `profile` | 6 | 5 | `classDiagram` with stereotypes | class diagram with profiles/stereotypes |
+| Use case diagram | `usecase` | 4 | 5 | `flowchart LR` with actors and use cases | use case diagram with actors and ovals |
+| Activity diagram | `activity` | 13 | 2 | `flowchart TD` | activity diagram with partitions and actions |
+| State machine | `state` | 9 | 2 | native `stateDiagram-v2` | native state diagram |
+| Sequence diagram | `sequence` | 7 | 5 | native `sequenceDiagram` | native sequence diagram |
+| Communication diagram | `communication` | 3 | 1 | `flowchart LR` with numbered messages on links | communication/object diagram |
+| Interaction overview | `interaction-overview` | 8 | 1 | `flowchart TD` with `ref` nodes | activity diagram with `ref` |
+| Timing diagram | `timing` | 3 | 1 | `flowchart LR` (lifelines as subgraphs) | simplified native timing diagram (`robust` + `is`) |
 
-Totale: **52 elementi** distinti e **29 relazioni** distinte, riutilizzabili in più tipi di diagramma.
+Total: **52 distinct elements** and **29 distinct relationships**, reusable across multiple diagram types.
 
-## Dettaglio per tipo di diagramma
+## Details by Diagram Type
 
-### Diagramma delle classi (`class`)
+### Class diagram (`class`)
 
-Classi, interfacce, enum e relazioni strutturali.
+Classes, interfaces, enums and structural relationships.
 
-Relazione predefinita nella palette: `association`.
+Default relationship in the palette: `association`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `class` | Classe | `NuovaClasse` | 230×150 | sì | primo piano |
-| `interface` | Interfaccia | `Interfaccia` | 220×130 | sì | primo piano |
-| `abstract_class` | Classe astratta | `ClasseAstratta` | 230×150 | sì | primo piano |
-| `enum` | Enumerazione | `Enumerazione` | 220×140 | sì | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `class` | Class | `NewClass` | 230×150 | yes | foreground |
+| `interface` | Interface | `Interface` | 220×130 | yes | foreground |
+| `abstract_class` | Abstract class | `AbstractClass` | 230×150 | yes | foreground |
+| `enum` | Enumeration | `Enumeration` | 220×140 | yes | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `association` | Associazione | — | sì |
-| `directed_association` | Associazione direzionata | — | sì |
-| `aggregation` | Aggregazione | — | sì |
-| `composition` | Composizione | — | sì |
-| `generalization` | Generalizzazione | — | no |
-| `realization` | Realizzazione | — | no |
-| `dependency` | Dipendenza | — | sì |
-| `usage` | Uso | `«use»` | sì |
+| `association` | Association | — | yes |
+| `directed_association` | Directed association | — | yes |
+| `aggregation` | Aggregation | — | yes |
+| `composition` | Composition | — | yes |
+| `generalization` | Generalization | — | no |
+| `realization` | Realization | — | no |
+| `dependency` | Dependency | — | yes |
+| `usage` | Usage | `«use»` | yes |
 
-> **Sulla tela:** Classi, interfacce, classi astratte ed enum mostrano compartimenti per stereotipo, attributi e metodi. Le note sono collegate da dipendenze o associazioni.
+> **On canvas:** Classes, interfaces, abstract classes, and enums show compartments for stereotype, attributes, and methods. Notes are connected with dependencies or associations.
 
-### Diagramma degli oggetti (`object`)
+### Object diagram (`object`)
 
-Istanze e link in un momento specifico.
+Instances and links at a specific point in time.
 
-Relazione predefinita nella palette: `link`.
+Default relationship in the palette: `link`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `object` | Oggetto | `nuovoOggetto` | 230×140 | sì | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `object` | Object | `newObject` | 230×140 | yes | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `link` | Link | — | sì |
-| `dependency` | Dipendenza | — | sì |
+| `link` | Link | — | yes |
+| `dependency` | Dependency | — | yes |
 
-> **Sulla tela:** Gli oggetti mostrano nome e slot (`attributi` valorizzati); i link possono avere molteplicità e direzione.
+> **On canvas:** Objects show their name and slots (`attributes` values); links can have multiplicities and direction.
 
-### Diagramma dei componenti (`component`)
+### Component diagram (`component`)
 
-Componenti, interfacce fornite/richieste e dipendenze.
+Components, provided/required interfaces and dependencies.
 
-Relazione predefinita nella palette: `association`.
+Default relationship in the palette: `association`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `component` | Componente | `Componente` | 230×100 | no | primo piano |
-| `provided_interface` | Interfaccia fornita | `Interfaccia` | 110×96 | no | primo piano |
-| `required_interface` | Interfaccia richiesta | `Interfaccia` | 110×96 | no | primo piano |
-| `port` | Porta | `porta` | 54×54 | no | primo piano |
-| `artifact` | Artefatto | `Artefatto` | 180×90 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `component` | Component | `Component` | 230×100 | no | foreground |
+| `provided_interface` | Provided interface | `Interface` | 110×96 | no | foreground |
+| `required_interface` | Required interface | `Interface` | 110×96 | no | foreground |
+| `port` | Port | `port` | 54×54 | no | foreground |
+| `artifact` | Artifact | `Artifact` | 180×90 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `association` | Associazione | — | sì |
-| `composition` | Composizione | — | sì |
-| `dependency` | Dipendenza | — | sì |
-| `realization` | Realizzazione | — | no |
-| `usage` | Uso | `«use»` | sì |
-| `connector` | Connettore | — | sì |
+| `association` | Association | — | yes |
+| `composition` | Composition | — | yes |
+| `dependency` | Dependency | — | yes |
+| `realization` | Realization | — | no |
+| `usage` | Usage | `«use»` | yes |
+| `connector` | Connector | — | yes |
 
-> **Sulla tela:** Componenti con porte e interfacce fornite/richieste; i connettori collegano porte o componenti.
+> **On canvas:** Components with ports and provided/required interfaces; connectors link ports or components.
 
-### Struttura composita (`composite`)
+### Composite structure (`composite`)
 
-Classificatori strutturati, parti, porte e connettori.
+Structured classifiers, parts, ports and connectors.
 
-Relazione predefinita nella palette: `connector`.
+Default relationship in the palette: `connector`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `structured_classifier` | Classificatore strutturato | `Classificatore` | 300×200 | sì | primo piano |
-| `part` | Parte | `parte` | 190×110 | sì | primo piano |
-| `port` | Porta | `porta` | 54×54 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `structured_classifier` | Structured classifier | `Classifier` | 300×200 | yes | foreground |
+| `part` | Part | `part` | 190×110 | yes | foreground |
+| `port` | Port | `port` | 54×54 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `connector` | Connettore | — | sì |
-| `association` | Associazione | — | sì |
-| `dependency` | Dipendenza | — | sì |
-| `usage` | Uso | `«use»` | sì |
+| `connector` | Connector | — | yes |
+| `association` | Association | — | yes |
+| `dependency` | Dependency | — | yes |
+| `usage` | Usage | `«use»` | yes |
 
-> **Sulla tela:** Classificatore strutturato con parti interne e porte sul bordo, collegate da connettori.
+> **On canvas:** Structured classifier with internal parts and ports on the border, connected by connectors.
 
-### Diagramma dei pacchetti (`package`)
+### Package diagram (`package`)
 
-Pacchetti e dipendenze tra gruppi di elementi.
+Packages and dependencies between groups of elements.
 
-Relazione predefinita nella palette: `dependency`.
+Default relationship in the palette: `dependency`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `package` | Pacchetto | `Pacchetto` | 200×120 | no | primo piano |
-| `class` | Classe | `NuovaClasse` | 230×150 | sì | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `package` | Package | `Package` | 200×120 | no | foreground |
+| `class` | Class | `NewClass` | 230×150 | yes | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `dependency` | Dipendenza | — | sì |
+| `dependency` | Dependency | — | yes |
 | `import` | Import | `«import»` | no |
-| `access` | Accesso | `«access»` | no |
+| `access` | Access | `«access»` | no |
 | `merge` | Merge | `«merge»` | no |
-| `realization` | Realizzazione | — | no |
-| `generalization` | Generalizzazione | — | no |
-| `association` | Associazione | — | sì |
+| `realization` | Realization | — | no |
+| `generalization` | Generalization | — | no |
+| `association` | Association | — | yes |
 
-> **Sulla tela:** I pacchetti possono contenere elementi figli tramite `parent`; le dipendenze possono essere `import`, `access`, `merge` o `realization`.
+> **On canvas:** Packages can contain child elements via `parent`; dependencies can be `import`, `access`, `merge`, or `realization`.
 
-### Diagramma di deployment (`deployment`)
+### Deployment diagram (`deployment`)
 
-Nodi, dispositivi, artefatti e percorsi di comunicazione.
+Nodes, devices, artifacts and communication paths.
 
-Relazione predefinita nella palette: `association`.
+Default relationship in the palette: `association`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `node` | Nodo | `Nodo` | 220×130 | no | primo piano |
-| `device` | Dispositivo | `Dispositivo` | 220×140 | no | primo piano |
-| `execution_environment` | Ambiente di esecuzione | `Ambiente` | 220×130 | no | primo piano |
-| `artifact` | Artefatto | `Artefatto` | 180×90 | no | primo piano |
-| `component` | Componente | `Componente` | 230×100 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `node` | Node | `Node` | 220×130 | no | foreground |
+| `device` | Device | `Device` | 220×140 | no | foreground |
+| `execution_environment` | Execution environment | `Environment` | 220×130 | no | foreground |
+| `artifact` | Artifact | `Artifact` | 180×90 | no | foreground |
+| `component` | Component | `Component` | 230×100 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `association` | Associazione | — | sì |
-| `communication_path` | Percorso di comunicazione | — | no |
+| `association` | Association | — | yes |
+| `communication_path` | Communication path | — | no |
 | `deployment` | Deployment | `«deploy»` | no |
-| `dependency` | Dipendenza | — | sì |
+| `dependency` | Dependency | — | yes |
 | `manifest` | Manifest | `«manifest»` | no |
 
-> **Sulla tela:** Nodi, dispositivi e ambienti di esecuzione possono contenere artefatti (`parent`); i percorsi di comunicazione collegano i nodi.
+> **On canvas:** Nodes, devices, and execution environments can contain artifacts (`parent`); communication paths connect nodes.
 
-### Diagramma dei profili (`profile`)
+### Profile diagram (`profile`)
 
-Profili, stereotipi e metaclassi per estendere UML.
+Profiles, stereotypes and metaclasses to extend UML.
 
-Relazione predefinita nella palette: `extension`.
+Default relationship in the palette: `extension`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `profile` | Profilo | `Profilo` | 200×110 | no | primo piano |
-| `stereotype` | Stereotipo | `Stereotipo` | 230×140 | sì | primo piano |
-| `metaclass` | Metaclasse | `Metaclasse` | 220×120 | sì | primo piano |
-| `class` | Classe | `NuovaClasse` | 230×150 | sì | primo piano |
-| `package` | Pacchetto | `Pacchetto` | 200×120 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `profile` | Profile | `Profile` | 200×110 | no | foreground |
+| `stereotype` | Stereotype | `Stereotype` | 230×140 | yes | foreground |
+| `metaclass` | Metaclass | `Metaclass` | 220×120 | yes | foreground |
+| `class` | Class | `NewClass` | 230×150 | yes | foreground |
+| `package` | Package | `Package` | 200×120 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `extension` | Estensione | — | no |
-| `generalization` | Generalizzazione | — | no |
-| `dependency` | Dipendenza | — | sì |
-| `association` | Associazione | — | sì |
-| `composition` | Composizione | — | sì |
+| `extension` | Extension | — | no |
+| `generalization` | Generalization | — | no |
+| `dependency` | Dependency | — | yes |
+| `association` | Association | — | yes |
+| `composition` | Composition | — | yes |
 
-> **Sulla tela:** Profili con stereotipi e metaclassi; la relazione `extension` indica che uno stereotipo estende una metaclasse.
+> **On canvas:** Profiles with stereotypes and metaclasses; the `extension` relationship means a stereotype extends a metaclass.
 
-### Diagramma dei casi d'uso (`usecase`)
+### Use case diagram (`usecase`)
 
-Attori, casi d'uso e confine del sistema.
+Actors, use cases and system boundary.
 
-Relazione predefinita nella palette: `association`.
+Default relationship in the palette: `association`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `actor` | Attore | `Attore` | 90×120 | no | primo piano |
-| `use_case` | Caso d'uso | `Caso d'uso` | 200×84 | no | primo piano |
-| `system_boundary` | Confine del sistema | `Sistema` | 480×340 | no | sfondo |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `actor` | Actor | `Actor` | 90×120 | no | foreground |
+| `use_case` | Use case | `Use case` | 200×84 | no | foreground |
+| `system_boundary` | System boundary | `System` | 480×340 | no | background |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `association` | Associazione | — | sì |
+| `association` | Association | — | yes |
 | `include` | Include | `«include»` | no |
 | `extend` | Extend | `«extend»` | no |
-| `generalization` | Generalizzazione | — | no |
-| `dependency` | Dipendenza | — | sì |
+| `generalization` | Generalization | — | no |
+| `dependency` | Dependency | — | yes |
 
-> **Sulla tela:** Il confine del sistema (`system_boundary`) è un elemento di sfondo; attori e casi d'uso sono posizionati liberamente sulla tela.
+> **On canvas:** The system boundary (`system_boundary`) is a background element; actors and use cases are placed freely on the canvas.
 
-### Diagramma di attività (`activity`)
+### Activity diagram (`activity`)
 
-Azioni, decisioni, fork/join, partizioni e flussi.
+Actions, decisions, fork/join, partitions and flows.
 
-Relazione predefinita nella palette: `flow`.
+Default relationship in the palette: `flow`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `action` | Azione | `Azione` | 190×70 | no | primo piano |
-| `initial_node` | Nodo iniziale | — | 34×34 | no | primo piano |
-| `final_node` | Nodo finale | — | 40×40 | no | primo piano |
-| `flow_final_node` | Fine flusso | — | 40×40 | no | primo piano |
-| `decision_node` | Decisione | — | 70×70 | no | primo piano |
-| `merge_node` | Merge | — | 70×70 | no | primo piano |
-| `fork_node` | Fork | — | 120×12 | no | primo piano |
-| `join_node` | Join | — | 120×12 | no | primo piano |
-| `object_node` | Nodo oggetto | `Oggetto` | 190×70 | no | primo piano |
-| `partition` | Partizione | `Partizione` | 420×320 | no | sfondo |
-| `send_signal` | Invio segnale | `Segnale` | 190×70 | no | primo piano |
-| `accept_event` | Attesa evento | `Evento` | 190×70 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `action` | Action | `Action` | 190×70 | no | foreground |
+| `initial_node` | Initial node | — | 34×34 | no | foreground |
+| `final_node` | Final node | — | 40×40 | no | foreground |
+| `flow_final_node` | Flow final | — | 40×40 | no | foreground |
+| `decision_node` | Decision | — | 70×70 | no | foreground |
+| `merge_node` | Merge | — | 70×70 | no | foreground |
+| `fork_node` | Fork | — | 120×12 | no | foreground |
+| `join_node` | Join | — | 120×12 | no | foreground |
+| `object_node` | Object node | `Object` | 190×70 | no | foreground |
+| `partition` | Partition | `Partition` | 420×320 | no | background |
+| `send_signal` | Send signal | `Signal` | 190×70 | no | foreground |
+| `accept_event` | Accept event | `Event` | 190×70 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `flow` | Flusso di controllo | — | sì |
-| `object_flow` | Flusso di oggetti | — | sì |
+| `flow` | Control flow | — | yes |
+| `object_flow` | Object flow | — | yes |
 
-> **Sulla tela:** I nodi di controllo (iniziale/finale, decisione, fork/join, merge) non hanno nome; le partizioni sono elementi di sfondo che contengono gli altri elementi.
+> **On canvas:** Control nodes (initial/final, decision, fork/join, merge) have no name; partitions are background elements that contain the other elements.
 
-### Macchina a stati (`state`)
+### State machine diagram (`state`)
 
-Stati, pseudostati e transizioni con guardie.
+States, pseudostates and transitions with guards.
 
-Relazione predefinita nella palette: `transition`.
+Default relationship in the palette: `transition`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `state` | Stato | `Stato` | 200×92 | sì | primo piano |
-| `composite_state` | Stato composto | `StatoComposto` | 240×130 | sì | primo piano |
-| `initial_pseudo` | Stato iniziale | — | 32×32 | no | primo piano |
-| `final_state` | Stato finale | — | 40×40 | no | primo piano |
-| `choice_pseudo` | Scelta | — | 66×66 | no | primo piano |
-| `fork_bar` | Fork | — | 120×12 | no | primo piano |
-| `join_bar` | Join | — | 120×12 | no | primo piano |
-| `history_pseudo` | Storia | `H` | 40×40 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `state` | State | `State` | 200×92 | yes | foreground |
+| `composite_state` | Composite state | `CompositeState` | 240×130 | yes | foreground |
+| `initial_pseudo` | Initial state | — | 32×32 | no | foreground |
+| `final_state` | Final state | — | 40×40 | no | foreground |
+| `choice_pseudo` | Choice | — | 66×66 | no | foreground |
+| `fork_bar` | Fork | — | 120×12 | no | foreground |
+| `join_bar` | Join | — | 120×12 | no | foreground |
+| `history_pseudo` | History | `H` | 40×40 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `transition` | Transizione | — | sì |
-| `dependency` | Dipendenza | — | sì |
+| `transition` | Transition | — | yes |
+| `dependency` | Dependency | — | yes |
 
-> **Sulla tela:** Gli pseudostati non hanno nome; gli stati composti e le note sono elementi normali. Le transizioni possono avere etichetta (evento/guardia/azione).
+> **On canvas:** Pseudostates have no name; composite states and notes are regular elements. Transitions can have a label (event/guard/action).
 
-### Diagramma di sequenza (`sequence`)
+### Sequence diagram (`sequence`)
 
-Lifeline e messaggi ordinati nel tempo.
+Lifelines and messages ordered in time.
 
-Relazione predefinita nella palette: `message_sync`.
+Default relationship in the palette: `message_sync`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `lifeline` | Lifeline | `Oggetto` | 170×420 | no | primo piano |
-| `actor_lifeline` | Attore | `Attore` | 110×420 | no | primo piano |
-| `boundary_lifeline` | Boundary | `:Boundary` | 150×420 | no | primo piano |
-| `control_lifeline` | Control | `:Control` | 150×420 | no | primo piano |
-| `entity_lifeline` | Entity | `:Entity` | 150×420 | no | primo piano |
-| `fragment` | Frammento combinato | `Condizione` | 420×220 | no | sfondo |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `lifeline` | Lifeline | `Object` | 170×420 | no | foreground |
+| `actor_lifeline` | Actor | `Actor` | 110×420 | no | foreground |
+| `boundary_lifeline` | Boundary | `:Boundary` | 150×420 | no | foreground |
+| `control_lifeline` | Control | `:Control` | 150×420 | no | foreground |
+| `entity_lifeline` | Entity | `:Entity` | 150×420 | no | foreground |
+| `fragment` | Combined fragment | `Condition` | 420×220 | no | background |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `message_sync` | Messaggio sincrono | — | sì |
-| `message_async` | Messaggio asincrono | — | sì |
-| `message_reply` | Risposta | — | sì |
-| `message_create` | Creazione | `«create»` | sì |
-| `message_destroy` | Distruzione | `«destroy»` | sì |
+| `message_sync` | Synchronous message | — | yes |
+| `message_async` | Asynchronous message | — | yes |
+| `message_reply` | Reply | — | yes |
+| `message_create` | Creation | `«create»` | yes |
+| `message_destroy` | Destruction | `«destroy»` | yes |
 
-> **Sulla tela:** Le lifeline sono ordinate per posizione X; i messaggi sono disposti verticalmente in base a `order`. Il frammento combinato è un elemento di sfondo con `props.operator` (default `alt`).
+> **On canvas:** Lifelines are ordered by X position; messages are arranged vertically according to `order`. The combined fragment is a background element with `props.operator` (default `alt`).
 
-### Diagramma di comunicazione (`communication`)
+### Communication diagram (`communication`)
 
-Oggetti collegati con messaggi numerati.
+Connected objects with numbered messages.
 
-Relazione predefinita nella palette: `link`.
+Default relationship in the palette: `link`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `object` | Oggetto | `nuovoOggetto` | 230×140 | sì | primo piano |
-| `actor` | Attore | `Attore` | 90×120 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `object` | Object | `newObject` | 230×140 | yes | foreground |
+| `actor` | Actor | `Actor` | 90×120 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `link` | Link | — | sì |
+| `link` | Link | — | yes |
 
-> **Sulla tela:** Oggetti e attori collegati da link; ogni messaggio è una relazione `link` con etichetta numerata (es. `1: avviaCheckout()`) e `order` per il numero.
+> **On canvas:** Objects and actors connected by links; each message is a `link` relationship with a numbered label (e.g. `1: startCheckout()`) and `order` for the number.
 
-### Panoramica delle interazioni (`interaction-overview`)
+### Interaction overview diagram (`interaction-overview`)
 
-Flussi di controllo tra interazioni e decisioni.
+Control flows between interactions and decisions.
 
-Relazione predefinita nella palette: `control_flow`.
+Default relationship in the palette: `control_flow`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `initial_node` | Nodo iniziale | — | 34×34 | no | primo piano |
-| `final_node` | Nodo finale | — | 40×40 | no | primo piano |
-| `interaction_use` | Uso di interazione | `ref: Interazione` | 240×100 | no | primo piano |
-| `decision_node` | Decisione | — | 70×70 | no | primo piano |
-| `fork_node` | Fork | — | 120×12 | no | primo piano |
-| `join_node` | Join | — | 120×12 | no | primo piano |
-| `action` | Azione | `Azione` | 190×70 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `initial_node` | Initial node | — | 34×34 | no | foreground |
+| `final_node` | Final node | — | 40×40 | no | foreground |
+| `interaction_use` | Interaction use | `ref: Interaction` | 240×100 | no | foreground |
+| `decision_node` | Decision | — | 70×70 | no | foreground |
+| `fork_node` | Fork | — | 120×12 | no | foreground |
+| `join_node` | Join | — | 120×12 | no | foreground |
+| `action` | Action | `Action` | 190×70 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `control_flow` | Flusso di controllo | — | sì |
+| `control_flow` | Control flow | — | yes |
 
-> **Sulla tela:** Nodi di controllo e `interaction_use` (riferimenti `ref: ...`), collegati da flussi di controllo con eventuali guardie `[condizione]`.
+> **On canvas:** Control nodes and `interaction_use` (`ref: ...` references), connected by control flows with optional guards `[condition]`.
 
-### Diagramma di timing (`timing`)
+### Timing diagram (`timing`)
 
-Linee temporali e stati nel tempo.
+Timing lifelines and states over time.
 
-Relazione predefinita nella palette: `timing_transition`.
+Default relationship in the palette: `timing_transition`.
 
-**Elementi**
+**Elements**
 
-| `kind` | Etichetta | Nome predefinito | Dimensioni predefinite | Compartimenti | Livello |
+| `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `timing_lifeline` | Linea temporale | `Linea` | 620×64 | no | sfondo |
-| `timing_state` | Stato nel tempo | `Stato` | 150×44 | no | primo piano |
-| `note` | Nota | `Nota` | 200×100 | no | primo piano |
+| `timing_lifeline` | Timing lifeline | `Line` | 620×64 | no | background |
+| `timing_state` | State over time | `State` | 150×44 | no | foreground |
+| `note` | Note | `Note` | 200×100 | no | foreground |
 
-**Relazioni**
+**Relationships**
 
-| `kind` | Etichetta | Etichetta predefinita | Auto-collegamento |
+| `kind` | Label | Default label | Self-connection |
 | --- | --- | --- | --- |
-| `timing_transition` | Transizione di stato | — | sì |
+| `timing_transition` | State transition | — | yes |
 
-> **Sulla tela:** Le lane (`timing_lifeline`) sono gli elementi di sfondo; ogni `timing_state` appartiene alla lane indicata da `parent` e è largo quanto la durata dello stato sull'asse del tempo.
+> **On canvas:** Lanes (`timing_lifeline`) are background elements; each `timing_state` belongs to the lane indicated by `parent` and is as wide as the state duration on the time axis.
 
-## Note su tela e export
+## Canvas and Export Notes
 
-- **Tela**: il rendering è SVG vettoriale con vista pan/zoom; gli elementi di sfondo (`system_boundary`, `partition`, `fragment`, `timing_lifeline`) sono disegnati sotto gli altri e sotto le relazioni; le etichette delle relazioni sono in un livello superiore per restare leggibili sopra le forme.
-- **Contenimento**: il campo `parent` di un elemento lo lega a un contenitore (confine, partizione, stato composto, frammento, lane temporale). Spostando il contenitore si spostano anche i figli.
-- **Frammenti combinati**: il diagramma di sequenza disegna il frammento con l'operatore scelto (`alt`, `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict`). Nell'export Mermaid/PlantUML il frammento è documentato come commento (`%% ...` / `' ...`) e i messaggi sono esportati in sequenza; non viene generato un blocco `alt ... end`.
-- **Diagrammi di sequenza**: l'ordine verticale dei messaggi dipende da `order` (0-based, crescente); in assenza di `order` vale l'ordine dell'array `relationships`. I messaggi di risposta usano la freccia tratteggiata, quelli asincroni la punta aperta, `create`/`destroy` hanno le etichette predefinite `«create»`/`«destroy»`.
-- **Diagrammi di timing**: gli stati sono rettangoli colorati lungo la lane; la larghezza rappresenta la durata. L'export PlantUML usa la sintassi `robust` + `@tempo ... is ...`, l'export Mermaid approssima con un flowchart.
-- **Diagrammi di attività e interaction overview**: i flussi di controllo sono frecce; le guardie sono etichette tra parentesi quadre (es. `[valido]`); il testo di un nodo decisione è il nome dell'elemento.
-- **Diagrammi di comunicazione**: ogni messaggio è una relazione `link` tra oggetti/attori con etichetta nel formato `N: messaggio` (il numero è `order + 1` se non specificato nel testo).
-- **Colori**: il campo `color` (esadecimale, es. `#6366f1`) tinta la forma; le esportazioni Mermaid/PlantUML applicano gli stessi colori dove supportato.
-- **Stereotipi**: mostrati come `«stereotipo»` sulla tela ed esportati come `<<stereotipo>>`.
+- **Canvas**: rendering is vector SVG with pan/zoom viewport; background elements (`system_boundary`, `partition`, `fragment`, `timing_lifeline`) are drawn below other elements and relationships; relationship labels live on a top layer so they stay readable above shapes.
+- **Containment**: an element's `parent` field binds it to a container (boundary, partition, composite state, fragment, timing lane). Moving the container also moves its children.
+- **Combined fragments**: sequence diagrams draw the fragment with the chosen operator (`alt`, `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict`). In Mermaid/PlantUML export the fragment is documented as a comment (`%% ...` / `' ...`) and messages are exported in sequence; no `alt ... end` block is generated.
+- **Sequence diagrams**: vertical message order depends on `order` (0-based, ascending); if `order` is missing, the order in the `relationships` array is used. Reply messages use a dashed arrow, asynchronous messages use an open arrowhead, and `create`/`destroy` use the default `«create»`/`«destroy»` labels.
+- **Timing diagrams**: states are colored rectangles along the lane; width represents duration. PlantUML export uses `robust` + `@time ... is ...` syntax; Mermaid export approximates it with a flowchart.
+- **Activity and interaction overview diagrams**: control flows are arrows; guards are labels in square brackets (e.g. `[valid]`); a decision node's text is the element name.
+- **Communication diagrams**: each message is a `link` relationship between objects/actors with a label in the `N: message` format (the number is `order + 1` when not specified in the text).
+- **Colors**: the `color` field (hex, e.g. `#6366f1`) tints the shape; Mermaid/PlantUML exports apply the same colors where supported.
+- **Stereotypes**: displayed as `«stereotype»` on the canvas and exported as `<<stereotype>>`.

@@ -73,7 +73,7 @@ pub struct DiagramDto {
 impl DiagramDto {
     pub fn into_domain(self) -> Result<Diagram, String> {
         let kind = DiagramKind::from_id(self.kind.trim())
-            .ok_or_else(|| format!("tipo di diagramma sconosciuto `{}`", self.kind))?;
+            .ok_or_else(|| format!("unknown diagram kind `{}`", self.kind))?;
         Ok(Diagram {
             id: self.id,
             title: self.title,

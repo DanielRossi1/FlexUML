@@ -1,12 +1,12 @@
 ---
 flexuml: 1
 type: state
-title: Ciclo di vita dell'ordine
+title: Order lifecycle
 ---
 
-# Ciclo di vita dell'ordine
+# Order lifecycle
 
-Stati e transizioni di un ordine, dal bozza alla consegna o all'annullamento.
+States and transitions of an order, from draft to delivery or cancellation.
 
 ```flexuml
 id: sample-state
@@ -20,39 +20,39 @@ elements:
   height: 32.0
 - id: draft
   kind: state
-  name: Bozza
+  name: Draft
   x: 150.0
   y: 105.0
   width: 200.0
   height: 92.0
 - id: confirmed
   kind: state
-  name: Confermato
+  name: Confirmed
   x: 500.0
   y: 105.0
   width: 200.0
   height: 92.0
   attributes:
-  - entry / riservaScorte()
+  - entry / reserveStock()
 - id: shipped
   kind: state
-  name: Spedito
+  name: Shipped
   x: 830.0
   y: 105.0
   width: 200.0
   height: 92.0
   attributes:
-  - do / traccia spedizione
+  - do / track shipment
 - id: delivered
   kind: state
-  name: Consegnato
+  name: Delivered
   x: 830.0
   y: 310.0
   width: 200.0
   height: 92.0
 - id: cancelled
   kind: state
-  name: Annullato
+  name: Cancelled
   x: 150.0
   y: 310.0
   width: 200.0
@@ -80,32 +80,32 @@ relationships:
   kind: transition
   from: draft
   to: confirmed
-  label: conferma [righe > 0]
+  label: confirm [lines > 0]
 - id: t3
   kind: transition
   from: confirmed
   to: shipped
-  label: spedisci()
+  label: ship()
 - id: t4
   kind: transition
   from: shipped
   to: delivered
-  label: consegna()
+  label: deliver()
 - id: t5
   kind: transition
   from: delivered
   to: end_ok
-  label: firmato
+  label: signed
 - id: t6
   kind: transition
   from: draft
   to: cancelled
-  label: annulla
+  label: cancel
 - id: t7
   kind: transition
   from: confirmed
   to: cancelled
-  label: annulla [non pagato]
+  label: cancel [unpaid]
 - id: t8
   kind: transition
   from: cancelled

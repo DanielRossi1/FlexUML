@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("Errore: {message}");
+            eprintln!("Error: {message}");
             ExitCode::FAILURE
         }
     }
@@ -40,16 +40,16 @@ fn main() -> ExitCode {
 
 fn usage() -> String {
     [
-        "FlexUML CLI — diagrammi UML in Markdown",
+        "FlexUML CLI — UML diagrams in Markdown",
         "",
-        "Uso:",
-        "  flexuml catalog [--out <file>]               Esporta il catalogo UML in JSON",
-        "  flexuml new <tipo> [--title <titolo>] [-o <file>] [--sample]",
-        "  flexuml validate <file.md>                   Valida un documento Markdown",
+        "Usage:",
+        "  flexuml catalog [--out <file>]               Export the UML catalog as JSON",
+        "  flexuml new <kind> [--title <title>] [-o <file>] [--sample]",
+        "  flexuml validate <file.md>                   Validate a Markdown document",
         "  flexuml export <file.md> --format <mermaid|plantuml> [-o <file>]",
-        "  flexuml examples <cartella>                  Crea i 14 diagrammi di esempio",
+        "  flexuml examples <directory>                 Create the 14 example diagrams",
         "",
-        "Tipi di diagramma: class, object, component, composite, package, deployment,",
+        "Diagram kinds: class, object, component, composite, package, deployment,",
         "profile, usecase, activity, state, sequence, communication,",
         "interaction-overview, timing",
     ]
@@ -71,7 +71,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "validate" => cmd_validate(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "examples" => cmd_examples(&args[1..]),
-        other => Err(format!("comando sconosciuto `{other}`\n\n{}", usage())),
+        other => Err(format!("unknown command `{other}`\n\n{}", usage())),
     }
 }
 
@@ -149,8 +149,8 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&catalog).map_err(|error| error.to_string())?;
     if let Some(out) = take_option(args, "--out") {
         std::fs::write(&out, format!("{text}\n"))
-            .map_err(|error| format!("impossibile scrivere `{out}`: {error}"))?;
-        println!("Catalogo scritto in {out}");
+            .map_err(|error| format!("cannot write `{out}`: {error}"))?;
+        println!("Catalog written to {out}");
     } else {
         println!("{text}");
     }
@@ -161,9 +161,9 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     let positional = positional(args, &["--title", "-o", "--format"]);
     let kind_id = positional
         .first()
-        .ok_or_else(|| "specifica il tipo di diagramma".to_owned())?;
-    let kind = DiagramKind::from_id(kind_id)
-        .ok_or_else(|| format!("tipo di diagramma sconosciuto `{kind_id}`"))?;
+        .ok_or_else(|| "specify the diagram kind".to_owned())?;
+    let kind =
+        DiagramKind::from_id(kind_id).ok_or_else(|| format!("unknown diagram kind `{kind_id}`"))?;
     let title = take_option(args, "--title");
     let use_sample = args.iter().any(|arg| arg == "--sample");
     let output = take_option(args, "-o").unwrap_or_else(|| format!("{kind_id}.md"));
@@ -178,7 +178,7 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     service()
         .save(&output, &diagram)
         .map_err(|error| error.to_string())?;
-    println!("Creato {output} ({})", diagram.kind.label());
+    println!("Created {output} ({})", diagram.kind.label());
     Ok(())
 }
 
@@ -186,10 +186,10 @@ fn cmd_validate(args: &[String]) -> Result<(), String> {
     let file = positional(args, &[])
         .first()
         .cloned()
-        .ok_or_else(|| "specifica il file Markdown".to_owned())?;
+        .ok_or_else(|| "specify the Markdown file".to_owned())?;
     let opened = service().open(&file).map_err(|error| error.to_string())?;
     println!(
-        "OK: {} — {} ({} elementi, {} relazioni)",
+        "OK: {} — {} ({} elements, {} relationships)",
         file,
         opened.diagram.title,
         opened.diagram.elements.len(),
@@ -203,17 +203,17 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let file = positional
         .first()
         .cloned()
-        .ok_or_else(|| "specifica il file Markdown".to_owned())?;
+        .ok_or_else(|| "specify the Markdown file".to_owned())?;
     let format_id = take_option(args, "--format").unwrap_or_else(|| "mermaid".to_owned());
-    let format = ExportFormat::from_id(&format_id)
-        .ok_or_else(|| format!("formato sconosciuto `{format_id}`"))?;
+    let format =
+        ExportFormat::from_id(&format_id).ok_or_else(|| format!("unknown format `{format_id}`"))?;
     let opened = service().open(&file).map_err(|error| error.to_string())?;
     let exported = service()
         .export(&opened.diagram, format)
         .map_err(|error| error.to_string())?;
     if let Some(out) = take_option(args, "-o") {
-        std::fs::write(&out, exported).map_err(|error| format!("impossibile scrivere `{out}`: {error}"))?;
-        println!("Esportato {out} ({})", format.label());
+        std::fs::write(&out, exported).map_err(|error| format!("cannot write `{out}`: {error}"))?;
+        println!("Exported {out} ({})", format.label());
     } else {
         print!("{exported}");
     }
@@ -224,8 +224,8 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
     let dir = positional(args, &[])
         .first()
         .cloned()
-        .ok_or_else(|| "specifica la cartella di destinazione".to_owned())?;
-    std::fs::create_dir_all(&dir).map_err(|error| format!("impossibile creare `{dir}`: {error}"))?;
+        .ok_or_else(|| "specify the destination directory".to_owned())?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("cannot create `{dir}`: {error}"))?;
     let service = service();
     for diagram in all_samples() {
         let path = PathBuf::from(&dir).join(format!("{}.md", diagram.id));
@@ -235,7 +235,7 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         println!("  {location}");
     }
-    println!("Creati 14 esempi in {dir}");
+    println!("Created 14 examples in {dir}");
     Ok(())
 }
 

@@ -1,68 +1,68 @@
 ---
 flexuml: 1
 type: usecase
-title: Piattaforma e-commerce
+title: E-commerce platform
 ---
 
-# Piattaforma e-commerce
+# E-commerce platform
 
-Attori e casi d'uso principali della piattaforma, con relazioni include ed extend.
+Main actors and use cases of the platform, with include and extend relationships.
 
 ```flexuml
 id: sample-usecase
 elements:
 - id: system
   kind: system_boundary
-  name: Piattaforma e-commerce
+  name: E-commerce platform
   x: 250.0
   y: 50.0
   width: 590.0
   height: 530.0
 - id: customer
   kind: actor
-  name: Cliente
+  name: Customer
   x: 55.0
   y: 160.0
   width: 90.0
   height: 120.0
 - id: admin
   kind: actor
-  name: Amministratore
+  name: Administrator
   x: 55.0
   y: 420.0
   width: 90.0
   height: 120.0
 - id: browse
   kind: use_case
-  name: Sfoglia catalogo
+  name: Browse catalog
   x: 330.0
   y: 100.0
   width: 200.0
   height: 84.0
 - id: cart
   kind: use_case
-  name: Gestisci carrello
+  name: Manage cart
   x: 330.0
   y: 235.0
   width: 200.0
   height: 84.0
 - id: order
   kind: use_case
-  name: Effettua ordine
+  name: Place order
   x: 580.0
   y: 235.0
   width: 200.0
   height: 84.0
 - id: pay
   kind: use_case
-  name: Paga ordine
+  name: Pay for order
   x: 580.0
   y: 380.0
   width: 200.0
   height: 84.0
 - id: manage
   kind: use_case
-  name: Gestisci prodotti
+  name: Manage products
   x: 330.0
   y: 430.0
   width: 200.0

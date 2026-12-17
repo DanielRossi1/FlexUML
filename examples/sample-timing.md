@@ -1,12 +1,12 @@
 ---
 flexuml: 1
 type: timing
-title: Latenza della richiesta
+title: Request latency
 ---
 
-# Latenza della richiesta
+# Request latency
 
-Diagramma di timing della richiesta: stati di Browser, Rete e Server lungo l'asse del tempo.
+Timing diagram of a request: Browser, Network and Server states along the time axis.
 
 ```flexuml
 id: sample-timing
@@ -20,7 +20,7 @@ elements:
   height: 64.0
 - id: network
   kind: timing_lifeline
-  name: Rete
+  name: Network
   x: 40.0
   y: 215.0
   width: 880.0
@@ -43,7 +43,7 @@ elements:
   parent: browser
 - id: b2
   kind: timing_state
-  name: attesa
+  name: waiting
   x: 360.0
   y: 90.0
   width: 320.0
@@ -70,7 +70,7 @@ elements:
   parent: network
 - id: n2
   kind: timing_state
-  name: trasferimento
+  name: transfer
   x: 410.0
   y: 225.0
   width: 230.0
@@ -97,7 +97,7 @@ elements:
   parent: server
 - id: s2
   kind: timing_state
-  name: elaborazione
+  name: processing
   x: 420.0
   y: 360.0
   width: 190.0

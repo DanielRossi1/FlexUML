@@ -1,89 +1,89 @@
 ---
 flexuml: 1
 type: object
-title: 'Ordine #1042'
+title: 'Order #1042'
 ---
 
-# Ordine #1042
+# Order #1042
 
-Istantanea degli oggetti coinvolti nell'ordine #1042 al termine del checkout.
+Snapshot of the objects involved in order #1042 at checkout completion.
 
 ```flexuml
 id: sample-object
 elements:
 - id: customer
   kind: object
-  name: 'cliente : Cliente'
+  name: 'customer : Customer'
   x: 70.0
   y: 160.0
   width: 230.0
   height: 140.0
   attributes:
-  - nome = "Giulia Rossi"
-  - email = "giulia@example.it"
+  - name = "Alice Johnson"
+  - email = "alice@example.com"
 - id: order
   kind: object
-  name: 'ordine : Ordine'
+  name: 'order : Order'
   x: 390.0
   y: 150.0
   width: 230.0
   height: 140.0
   attributes:
-  - numero = "1042"
-  - totale = 249,90 €
+  - number = "1042"
+  - total = "249.90 USD"
 - id: line1
   kind: object
-  name: 'riga1 : RigaOrdine'
+  name: 'line1 : OrderLine'
   x: 720.0
   y: 60.0
   width: 230.0
   height: 140.0
   attributes:
-  - quantita = 2
-  - titolo = "UML 2.5"
+  - quantity = 2
+  - title = "UML 2.5"
 - id: line2
   kind: object
-  name: 'riga2 : RigaOrdine'
+  name: 'line2 : OrderLine'
   x: 720.0
   y: 260.0
   width: 230.0
   height: 140.0
   attributes:
-  - quantita = 1
-  - titolo = "Cuffie"
+  - quantity = 1
+  - title = "Headphones"
 - id: payment
   kind: object
-  name: 'pagamento : PagamentoCarta'
+  name: 'payment : CardPayment'
   x: 710.0
   y: 460.0
   width: 230.0
   height: 140.0
   attributes:
-  - importo = 249,90 €
-  - esito = OK
+  - amount = "249.90 USD"
+  - result = OK
 relationships:
 - id: l1
   kind: link
   from: customer
   to: order
-  label: effettua
+  label: places
 - id: l2
   kind: link
   from: order
   to: line1
-  label: contiene
+  label: contains
   source_multiplicity: '1'
   target_multiplicity: '1'
 - id: l3
   kind: link
   from: order
   to: line2
-  label: contiene
+  label: contains
   source_multiplicity: '1'
   target_multiplicity: '1'
 - id: l4
   kind: link
   from: order
   to: payment
-  label: paga con
+  label: pays with
 ```

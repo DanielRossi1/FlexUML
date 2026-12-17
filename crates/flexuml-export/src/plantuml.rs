@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 
 use flexuml_domain::{Diagram, DiagramKind, Element, Relationship};
 
-use crate::util::{
-    non_empty, plantuml_label, plantuml_multiplicity, plantuml_text, IdAllocator,
-};
+use crate::util::{non_empty, plantuml_label, plantuml_multiplicity, plantuml_text, IdAllocator};
 
 pub fn export(diagram: &Diagram) -> String {
     let body = match diagram.kind {
@@ -225,18 +223,22 @@ fn component_like(diagram: &Diagram) -> String {
         let alias = ids.alias(&element.id, &element.name, element.kind.as_str());
         let kind = element.kind.as_str();
         let display = plantuml_text(&element.name);
-        let explicit = non_empty(&element.stereotype).map(|value| format!(" <<{}>>", plantuml_text(value))).unwrap_or_default();
+        let explicit = non_empty(&element.stereotype)
+            .map(|value| format!(" <<{}>>", plantuml_text(value)))
+            .unwrap_or_default();
         match kind {
             "component" => lines.push(format!("component \"{display}\" as {alias}{explicit}")),
             "provided_interface" => lines.push(format!("interface \"{display}\" as {alias}")),
-            "required_interface" => lines.push(format!("interface \"{display}\" as {alias} <<required>>")),
+            "required_interface" => {
+                lines.push(format!("interface \"{display}\" as {alias} <<required>>"))
+            }
             "port" => lines.push(format!("rectangle \"{display}\" as {alias} <<port>>")),
             "artifact" => lines.push(format!("artifact \"{display}\" as {alias}{explicit}")),
             "node" => lines.push(format!("node \"{display}\" as {alias}{explicit}")),
             "device" => lines.push(format!("node \"{display}\" as {alias} <<device>>")),
-            "execution_environment" => {
-                lines.push(format!("node \"{display}\" as {alias} <<executionEnvironment>>"))
-            }
+            "execution_environment" => lines.push(format!(
+                "node \"{display}\" as {alias} <<executionEnvironment>>"
+            )),
             "package" => lines.push(format!("package \"{display}\" as {alias} {{}}")),
             "structured_classifier" => {
                 let header = format!("class \"{display}\" as {alias} <<structuredClassifier>>");
@@ -256,7 +258,8 @@ fn component_like(diagram: &Diagram) -> String {
     }
 
     for relationship in &diagram.relationships {
-        if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str())) {
+        if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str()))
+        {
             lines.push(line);
         }
     }
@@ -302,7 +305,9 @@ fn usecase(diagram: &Diagram) -> String {
         let display = plantuml_text(&element.name);
         match element.kind.as_str() {
             "actor" => lines.push(format!("actor \"{display}\" as {alias}")),
-            "use_case" if boundary.is_none() => lines.push(format!("usecase \"{display}\" as {alias}")),
+            "use_case" if boundary.is_none() => {
+                lines.push(format!("usecase \"{display}\" as {alias}"))
+            }
             "system_boundary" if Some(&element.id) != boundary.map(|item| &item.id) => {
                 lines.push(format!("rectangle \"{display}\" as {alias}"));
             }
@@ -312,7 +317,8 @@ fn usecase(diagram: &Diagram) -> String {
     }
 
     for relationship in &diagram.relationships {
-        if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str())) {
+        if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str()))
+        {
             lines.push(line);
         }
     }
@@ -334,7 +340,11 @@ fn activity_node(element: &Element, alias: &str) -> String {
         "final_node" | "final_state" => format!("circle \"◉\" as {alias}"),
         "flow_final_node" => format!("circle \"✕\" as {alias}"),
         "decision_node" | "merge_node" => {
-            let label = if display.is_empty() { "◆".to_owned() } else { display };
+            let label = if display.is_empty() {
+                "◆".to_owned()
+            } else {
+                display
+            };
             format!("hexagon \"{label}\" as {alias} <<decision>>")
         }
         "fork_node" | "join_node" => format!("rectangle \"━━━\" as {alias} <<fork>>"),
@@ -405,13 +415,21 @@ fn state_machine(diagram: &Diagram) -> String {
         match kind {
             "initial_pseudo" | "final_state" => {}
             "choice_pseudo" => {
-                let label = if display.is_empty() { "choice".to_owned() } else { display };
+                let label = if display.is_empty() {
+                    "choice".to_owned()
+                } else {
+                    display
+                };
                 lines.push(format!("state \"{label}\" as {alias} <<choice>>"));
             }
             "fork_bar" => lines.push(format!("state \"fork\" as {alias} <<fork>>")),
             "join_bar" => lines.push(format!("state \"join\" as {alias} <<join>>")),
             "history_pseudo" => {
-                let label = if display.is_empty() { "H".to_owned() } else { display };
+                let label = if display.is_empty() {
+                    "H".to_owned()
+                } else {
+                    display
+                };
                 lines.push(format!("state \"{label}\" as {alias} <<history>>"));
             }
             "note" => lines.push(format!("note \"{display}\" as {alias}")),
@@ -518,7 +536,7 @@ fn sequence(diagram: &Diagram) -> String {
                     .map(String::as_str)
                     .unwrap_or("alt");
                 lines.push(format!(
-                    "' frammento combinato [{operator}] {}",
+                    "' combined fragment [{operator}] {}",
                     plantuml_text(&element.name)
                 ));
             }
@@ -529,7 +547,7 @@ fn sequence(diagram: &Diagram) -> String {
                         plantuml_label(&element.name)
                     ));
                 } else {
-                    lines.push(format!("' nota: {}", plantuml_text(&element.name)));
+                    lines.push(format!("' note: {}", plantuml_text(&element.name)));
                 }
             }
             _ => {}
@@ -540,7 +558,8 @@ fn sequence(diagram: &Diagram) -> String {
         if !relationship.kind.as_str().starts_with("message_") {
             continue;
         }
-        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to)) else {
+        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
+        else {
             continue;
         };
         let arrow = match relationship.kind.as_str() {
@@ -550,7 +569,7 @@ fn sequence(diagram: &Diagram) -> String {
         };
         let mut label = effective_label(relationship);
         if label.is_empty() {
-            label = "messaggio".to_owned();
+            label = "message".to_owned();
         }
         lines.push(format!("{from} {arrow} {to} : {}", plantuml_label(&label)));
     }
@@ -578,7 +597,8 @@ fn communication(diagram: &Diagram) -> String {
         }
     }
     for relationship in &diagram.relationships {
-        if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str())) {
+        if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str()))
+        {
             lines.push(line);
         }
     }
@@ -592,7 +612,7 @@ fn communication(diagram: &Diagram) -> String {
 fn timing_state_label(raw: &str) -> String {
     let trimmed = plantuml_text(raw);
     if trimmed.is_empty() {
-        return "Stato".to_owned();
+        return "State".to_owned();
     }
     let simple = trimmed
         .chars()
@@ -624,7 +644,7 @@ fn timing(diagram: &Diagram) -> String {
     }
     for element in &diagram.elements {
         if element.kind.as_str() == "note" {
-            lines.push(format!("' nota: {}", plantuml_text(&element.name)));
+            lines.push(format!("' note: {}", plantuml_text(&element.name)));
         }
     }
 
@@ -648,18 +668,17 @@ fn timing(diagram: &Diagram) -> String {
                 if lanes.len() == 1 {
                     lanes.first().copied()
                 } else {
-                    lanes
-                        .iter()
-                        .copied()
-                        .min_by(|a, b| {
-                            let da = (element.y - a.y).abs();
-                            let db = (element.y - b.y).abs();
-                            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                        })
+                    lanes.iter().copied().min_by(|a, b| {
+                        let da = (element.y - a.y).abs();
+                        let db = (element.y - b.y).abs();
+                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    })
                 }
             });
         let Some(lane) = lane else { continue };
-        let Some(lane_alias) = ids.get(&lane.id) else { continue };
+        let Some(lane_alias) = ids.get(&lane.id) else {
+            continue;
+        };
         let time = element.x.round().max(0.0) as i64;
         events
             .entry(time)

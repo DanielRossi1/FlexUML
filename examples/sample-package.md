@@ -1,68 +1,68 @@
 ---
 flexuml: 1
 type: package
-title: Organizzazione dei pacchetti
+title: Package organization
 ---
 
-# Organizzazione dei pacchetti
+# Package organization
 
-Suddivisione in pacchetti dell'applicazione e dipendenze tra presentazione, dominio e infrastruttura.
+Application package breakdown and dependencies between presentation, domain and infrastructure.
 
 ```flexuml
 id: sample-package
 elements:
 - id: ui
   kind: package
-  name: presentazione
+  name: presentation
   x: 60.0
   y: 80.0
   width: 200.0
   height: 120.0
 - id: domain
   kind: package
-  name: dominio
+  name: domain
   x: 390.0
   y: 80.0
   width: 200.0
   height: 120.0
 - id: infra
   kind: package
-  name: infrastruttura
+  name: infrastructure
   x: 720.0
   y: 80.0
   width: 200.0
   height: 120.0
 - id: customer
   kind: class
-  name: Cliente
+  name: Customer
   x: 40.0
   y: 340.0
   width: 230.0
   height: 150.0
   attributes:
-  - '+ nome: String'
+  - '+ name: String'
 - id: order
   kind: class
-  name: Ordine
+  name: Order
   x: 370.0
   y: 340.0
   width: 230.0
   height: 150.0
   attributes:
   - '+ id: UUID'
-  - '+ totale: Denaro'
+  - '+ total: Money'
 - id: repo
   kind: class
-  name: OrdineRepository
+  name: OrderRepository
   x: 700.0
   y: 340.0
   width: 230.0
   height: 150.0
   attributes:
-  - '- db: Connessione'
+  - '- db: Connection'
   methods:
-  - '+ salva(o: Ordine): void'
-  - '+ trova(id: UUID): Ordine'
+  - '+ save(o: Order): void'
+  - '+ find(id: UUID): Order'
 relationships:
 - id: d1
   kind: dependency
@@ -77,14 +77,14 @@ relationships:
   kind: association
   from: order
   to: customer
-  label: appartiene a
+  label: belongs to
   source_multiplicity: 0..*
   target_multiplicity: '1'
 - id: d4
   kind: dependency
   from: repo
   to: order
-  label: gestisce
+  label: manages
 - id: d5
   kind: realization
   from: infra

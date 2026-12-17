@@ -1,112 +1,124 @@
 # FlexUML
 
-**Sketch UML 2.5 desktop, salvati in Markdown.**
+**Desktop UML 2.5 sketches, saved as Markdown.**
 
-FlexUML è un'applicazione desktop cross-platform (Linux, Windows, macOS) per disegnare tutti i **14 diagrammi UML 2.5** su una tela drag & drop moderna. Ogni diagramma vive in un file `.md` leggibile e modificabile a mano: il Markdown e la tela sono sincronizzati in modo **bidirezionale**.
+FlexUML is a cross-platform desktop application (Linux, Windows, macOS) for drawing all **14 UML 2.5 diagram types** on a modern drag-and-drop canvas. Every diagram lives in a readable `.md` file that you can edit by hand: the Markdown source and the canvas stay in **two-way sync**.
 
-![Editor di FlexUML](docs/assets/editor-dark.png)
+![FlexUML editor](docs/assets/editor-dark.png)
 
-## Caratteristiche
+## Features
 
-- **14 tipi di diagramma UML 2.5**: classi, oggetti, componenti, struttura composita, pacchetti, deployment, profili, casi d'uso, attività, macchina a stati, sequenza, comunicazione, panoramica delle interazioni, timing.
-- **Catalogo UML completo**: 52 elementi e 29 relazioni, con forme, default, palette e validazione generati da un'unica fonte di verità nel dominio.
-- **Tela interattiva**: trascinamento dalla palette o sulla tela, spostamento, ridimensionamento, connessioni da porta o click-click, pan/zoom, adattamento alla vista, selezione con inspector contestuale, annulla/ripristina, copia/duplica/elimina.
-- **Markdown bidirezionale**: frontmatter YAML + descrizione Markdown + blocco ```` ```flexuml ```` con il modello completo (elementi, relazioni, posizioni, stili). Modifichi il file a mano e lo riapri, oppure incolli Markdown nella scheda **Markdown** dell'inspector e lo applichi alla tela.
-- **Export Mermaid e PlantUML** per tutti i 14 tipi, con anteprima, copia negli appunti e salvataggio su file.
-- **Tema chiaro e scuro**, schermata di benvenuto con 14 miniature e documenti recenti, esempi completi integrati, messaggi ed errori in italiano.
-- **Architettura esagonale**: dominio puro senza dipendenze, porte e adapter, composition root unico; la stessa logica è pilotata dalla GUI Tauri e da una CLI.
+- **All 14 UML 2.5 diagram types**: class, object, component, composite structure, package, deployment, profile, use case, activity, state machine, sequence, communication, interaction overview, and timing.
+- **Complete UML catalog**: 52 elements and 29 relationships, with shapes, defaults, palette entries, and validation generated from a single source of truth in the domain.
+- **Interactive canvas**: drag from the palette or onto the canvas, move and resize elements, connect via ports or click-click, pan and zoom, fit to view, contextual inspector, undo/redo, duplicate, and delete.
+- **Two-way Markdown**: YAML front matter, a free-form Markdown description, and a ```` ```flexuml ```` block containing the full model (elements, relationships, positions, styles). Edit the file by hand and reopen it, or paste Markdown into the inspector's **Markdown** tab and apply it to the canvas.
+- **Mermaid and PlantUML export** for all 14 diagram types, with live preview, clipboard copy, and save to file.
+- **Light and dark themes**, a welcome screen with 14 thumbnails and recent documents, built-in complete examples, and English UI and error messages.
+- **Hexagonal architecture**: a pure domain with no dependencies, driving and driven ports, and a composition root per executable; the same use cases drive both the Tauri GUI and the CLI.
 
-## Requisiti
+## Requirements
 
-- **Rust** stable (≥ 1.77.2, richiesto da Tauri 2) con Cargo.
-- Nessun Node.js o npm: il frontend è statico (HTML/CSS/moduli ES) e viene servito da Tauri.
-- Dipendenze di sistema per Tauri 2:
-  - **Linux (Debian/Ubuntu)**: `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
-  - **Linux (Fedora)**: `sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel` e `sudo dnf group install "c-development"`
+- **Rust** stable (≥ 1.77.2, required by Tauri 2) with Cargo.
+- No Node.js or npm: the frontend is static (HTML, CSS, and ES modules) and is served directly by Tauri.
+- System dependencies for Tauri 2:
+  - **Linux (Debian/Ubuntu)**: `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
+  - **Linux (Fedora)**: `sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel` and `sudo dnf group install "c-development"`
   - **Linux (Arch)**: `sudo pacman -S --needed base-devel webkit2gtk-4.1 curl wget file openssl libappindicator-gtk3 librsvg`
-  - **Windows**: Microsoft C++ Build Tools, toolchain Rust MSVC; WebView2 è già presente su Windows 10/11.
+  - **Windows**: Microsoft C++ Build Tools and the Rust MSVC toolchain; WebView2 is already available on Windows 10/11.
   - **macOS**: Xcode Command Line Tools.
 
-## Avvio rapido
+## Quick Start
 
 ```bash
-# Avvia l'app desktop (debug)
+# Run the desktop app in debug mode
 cargo run -p flexuml-desktop
 
-# Compila il binario ottimizzato: target/release/flexuml-desktop
+# Build an optimized binary: target/release/flexuml-desktop
 cargo build --release -p flexuml-desktop
 ```
 
-All'avvio si apre la schermata di benvenuto: scegli uno dei 14 diagrammi per partire da zero oppure apri un file `.md`. Ogni scheda della schermata di benvenuto ha anche un esempio completo precaricato, personalizzabile e salvabile.
+The app opens on the welcome screen: pick one of the 14 diagram types to start from scratch or open an existing `.md` file. Every card also includes a complete example that you can customize and save.
 
-![Schermata di benvenuto con i 14 diagrammi](docs/assets/welcome.png)
+![Welcome screen with the 14 diagram types](docs/assets/welcome.png)
 
-Per generare gli installer (`.deb`/`.rpm`/`.AppImage`, `.msi`, `.dmg`) installa la CLI di Tauri e abilita il bundling in `crates/flexuml-desktop/tauri.conf.json` (`"bundle": { "active": true, ... }`), poi esegui:
+### Installers and Bundles
+
+Bundling is enabled in `crates/flexuml-desktop/tauri.conf.json`. To produce local installers (`.deb`/`.rpm`/`.AppImage`, `.msi`/NSIS `.exe`, `.dmg`/`.app`), install the Tauri CLI and run:
 
 ```bash
-cargo install tauri-cli --version "^2"
+cargo install tauri-cli --version "^2" --locked
 cargo tauri build
 ```
 
-> Le icone multipiattaforma sono già in `crates/flexuml-desktop/icons/` (PNG, `.ico`, `.icns`); `bundle.active` è `false` di default per permettere build con il solo Cargo.
+Cross-platform packaging is automated in GitHub Actions:
 
-## Uso dell'interfaccia
+- **CI** (`.github/workflows/ci.yml`) runs `cargo clippy`, `cargo test`, and release builds for the CLI and desktop app on Linux, Windows, and macOS, and validates all bundled examples with the CLI.
+- **Release** (`.github/workflows/release.yml`) runs on manual dispatch and on tags matching `v*`. It builds:
+  - **Linux**: `.deb` and `.AppImage`;
+  - **Windows**: standalone `.exe`, NSIS installer `.exe`, and `.msi`;
+  - **macOS**: universal `.dmg` and zipped `.app`.
+  
+  Build artifacts are uploaded to the workflow run; on a version tag they are also attached to the GitHub release.
 
-| Azione | Come |
+The cross-platform icons are already in `crates/flexuml-desktop/icons/` (PNG, `.ico`, `.icns`).
+
+## Using the Interface
+
+| Action | How |
 | --- | --- |
-| Aggiungere un elemento | Clicca una voce nella palette **Elementi** oppure trascinala sulla tela |
-| Spostare / ridimensionare | Trascina l'elemento / trascina una delle 8 maniglie di selezione |
-| Creare una relazione | Scegli il tipo nella palette **Relazioni**, poi seleziona sorgente e destinazione (oppure trascina da una porta dell'elemento selezionato verso un altro elemento) |
-| Modificare le proprietà | Seleziona un elemento o una relazione: l'inspector mostra nome, stereotipo, attributi/metodi, colore, contenitore, molteplicità, etichetta, ordine… |
-| Modificare il Markdown | Scheda **Markdown** → modifica il testo → **Applica** (o **Rigenera** per riscrivere il testo dal modello) |
-| Esportare | Pulsante **Esporta** o `Ctrl+E`: anteprima Mermaid/PlantUML, copia o salva file |
-| Spostare la tela | Trascina lo sfondo vuoto, oppure `Spazio` + trascina, oppure tasto centrale |
-| Zoom | `Ctrl` + rotella, pulsanti `−` / `+`, `Ctrl+0` per adattare alla tela |
+| Add an element | Click an entry in the **Elements** palette or drag it onto the canvas |
+| Move / resize | Drag the element / drag one of the 8 selection handles |
+| Create a relationship | Pick a type in the **Relationships** palette, then click the source and target elements (or drag from a port on the selected element to another element) |
+| Edit properties | Select an element or relationship: the inspector shows name, stereotype, attributes/methods, color, container, multiplicity, label, order, and more |
+| Edit Markdown | **Markdown** tab → edit the text → **Apply** (or **Regenerate** to rewrite it from the model) |
+| Export | **Export** button or `Ctrl+E`: Mermaid/PlantUML preview, copy, or save to file |
+| Pan the canvas | Drag the empty background, use `Space` + drag, or use the middle mouse button |
+| Zoom | `Ctrl` + wheel, `−` / `+` buttons, or `Ctrl+0` to fit the view |
 
-### Scorciatoie da tastiera
+### Keyboard Shortcuts
 
-| Scorciatoia | Azione |
+| Shortcut | Action |
 | --- | --- |
-| `Ctrl+S` / `Ctrl+Shift+S` | Salva / Salva con nome |
-| `Ctrl+O` | Apri file `.md` |
-| `Ctrl+N` | Nuovo diagramma |
-| `Ctrl+E` | Esporta |
-| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Annulla / Ripristina |
-| `Ctrl+D` | Duplica selezione |
-| `Canc` / `Backspace` | Elimina selezione |
-| `Esc` | Annulla la modalità connessione / deseleziona |
-| Frecce (con `Shift`: 10 px) | Sposta l'elemento selezionato di 1 px |
-| `Ctrl+0`, `Ctrl++`, `Ctrl+-` | Adatta alla tela, zoom avanti, zoom indietro |
-| `Spazio` + trascina | Pan della tela |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
+| `Ctrl+O` | Open `.md` file |
+| `Ctrl+N` | New diagram |
+| `Ctrl+E` | Export |
+| `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+D` | Duplicate selection |
+| `Del` / `Backspace` | Delete selection |
+| `Esc` | Cancel connection mode / clear selection |
+| Arrow keys (`Shift`: 10 px) | Move selected element by 1 px |
+| `Ctrl+0`, `Ctrl++`, `Ctrl+-` | Fit to canvas, zoom in, zoom out |
+| `Space` + drag | Pan the canvas |
 
-## Formato Markdown
+## Markdown Format
 
-Ogni documento è Markdown con frontmatter YAML, descrizione libera e un blocco `flexuml` in YAML:
+Each document is Markdown with YAML front matter, a free-form description, and a `flexuml` YAML block:
 
 ````markdown
 ---
 flexuml: 1
 type: usecase
-title: Acquisti online
+title: Online shopping
 ---
 
-# Acquisti online
+# Online shopping
 
-Descrizione libera in Markdown.
+Free-form description in Markdown.
 
 ```flexuml
 id: hand-made
 elements:
-  - id: cliente
+  - id: customer
     kind: actor
-    name: Cliente
+    name: Customer
     x: 40
     y: 120
     width: 90
     height: 120
-  - id: acquista
+  - id: buy
     kind: use_case
-    name: Acquista
+    name: Buy
     x: 320
     y: 130
     width: 200
@@ -114,70 +126,72 @@ elements:
 relationships:
   - id: r1
     kind: association
-    from: cliente
-    to: acquista
+    from: customer
+    to: buy
 ```
 ````
 
-Il parser è tollerante (interi o decimali, scalari tra virgolette o no, CRLF/BOM, campi opzionali omessi) e la validazione del dominio garantisce che il diagramma sia coerente. Specifica completa: [docs/markdown-format.md](docs/markdown-format.md).
+The parser is tolerant (integers or decimals, quoted or unquoted scalars, CRLF/BOM, omitted optional fields) and domain validation ensures the diagram stays consistent. Full specification: [docs/markdown-format.md](docs/markdown-format.md).
 
-Tutti i 14 esempi pronti sono nella cartella [`examples/`](examples/).
+All 14 ready-to-use examples live in [`examples/`](examples/).
 
 ## CLI
 
-Il crate `flexuml-cli` usa gli stessi casi d'uso e gli stessi adapter della GUI:
+The `flexuml-cli` crate uses the same use cases and adapters as the GUI:
 
 ```bash
 cargo run -p flexuml-cli -- help
 cargo run -p flexuml-cli -- new sequence --title "Checkout" -o checkout.md
-cargo run -p flexuml-cli -- new class --sample -o esempio.md
+cargo run -p flexuml-cli -- new class --sample -o example.md
 cargo run -p flexuml-cli -- validate examples/sample-class.md
-cargo run -p flexuml-cli -- export examples/sample-class.md --format mermaid -o classe.mmd
-cargo run -p flexuml-cli -- export examples/sample-class.md --format plantuml -o classe.puml
-cargo run -p flexuml-cli -- examples examples            # rigenera i 14 esempi
+cargo run -p flexuml-cli -- export examples/sample-class.md --format mermaid -o class.mmd
+cargo run -p flexuml-cli -- export examples/sample-class.md --format plantuml -o class.puml
+cargo run -p flexuml-cli -- examples examples
 cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
 ```
 
-## Architettura
+## Architecture
 
-FlexUML è organizzato secondo l'**Hexagonal Architecture (Ports & Adapters)**:
+FlexUML follows **Hexagonal Architecture (Ports & Adapters)**:
 
-- `flexuml-domain` — modello UML, catalogo, validazione. **Zero dipendenze.**
-- `flexuml-application` — porta driving `DiagramUseCases`, porte driven `MarkdownCodec`, `DocumentStore`, `DiagramExporter`, servizio `DiagramService`.
-- `flexuml-markdown`, `flexuml-storage`, `flexuml-export` — adapter driven (codec canonico, filesystem, export Mermaid/PlantUML).
-- `flexuml-samples` — i 14 esempi.
-- `flexuml-desktop` — adapter driving Tauri, composition root e frontend statico in `crates/flexuml-desktop/ui/`.
-- `flexuml-cli` — adapter driving da terminale e secondo composition root.
+- `flexuml-domain` — UML model, catalog, validation. **Zero dependencies.**
+- `flexuml-application` — driving port `DiagramUseCases`, driven ports `MarkdownCodec`, `DocumentStore`, `DiagramExporter`, and the `DiagramService`.
+- `flexuml-markdown`, `flexuml-storage`, `flexuml-export` — driven adapters (canonical codec, filesystem, Mermaid/PlantUML exporters).
+- `flexuml-samples` — the 14 built-in examples.
+- `flexuml-desktop` — Tauri driving adapter, composition root, and static frontend in `crates/flexuml-desktop/ui/`.
+- `flexuml-cli` — terminal driving adapter and second composition root.
 
-Dettagli, diagramma delle dipendenze, tabella delle porte, flussi e guida all'estensione: [docs/architecture.md](docs/architecture.md). Copertura UML ed export: [docs/uml-support.md](docs/uml-support.md).
+See [docs/architecture.md](docs/architecture.md) for dependency diagrams, the port table, flows, and extension guide, and [docs/uml-support.md](docs/uml-support.md) for UML coverage and export details.
 
-## Struttura del repository
+## Repository Layout
 
 ```
 crates/
-  flexuml-domain/       dominio puro: catalogo, modello, validazione
-  flexuml-application/  porte e servizio applicativo
-  flexuml-markdown/     codec FlexUML Markdown (bidirezionale)
-  flexuml-storage/      store su filesystem
-  flexuml-export/       exporter Mermaid e PlantUML
-  flexuml-samples/      14 diagrammi di esempio
+  flexuml-domain/       pure domain: catalog, model, validation
+  flexuml-application/  ports and application service
+  flexuml-markdown/     FlexUML Markdown codec (two-way)
+  flexuml-storage/      filesystem store
+  flexuml-export/       Mermaid and PlantUML exporters
+  flexuml-samples/      14 example diagrams
   flexuml-cli/          CLI
-  flexuml-desktop/      app Tauri (backend Rust + ui/ statica)
+  flexuml-desktop/      Tauri app (Rust backend + static ui/)
 docs/
-  architecture.md       architettura esagonale e guida all'estensione
-  markdown-format.md    specifica del formato FlexUML Markdown
-  uml-support.md        elementi, relazioni ed export per i 14 diagrammi
-examples/               14 file Markdown di esempio
+  architecture.md       hexagonal architecture and extension guide
+  markdown-format.md    FlexUML Markdown specification
+  uml-support.md        elements, relationships, and exports for the 14 diagrams
+examples/               14 sample Markdown files
+.github/workflows/      CI and multi-platform release pipelines
 ```
 
-## Test
+## Testing
 
 ```bash
 cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-I test coprono dominio, servizio applicativo (con fake in-memory), codec Markdown (round-trip, CRLF/BOM, file manoscritti, errori), exporter (tutti i 14 tipi), storage ed esempi.
+Tests cover the domain, the application service (with in-memory fakes), the Markdown codec (round-trip, CRLF/BOM, hand-written files, errors), the exporters (all 14 diagram types), storage, and the built-in examples.
 
-## Licenza
+## License
 
-MIT.
+MIT — see [LICENSE](LICENSE).

@@ -24,16 +24,16 @@ impl fmt::Display for AppError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AppError::Validation(issues) => {
-                write!(f, "Diagramma non valido:")?;
+                write!(f, "Invalid diagram:")?;
                 for issue in issues {
                     write!(f, "\n  • {issue}")?;
                 }
                 Ok(())
             }
-            AppError::Codec(message) => write!(f, "Markdown non valido: {message}"),
-            AppError::Storage(message) => write!(f, "Errore di salvataggio: {message}"),
-            AppError::Export(message) => write!(f, "Errore di esportazione: {message}"),
-            AppError::InvalidInput(message) => write!(f, "Input non valido: {message}"),
+            AppError::Codec(message) => write!(f, "Invalid Markdown: {message}"),
+            AppError::Storage(message) => write!(f, "Save error: {message}"),
+            AppError::Export(message) => write!(f, "Export error: {message}"),
+            AppError::InvalidInput(message) => write!(f, "Invalid input: {message}"),
         }
     }
 }
@@ -120,8 +120,11 @@ pub struct SavedExport {
 
 /// Driving port: everything the outside world can ask FlexUML to do.
 pub trait DiagramUseCases: Send + Sync {
-    fn new_diagram(&self, kind: flexuml_domain::DiagramKind, title: Option<String>)
-        -> Result<Diagram, AppError>;
+    fn new_diagram(
+        &self,
+        kind: flexuml_domain::DiagramKind,
+        title: Option<String>,
+    ) -> Result<Diagram, AppError>;
     fn validate(&self, diagram: &Diagram) -> Result<(), AppError>;
     fn encode_markdown(&self, diagram: &Diagram) -> Result<String, AppError>;
     fn parse_markdown(&self, markdown: &str) -> Result<Diagram, AppError>;

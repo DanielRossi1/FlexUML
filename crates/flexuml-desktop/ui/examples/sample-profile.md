@@ -1,12 +1,12 @@
 ---
 flexuml: 1
 type: profile
-title: Profilo «Web Application»
+title: «Web Application» profile
 ---
 
-# Profilo «Web Application»
+# «Web Application» profile
 
-Profilo UML che introduce gli stereotipi Controller e Service per classi web.
+UML profile introducing the Controller and Service stereotypes for web classes.
 
 ```flexuml
 id: sample-profile
@@ -36,7 +36,7 @@ elements:
   width: 230.0
   height: 140.0
   attributes:
-  - '+ transazionale: bool'
+  - '+ transactional: bool'
 - id: metaclass
   kind: metaclass
   name: Class
@@ -45,19 +45,19 @@ elements:
   width: 220.0
   height: 120.0
   attributes:
-  - '+ nome: String'
+  - '+ name: String'
 - id: order_controller
   kind: class
-  name: OrdineController
+  name: OrderController
   x: 65.0
   y: 370.0
   width: 230.0
   height: 150.0
   stereotype: Controller
   attributes:
-  - '- repo: OrdineRepository'
+  - '- repo: OrderRepository'
   methods:
-  - '+ lista(): List<Ordine>'
+  - '+ list(): List<Order>'
 relationships:
 - id: e1
   kind: extension
@@ -71,7 +71,7 @@ relationships:
   kind: extension
   from: profile
   to: controller
-  label: definisce
+  label: defines
 - id: e4
   kind: dependency
   from: order_controller

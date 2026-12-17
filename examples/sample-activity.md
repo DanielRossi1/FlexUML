@@ -1,19 +1,19 @@
 ---
 flexuml: 1
 type: activity
-title: Elaborazione ordine
+title: Order processing
 ---
 
-# Elaborazione ordine
+# Order processing
 
-Flusso di attività per la validazione e la conferma di un ordine, con decisione e nodi finali.
+Activity flow for validating and confirming an order, with decision and final nodes.
 
 ```flexuml
 id: sample-activity
 elements:
 - id: partition
   kind: partition
-  name: Gestione ordine
+  name: Order management
   x: 40.0
   y: 30.0
   width: 920.0
@@ -27,14 +27,14 @@ elements:
   height: 34.0
 - id: receive
   kind: action
-  name: Ricevi ordine
+  name: Receive order
   x: 395.0
   y: 155.0
   width: 190.0
   height: 70.0
 - id: validate
   kind: action
-  name: Valida dati
+  name: Validate data
   x: 395.0
   y: 270.0
   width: 190.0
@@ -48,14 +48,14 @@ elements:
   height: 70.0
 - id: confirm
   kind: action
-  name: Conferma ordine
+  name: Confirm order
   x: 170.0
   y: 510.0
   width: 190.0
   height: 70.0
 - id: notify
   kind: send_signal
-  name: Notifica errore
+  name: Notify error
   x: 620.0
   y: 510.0
   width: 190.0
@@ -91,12 +91,12 @@ relationships:
   kind: flow
   from: decision
   to: confirm
-  label: '[valido]'
+  label: '[valid]'
 - id: f5
   kind: flow
   from: decision
   to: notify
-  label: '[non valido]'
+  label: '[invalid]'
 - id: f6
   kind: flow
   from: confirm

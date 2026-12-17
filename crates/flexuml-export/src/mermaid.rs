@@ -108,7 +108,10 @@ fn export_class_family(diagram: &Diagram, family: Family) -> String {
 
         let header = if let Some(stereotype) = &stereotype {
             if needs_alias {
-                format!("class {alias}[\"{display}\"] {{\n    <<{}>>\n", mermaid_text(stereotype))
+                format!(
+                    "class {alias}[\"{display}\"] {{\n    <<{}>>\n",
+                    mermaid_text(stereotype)
+                )
             } else {
                 format!("class {alias} {{\n    <<{}>>\n", mermaid_text(stereotype))
             }
@@ -135,7 +138,8 @@ fn export_class_family(diagram: &Diagram, family: Family) -> String {
     }
 
     for relationship in &diagram.relationships {
-        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to)) else {
+        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
+        else {
             continue;
         };
         let arrow = class_arrow(relationship.kind.as_str());
@@ -192,9 +196,9 @@ fn export_sequence(diagram: &Diagram) -> String {
         let display = mermaid_text(&element.name);
         match element.kind.as_str() {
             "actor_lifeline" => out.push_str(&format!("    actor {alias} as {display}\n")),
-            "boundary_lifeline" => {
-                out.push_str(&format!("    participant {alias} as «boundary» {display}\n"))
-            }
+            "boundary_lifeline" => out.push_str(&format!(
+                "    participant {alias} as «boundary» {display}\n"
+            )),
             "control_lifeline" => {
                 out.push_str(&format!("    participant {alias} as «control» {display}\n"))
             }
@@ -215,15 +219,13 @@ fn export_sequence(diagram: &Diagram) -> String {
                     .unwrap_or("alt");
                 let guard = mermaid_text(&element.name);
                 if guard.is_empty() {
-                    out.push_str(&format!("    %% frammento combinato [{operator}]\n"));
+                    out.push_str(&format!("    %% combined fragment [{operator}]\n"));
                 } else {
-                    out.push_str(&format!(
-                        "    %% frammento combinato [{operator}] {guard}\n"
-                    ));
+                    out.push_str(&format!("    %% combined fragment [{operator}] {guard}\n"));
                 }
             }
             "note" => {
-                out.push_str(&format!("    %% nota: {}\n", mermaid_text(&element.name)));
+                out.push_str(&format!("    %% note: {}\n", mermaid_text(&element.name)));
             }
             _ => {}
         }
@@ -241,7 +243,8 @@ fn export_sequence(diagram: &Diagram) -> String {
         if !relationship.kind.as_str().starts_with("message_") {
             continue;
         }
-        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to)) else {
+        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
+        else {
             continue;
         };
         let arrow = match relationship.kind.as_str() {
@@ -334,7 +337,8 @@ fn export_state(diagram: &Diagram) -> String {
         if relationship.kind.as_str() != "transition" {
             continue;
         }
-        let (Some(from), Some(to)) = (endpoint(&relationship.from), endpoint(&relationship.to)) else {
+        let (Some(from), Some(to)) = (endpoint(&relationship.from), endpoint(&relationship.to))
+        else {
             continue;
         };
         if from == "[*]" && to == "[*]" {
@@ -390,8 +394,14 @@ fn flowchart_shape(kind: &str, label: &str) -> String {
         "provided_interface" | "required_interface" => format!("((\"{label}\"))"),
         "port" => format!("[\"◫ {label}\"]"),
         "artifact" => format!("[/\"{label}\"/]"),
-        "package" | "structured_classifier" | "node" | "device" | "execution_environment"
-        | "profile" | "interaction_use" | "timing_lifeline" => format!("[[\"{label}\"]]"),
+        "package"
+        | "structured_classifier"
+        | "node"
+        | "device"
+        | "execution_environment"
+        | "profile"
+        | "interaction_use"
+        | "timing_lifeline" => format!("[[\"{label}\"]]"),
         "action" | "timing_state" => format!("(\"{label}\")"),
         "initial_node" | "initial_pseudo" => format!("((\"{label}\"))"),
         "final_node" | "final_state" => format!("(((\"{label}\")))"),
@@ -420,14 +430,14 @@ fn node_label(element: &Element) -> String {
         "fork_node" | "join_node" | "fork_bar" | "join_bar" => "━━━━",
         "provided_interface" | "required_interface" => {
             if name.is_empty() {
-                "Interfaccia"
+                "Interface"
             } else {
                 name.as_str()
             }
         }
         "note" => {
             if name.is_empty() {
-                "Nota"
+                "Note"
             } else {
                 name.as_str()
             }
@@ -472,7 +482,10 @@ fn flowchart_arrow(kind: &str) -> (&'static str, bool) {
 }
 
 fn is_container_kind(kind: &str) -> bool {
-    matches!(kind, "system_boundary" | "partition" | "fragment" | "timing_lifeline")
+    matches!(
+        kind,
+        "system_boundary" | "partition" | "fragment" | "timing_lifeline"
+    )
 }
 
 fn export_flowchart(diagram: &Diagram) -> String {
@@ -527,7 +540,8 @@ fn export_flowchart(diagram: &Diagram) -> String {
     }
 
     for relationship in &diagram.relationships {
-        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to)) else {
+        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
+        else {
             continue;
         };
         let (arrow, _) = flowchart_arrow(relationship.kind.as_str());
@@ -543,7 +557,9 @@ fn export_flowchart(diagram: &Diagram) -> String {
 
     // Style hints for special nodes.
     out.push_str("    classDef actor fill:#eef2ff,stroke:#6366f1,color:#1e1b4b\n");
-    out.push_str("    classDef boundary fill:#f8fafc,stroke:#94a3b8,stroke-dasharray: 6 4,color:#0f172a\n");
+    out.push_str(
+        "    classDef boundary fill:#f8fafc,stroke:#94a3b8,stroke-dasharray: 6 4,color:#0f172a\n",
+    );
     out.push_str("    classDef note fill:#fef9c3,stroke:#eab308,color:#422006\n");
     let actor_aliases: Vec<&str> = diagram
         .elements
@@ -566,7 +582,10 @@ fn export_flowchart(diagram: &Diagram) -> String {
         .filter_map(|element| ids.get(&element.id))
         .collect();
     if !boundary_aliases.is_empty() {
-        out.push_str(&format!("    class {} boundary\n", boundary_aliases.join(",")));
+        out.push_str(&format!(
+            "    class {} boundary\n",
+            boundary_aliases.join(",")
+        ));
     }
     let note_aliases: Vec<&str> = diagram
         .elements

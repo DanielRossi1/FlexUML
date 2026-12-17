@@ -9,9 +9,7 @@ use flexuml_domain::DiagramKind;
 use flexuml_samples::sample_diagram;
 use tauri::State;
 
-use crate::dto::{
-    build_catalog, CatalogDto, DiagramDto, OpenedDocumentDto, SavedDocumentDto,
-};
+use crate::dto::{build_catalog, CatalogDto, DiagramDto, OpenedDocumentDto, SavedDocumentDto};
 
 pub struct AppState {
     pub service: Arc<dyn DiagramUseCases>,
@@ -29,7 +27,7 @@ pub fn new_diagram(
     title: Option<String>,
 ) -> Result<DiagramDto, String> {
     let kind = DiagramKind::from_id(kind.trim())
-        .ok_or_else(|| format!("tipo di diagramma sconosciuto `{kind}`"))?;
+        .ok_or_else(|| format!("unknown diagram kind `{kind}`"))?;
     let diagram = state
         .service
         .new_diagram(kind, title)
@@ -56,8 +54,14 @@ pub fn parse_markdown(state: State<'_, AppState>, markdown: String) -> Result<Di
 }
 
 #[tauri::command]
-pub fn open_document(state: State<'_, AppState>, path: String) -> Result<OpenedDocumentDto, String> {
-    let opened = state.service.open(&path).map_err(|error| error.to_string())?;
+pub fn open_document(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<OpenedDocumentDto, String> {
+    let opened = state
+        .service
+        .open(&path)
+        .map_err(|error| error.to_string())?;
     Ok(OpenedDocumentDto {
         path: Some(opened.location),
         markdown: opened.markdown,
@@ -90,7 +94,7 @@ pub fn export_diagram(
 ) -> Result<String, String> {
     let diagram = diagram.into_domain()?;
     let format = ExportFormat::from_id(&format)
-        .ok_or_else(|| format!("formato di esportazione sconosciuto `{format}`"))?;
+        .ok_or_else(|| format!("unknown export format `{format}`"))?;
     state
         .service
         .export(&diagram, format)
@@ -106,7 +110,7 @@ pub fn save_export_file(
 ) -> Result<String, String> {
     let diagram = diagram.into_domain()?;
     let format = ExportFormat::from_id(&format)
-        .ok_or_else(|| format!("formato di esportazione sconosciuto `{format}`"))?;
+        .ok_or_else(|| format!("unknown export format `{format}`"))?;
     let saved = state
         .service
         .save_export(&path, &diagram, format)
@@ -117,7 +121,7 @@ pub fn save_export_file(
 #[tauri::command]
 pub fn get_example(state: State<'_, AppState>, kind: String) -> Result<OpenedDocumentDto, String> {
     let kind = DiagramKind::from_id(kind.trim())
-        .ok_or_else(|| format!("tipo di diagramma sconosciuto `{kind}`"))?;
+        .ok_or_else(|| format!("unknown diagram kind `{kind}`"))?;
     let diagram = sample_diagram(kind);
     let markdown = state
         .service

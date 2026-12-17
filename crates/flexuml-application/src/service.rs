@@ -49,11 +49,7 @@ impl DiagramService {
 }
 
 impl DiagramUseCases for DiagramService {
-    fn new_diagram(
-        &self,
-        kind: DiagramKind,
-        title: Option<String>,
-    ) -> Result<Diagram, AppError> {
+    fn new_diagram(&self, kind: DiagramKind, title: Option<String>) -> Result<Diagram, AppError> {
         let title = title
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
@@ -136,7 +132,7 @@ mod tests {
                 .unwrap()
                 .get(location)
                 .cloned()
-                .ok_or_else(|| AppError::Storage(format!("file non trovato: {location}")))
+                .ok_or_else(|| AppError::Storage(format!("file not found: {location}")))
         }
 
         fn write(&self, location: &str, contents: &str) -> Result<(), AppError> {
@@ -161,10 +157,10 @@ mod tests {
             let (Some("FAKE"), Some(kind), Some(title)) =
                 (parts.next(), parts.next(), parts.next())
             else {
-                return Err(AppError::Codec("formato fake non valido".into()));
+                return Err(AppError::Codec("invalid fake format".into()));
             };
-            let kind = DiagramKind::from_id(kind)
-                .ok_or_else(|| AppError::Codec("tipo sconosciuto".into()))?;
+            let kind =
+                DiagramKind::from_id(kind).ok_or_else(|| AppError::Codec("unknown kind".into()))?;
             Ok(Diagram::new(kind, title))
         }
     }
@@ -187,8 +183,10 @@ mod tests {
 
     #[test]
     fn new_diagram_uses_kind_label_when_title_is_blank() {
-        let diagram = service().new_diagram(DiagramKind::UseCase, Some("  ".into())).unwrap();
-        assert_eq!(diagram.title, "Diagramma dei casi d'uso");
+        let diagram = service()
+            .new_diagram(DiagramKind::UseCase, Some("  ".into()))
+            .unwrap();
+        assert_eq!(diagram.title, "Use case diagram");
         assert_eq!(diagram.kind, DiagramKind::UseCase);
         assert!(diagram.id.starts_with("diagram-"));
     }
@@ -196,24 +194,30 @@ mod tests {
     #[test]
     fn save_then_open_roundtrips_through_ports() {
         let service = service();
-        let mut diagram = service.new_diagram(DiagramKind::Class, Some("Ordini".into())).unwrap();
-        diagram.push_element(Element::with_catalog_size("a", "class", "Cliente", 10.0, 20.0));
+        let mut diagram = service
+            .new_diagram(DiagramKind::Class, Some("Orders".into()))
+            .unwrap();
+        diagram.push_element(Element::with_catalog_size(
+            "a", "class", "Customer", 10.0, 20.0,
+        ));
         diagram.push_relationship(Relationship::new("r", "dependency", "a", "a"));
 
-        let saved = service.save("/tmp/ordini.md", &diagram).unwrap();
-        assert_eq!(saved.markdown, "FAKE:class:Ordini");
+        let saved = service.save("/tmp/orders.md", &diagram).unwrap();
+        assert_eq!(saved.markdown, "FAKE:class:Orders");
 
-        let opened = service.open("/tmp/ordini.md").unwrap();
-        assert_eq!(opened.location, "/tmp/ordini.md");
+        let opened = service.open("/tmp/orders.md").unwrap();
+        assert_eq!(opened.location, "/tmp/orders.md");
         assert_eq!(opened.diagram.kind, DiagramKind::Class);
-        assert_eq!(opened.diagram.title, "Ordini");
+        assert_eq!(opened.diagram.title, "Orders");
     }
 
     #[test]
     fn invalid_diagram_is_rejected_before_reaching_adapters() {
         let service = service();
-        let mut diagram = service.new_diagram(DiagramKind::Class, Some("X".into())).unwrap();
-        diagram.push_element(Element::with_catalog_size("a", "actor", "Attore", 0.0, 0.0));
+        let mut diagram = service
+            .new_diagram(DiagramKind::Class, Some("X".into()))
+            .unwrap();
+        diagram.push_element(Element::with_catalog_size("a", "actor", "Actor", 0.0, 0.0));
         let error = service.save("/tmp/x.md", &diagram).unwrap_err();
         assert!(matches!(error, AppError::Validation(_)));
         assert!(matches!(
@@ -225,7 +229,9 @@ mod tests {
     #[test]
     fn export_goes_through_exporter_port() {
         let service = service();
-        let diagram = service.new_diagram(DiagramKind::Sequence, Some("S".into())).unwrap();
+        let diagram = service
+            .new_diagram(DiagramKind::Sequence, Some("S".into()))
+            .unwrap();
         let output = service.export(&diagram, ExportFormat::Mermaid).unwrap();
         assert_eq!(output, "mermaid:S");
     }

@@ -4,8 +4,8 @@
 //! the Markdown codec, filesystem store and exporter adapters into the
 //! application service, then exposes the driving port as Tauri commands.
 
-mod dto;
 mod commands;
+mod dto;
 
 use std::sync::Arc;
 
@@ -46,5 +46,5 @@ pub fn run() {
             commands::get_example,
         ])
         .run(tauri::generate_context!())
-        .expect("errore durante l'avvio di FlexUML");
+        .expect("failed to start FlexUML");
 }

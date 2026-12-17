@@ -1,31 +1,31 @@
-# Formato FlexUML Markdown
+# FlexUML Markdown Format
 
-FlexUML salva ogni diagramma in un normale file `.md`: **Markdown leggibile** con un blocco di dati strutturato. Il file è la fonte di verità del diagramma e il round-trip è **bidirezionale e senza perdite**:
+FlexUML saves every diagram as a regular `.md` file: **readable Markdown** with a structured data block. The file is the source of truth for the diagram, and the round-trip is **two-way and lossless**:
 
-- la GUI modifica il modello e riscrive il file;
-- il file può essere modificato a mano (o da un agente AI) e riaperto nella GUI, oppure incollato nella scheda **Markdown** dell'inspector e applicato alla tela.
+- the GUI edits the model and rewrites the file;
+- the file can be edited by hand (or by an AI agent) and reopened in the GUI, or pasted into the inspector's **Markdown** tab and applied to the canvas.
 
-Il codec canonico vive in `crates/flexuml-markdown` (`FlexMarkdownCodec`), il parser tollerante del browser in `ui/js/mock.js`.
+The canonical codec lives in `crates/flexuml-markdown` (`FlexMarkdownCodec`), and the tolerant browser parser lives in `ui/js/mock.js`.
 
-## Struttura del documento
+## Document Structure
 
 ````markdown
 ---
 flexuml: 1
 type: class
-title: Sistema di ordini
+title: Order system
 ---
 
-# Sistema di ordini
+# Order system
 
-Modello del dominio per la gestione degli ordini.
+Domain model for order management.
 
 ```flexuml
 id: sample-class
 elements:
 - id: customer
   kind: class
-  name: Cliente
+  name: Customer
   x: 50.0
   y: 110.0
   width: 230.0
@@ -34,10 +34,10 @@ elements:
   attributes:
   - '+ id: UUID'
   methods:
-  - '+ effettuaOrdine(): Ordine'
+  - '+ placeOrder(): Order'
 - id: order
   kind: class
-  name: Ordine
+  name: Order
   x: 420.0
   y: 90.0
   width: 230.0
@@ -47,128 +47,128 @@ relationships:
   kind: association
   from: customer
   to: order
-  label: effettua
+  label: places
   source_multiplicity: '1'
   target_multiplicity: 0..*
 ```
 ````
 
-### 1. Frontmatter YAML
+### 1. YAML Front Matter
 
-Delimitato da due righe `---` all'inizio del file (dopo un eventuale BOM).
+Delimited by two `---` lines at the beginning of the file (after an optional BOM).
 
-| Campo | Obbligatorio | Descrizione |
+| Field | Required | Description |
 | --- | --- | --- |
-| `flexuml` | sì | Versione del formato. Attualmente `1`. |
-| `type` | sì | Tipo di diagramma (uno dei 14 id elencati in [uml-support.md](uml-support.md#riepilogo)). |
-| `title` | sì | Titolo del diagramma (stringa, anche vuota; il dominio richiede che non sia vuota). |
+| `flexuml` | yes | Format version. Currently `1`. |
+| `type` | yes | Diagram type (one of the 14 ids listed in [uml-support.md](uml-support.md#summary)). |
+| `title` | yes | Diagram title (string, may be empty in the file; the domain requires it to be non-empty). |
 
-Campi aggiuntivi nel frontmatter vengono ignorati, quindi puoi annotare il documento con metadati tuoi.
+Additional front matter fields are ignored, so you can annotate the document with your own metadata.
 
-### 2. Corpo Markdown
+### 2. Markdown Body
 
-Il corpo contiene il titolo come primo heading `# Titolo`, poi la **descrizione libera** (Markdown qualsiasi: paragrafi, elenchi, link) e infine il blocco ```` ```flexuml ````.
+The body contains the title as the first `# Title` heading, then the **free-form description** (any Markdown: paragraphs, lists, links), and finally the ```` ```flexuml ```` block.
 
-- In lettura, il primo heading `# ...` viene rimosso dalla descrizione; tutto il resto del testo fuori dal blocco `flexuml` diventa il campo `description` del diagramma (spazi iniziali e finali rimossi).
-- In scrittura, FlexUML genera `# <title>`, la descrizione (se presente) e il blocco `flexuml`.
-- La descrizione è modificabile dalla scheda **Proprietà** dell'inspector e dalla scheda **Markdown**.
+- When reading, the first `# ...` heading is removed from the description; all remaining text outside the `flexuml` block becomes the diagram's `description` field (leading and trailing whitespace trimmed).
+- When writing, FlexUML generates `# <title>`, the description (if present), and the `flexuml` block.
+- The description can be edited from the **Properties** tab of the inspector or from the **Markdown** tab.
 
-### 3. Blocco `flexuml`
+### 3. The `flexuml` Block
 
-È un blocco di codice recintato la cui lingua inizia per `flexuml` (```` ```flexuml ````). Il contenuto è YAML con tre chiavi, tutte facoltative:
+It is a fenced code block whose language starts with `flexuml` (```` ```flexuml ````). Its content is YAML with three optional keys:
 
-| Chiave | Default | Descrizione |
+| Key | Default | Description |
 | --- | --- | --- |
-| `id` | `diagram` | Identificativo del diagramma (generato automaticamente come `diagram-<hex>-<n>` alla creazione). |
-| `elements` | `[]` | Elenco degli elementi sulla tela. |
-| `relationships` | `[]` | Elenco delle relazioni tra elementi. |
+| `id` | `diagram` | Diagram identifier (automatically generated as `diagram-<hex>-<n>` on creation). |
+| `elements` | `[]` | List of elements on the canvas. |
+| `relationships` | `[]` | List of relationships between elements. |
 
-#### Elementi
+#### Elements
 
-| Campo | Obbligatorio | Tipo | Descrizione |
+| Field | Required | Type | Description |
 | --- | --- | --- | --- |
-| `id` | sì | stringa | Identificativo univoco nel diagramma. |
-| `kind` | sì | stringa | Tipo di elemento UML (es. `class`, `state`, `lifeline`). Deve essere ammesso nel tipo di diagramma. |
-| `name` | sì | stringa | Testo mostrato. Può essere `""` per i nodi senza testo (pseudostati, fork/join). |
-| `x`, `y` | sì | numero | Posizione in coordinate mondo (angolo in alto a sinistra). |
-| `width`, `height` | sì | numero | Dimensioni (minimo 8). |
-| `stereotype` | no | stringa | Stereotipo mostrato come `«...»`. |
-| `attributes` | no | lista di stringhe | Attributi / valori enum / slot oggetto / note interne, una voce per riga. |
-| `methods` | no | lista di stringhe | Metodi / operazioni. |
-| `color` | no | stringa | Colore esadecimale (es. `#6366f1`). |
-| `parent` | no | stringa | `id` di un elemento contenitore (confine, partizione, stato composto, frammento, lane temporale). |
-| `props` | no | mappa stringa→stringa | Proprietà specifiche del tipo di elemento (es. `operator: alt` per un `fragment`). |
+| `id` | yes | string | Unique identifier within the diagram. |
+| `kind` | yes | string | UML element type (e.g. `class`, `state`, `lifeline`). Must be allowed by the diagram type. |
+| `name` | yes | string | Displayed text. May be `""` for textless nodes (pseudostates, fork/join). |
+| `x`, `y` | yes | number | Position in world coordinates (top-left corner). |
+| `width`, `height` | yes | number | Dimensions (minimum 8). |
+| `stereotype` | no | string | Stereotype displayed as `«...»`. |
+| `attributes` | no | list of strings | Attributes / enum values / object slots / internal notes, one item per line. |
+| `methods` | no | list of strings | Methods / operations. |
+| `color` | no | string | Hex color (e.g. `#6366f1`). |
+| `parent` | no | string | `id` of a container element (boundary, partition, composite state, fragment, timing lane). |
+| `props` | no | string→string map | Element-specific properties (e.g. `operator: alt` for a `fragment`). |
 
-#### Relazioni
+#### Relationships
 
-| Campo | Obbligatorio | Tipo | Descrizione |
+| Field | Required | Type | Description |
 | --- | --- | --- | --- |
-| `id` | sì | stringa | Identificativo univoco nel diagramma. |
-| `kind` | sì | stringa | Tipo di relazione (es. `association`, `transition`, `message_sync`). |
-| `from` | sì | stringa | `id` dell'elemento di partenza. |
-| `to` | sì | stringa | `id` dell'elemento di destinazione. |
-| `label` | no | stringa | Etichetta (nome associazione, evento/guardia, nome messaggio, guardia di flusso…). |
-| `source_multiplicity` | no | stringa | Molteplicità dal lato `from` (es. `'1'`, `0..*`). |
-| `target_multiplicity` | no | stringa | Molteplicità dal lato `to`. |
-| `stereotype` | no | stringa | Stereotipo della relazione. |
-| `order` | no | intero ≥ 0 | Ordine progressivo per i messaggi (sequence, communication) e i flussi. |
-| `props` | no | mappa stringa→stringa | Proprietà aggiuntive. |
+| `id` | yes | string | Unique identifier within the diagram. |
+| `kind` | yes | string | Relationship type (e.g. `association`, `transition`, `message_sync`). |
+| `from` | yes | string | `id` of the source element. |
+| `to` | yes | string | `id` of the target element. |
+| `label` | no | string | Label (association name, event/guard, message name, flow guard, …). |
+| `source_multiplicity` | no | string | Multiplicity on the `from` side (e.g. `'1'`, `0..*`). |
+| `target_multiplicity` | no | string | Multiplicity on the `to` side. |
+| `stereotype` | no | string | Relationship stereotype. |
+| `order` | no | integer ≥ 0 | Sequential order for messages (sequence, communication) and flows. |
+| `props` | no | string→string map | Additional properties. |
 
-## Tolleranza in lettura
+## Lenient Reading
 
-Il parser accetta file scritti a mano senza essere fiscale sulla forma:
+The parser accepts hand-written files without being strict about formatting:
 
-- numeri interi o decimali per `x`, `y`, `width`, `height` (`40` e `40.0` sono equivalenti);
-- numeri, booleani o stringhe per i campi testuali opzionali (`stereotype`, `color`, `parent`, `label`, `source_multiplicity`, `target_multiplicity`, `props`), convertiti in stringa (`1` → `'1'`);
-- `order` come numero o come stringa numerica;
-- righe CRLF, CR o LF e BOM UTF-8 iniziale;
-- campi opzionali omessi o espliciti come `null`;
-- virgolette singole o doppie, commenti YAML, indentazione libera all'interno del blocco;
-- il blocco `flexuml` può trovarsi in qualsiasi punto del corpo (viene comunque rimosso dalla descrizione).
+- integer or decimal numbers for `x`, `y`, `width`, `height` (`40` and `40.0` are equivalent);
+- numbers, booleans, or strings for optional textual fields (`stereotype`, `color`, `parent`, `label`, `source_multiplicity`, `target_multiplicity`, `props`), converted to strings (`1` → `'1'`);
+- `order` as a number or numeric string;
+- CRLF, CR, or LF line endings and a leading UTF-8 BOM;
+- optional fields omitted or explicitly set to `null`;
+- single or double quotes, YAML comments, and arbitrary indentation inside the block;
+- the `flexuml` block may appear anywhere in the body (it is still removed from the description).
 
-Errori segnalati con messaggi in italiano: frontmatter mancante o non valido, versione non supportata, tipo di diagramma sconosciuto, blocco `flexuml` mancante o non chiuso, YAML del blocco non valido, campi obbligatori mancanti.
+Errors are reported with descriptive messages: missing or invalid front matter, unsupported version, unknown diagram type, missing or unclosed `flexuml` block, invalid YAML in the block, and missing required fields.
 
-> Se modifichi il file nella scheda Markdown della GUI, il tipo (`type`) deve restare quello del documento aperto: per cambiare tipo di diagramma apri un nuovo documento.
+> If you edit the file in the GUI's Markdown tab, `type` must remain the type of the open document: to change diagram type, open a new document.
 
-## Validazione
+## Validation
 
-Dopo la decodifica, il servizio applicativo valida sempre il diagramma con le regole del dominio (`Diagram::validate` in `crates/flexuml-domain`):
+After decoding, the application service always validates the diagram with the domain rules (`Diagram::validate` in `crates/flexuml-domain`):
 
-- titolo e `id` del diagramma non vuoti;
-- `id` di elementi e relazioni univoci;
-- ogni elemento e relazione deve avere un `kind` noto e ammesso nel tipo di diagramma;
-- ogni elemento con nome predefinito nel catalogo deve avere un `name` non vuoto (i nodi senza testo possono ometterlo);
-- `width` e `height` finiti, compresi tra 8 e 20000;
-- `x` e `y` finiti;
-- `parent`, `from`, `to` devono riferirsi a elementi esistenti; un elemento non può essere figlio di sé stesso;
-- l'auto-collegamento è ammesso solo per le relazioni che lo prevedono (`allowSelf` nel catalogo).
+- diagram title and `id` are non-empty;
+- element and relationship `id`s are unique;
+- every element and relationship has a known `kind` allowed by the diagram type;
+- every element with a default name in the catalog has a non-empty `name` (textless nodes may omit it);
+- `width` and `height` are finite and between 8 and 20000;
+- `x` and `y` are finite;
+- `parent`, `from`, and `to` refer to existing elements; an element cannot be its own child;
+- self-connections are allowed only for relationships that support them (`allowSelf` in the catalog).
 
-## Esempio minimo scritto a mano
+## Minimal Hand-Written Example
 
 ````markdown
 ---
 flexuml: 1
 type: usecase
-title: Acquisti online
+title: Online shopping
 ---
 
-# Acquisti online
+# Online shopping
 
-Versione modificata a mano.
+Edited by hand.
 
 ```flexuml
 id: hand-made
 elements:
-  - id: cliente
+  - id: customer
     kind: actor
-    name: Cliente
+    name: Customer
     x: 40
     y: 120
     width: 90
     height: 120
-  - id: acquista
+  - id: buy
     kind: use_case
-    name: Acquista
+    name: Buy
     x: 320
     y: 130
     width: 200
@@ -176,17 +176,17 @@ elements:
 relationships:
   - id: r1
     kind: association
-    from: cliente
-    to: acquista
+    from: customer
+    to: buy
 ```
 ````
 
-Passando questo file a `flexuml validate file.md` (o aprendolo nella GUI) il diagramma viene caricato e può essere modificato trascinando gli elementi, aggiungendo relazioni o cambiando la descrizione. Salvando, FlexUML riscrive il documento nella forma canonica qui sopra.
+Passing this file to `flexuml validate file.md` (or opening it in the GUI) loads the diagram so it can be edited by dragging elements, adding relationships, or changing the description. On save, FlexUML rewrites the document in the canonical form shown above.
 
-## Proprietà specifiche (`props`)
+## Element-Specific Properties (`props`)
 
-| Proprietà | Elemento/Relazione | Valori | Note |
+| Property | Element/Relationship | Values | Notes |
 | --- | --- | --- | --- |
-| `operator` | `fragment` | `alt` (default), `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict` | Operatore del frammento combinato nel diagramma di sequenza. |
+| `operator` | `fragment` | `alt` (default), `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict` | Combined fragment operator in sequence diagrams. |
 
-Le proprietà sconosciute vengono preservate nel round-trip.
+Unknown properties are preserved across the round-trip.

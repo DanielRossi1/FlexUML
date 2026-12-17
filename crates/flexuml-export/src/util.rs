@@ -26,7 +26,12 @@ impl IdAllocator {
             .filter(|value| !value.is_empty())
             .or_else(|| sanitize_identifier(fallback).filter(|value| !value.is_empty()))
             .unwrap_or_else(|| format!("n{}", self.counter));
-        let base = if base.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        let base = if base
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+        {
             format!("n_{base}")
         } else {
             base
@@ -43,7 +48,8 @@ impl IdAllocator {
             suffix += 1;
         }
         self.used.insert(candidate.clone());
-        self.aliases.insert(element_id.to_owned(), candidate.clone());
+        self.aliases
+            .insert(element_id.to_owned(), candidate.clone());
         candidate
     }
 
@@ -163,7 +169,11 @@ pub fn plantuml_label(raw: &str) -> String {
 
 /// Formats a multiplicity pair in Mermaid class-diagram syntax.
 pub fn mermaid_multiplicity(optional: &Option<String>) -> String {
-    match optional.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    match optional
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(value) => format!("\"{}\"", value.replace('"', "'")),
         None => String::new(),
     }
@@ -171,7 +181,11 @@ pub fn mermaid_multiplicity(optional: &Option<String>) -> String {
 
 /// Wraps a PlantUML multiplicity for an arrow end.
 pub fn plantuml_multiplicity(optional: &Option<String>) -> String {
-    match optional.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    match optional
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         Some(value) => format!("\"{}\"", value.replace('"', "'")),
         None => String::new(),
     }
@@ -179,5 +193,8 @@ pub fn plantuml_multiplicity(optional: &Option<String>) -> String {
 
 /// Checks whitespace-only strings.
 pub fn non_empty(optional: &Option<String>) -> Option<&str> {
-    optional.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    optional
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }

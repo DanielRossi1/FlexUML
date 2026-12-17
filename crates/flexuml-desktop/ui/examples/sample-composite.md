@@ -1,54 +1,54 @@
 ---
 flexuml: 1
 type: composite
-title: Veicolo — struttura interna
+title: Vehicle — internal structure
 ---
 
-# Veicolo — struttura interna
+# Vehicle — internal structure
 
-Classificatore strutturato Veicolo con porte, parti interne e connettori.
+Structured classifier Vehicle with ports, internal parts and connectors.
 
 ```flexuml
 id: sample-composite
 elements:
 - id: vehicle
   kind: structured_classifier
-  name: Veicolo
+  name: Vehicle
   x: 60.0
   y: 120.0
   width: 330.0
   height: 270.0
   attributes:
-  - '- targa: String'
-  - '- modello: String'
+  - '- plate: String'
+  - '- model: String'
 - id: port
   kind: port
-  name: accensione
+  name: ignition
   x: 363.0
   y: 135.0
   width: 54.0
   height: 54.0
 - id: engine
   kind: part
-  name: 'motore : Motore'
+  name: 'engine : Engine'
   x: 620.0
   y: 75.0
   width: 190.0
   height: 110.0
   attributes:
-  - '- cilindrata: int'
+  - '- displacement: int'
 - id: wheel
   kind: part
-  name: 'ruota : Ruota'
+  name: 'wheel : Wheel'
   x: 620.0
   y: 245.0
   width: 190.0
   height: 110.0
   attributes:
-  - '- pressione: bar'
+  - '- pressure: bar'
 - id: ecu
   kind: part
-  name: 'centralina : Centralina'
+  name: 'ecu : ControlUnit'
   x: 620.0
   y: 415.0
   width: 190.0
@@ -65,7 +65,7 @@ relationships:
   kind: connector
   from: port
   to: wheel
-  label: freni
+  label: brakes
 - id: c3
   kind: connector
   from: port
@@ -75,5 +75,5 @@ relationships:
   kind: connector
   from: engine
   to: wheel
-  label: coppia
+  label: torque
 ```

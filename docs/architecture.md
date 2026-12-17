@@ -1,62 +1,62 @@
-# Architettura
+# Architecture
 
-FlexUML segue l'**Hexagonal Architecture (Ports & Adapters)**: il dominio e i casi d'uso non conoscono Markdown, filesystem, Tauri o SVG; tutta la tecnologia vive negli adapter, collegati al centro tramite porte (trait) e assemblati in un unico *composition root*.
+FlexUML follows **Hexagonal Architecture (Ports & Adapters)**: the domain and use cases know nothing about Markdown, the filesystem, Tauri, or SVG; all technology lives in adapters connected to the core through ports (traits) and assembled in a single *composition root*.
 
 ```
-            ADAPTER DRIVING                                     ADAPTER DRIVEN
+            DRIVING ADAPTERS                                   DRIVEN ADAPTERS
    ┌────────────────────────────────┐               ┌────────────────────────────────┐
-   │ GUI desktop (Tauri + JS)       │               │ FlexMarkdownCodec              │
+   │ Desktop GUI (Tauri + JS)       │               │ FlexMarkdownCodec              │
    │ CLI (flexuml-cli)              │               │ FileDocumentStore              │
    └───────────────┬────────────────┘               │ CompositeExporter              │
                    │ DiagramUseCases                └───────────────▲────────────────┘
-                   │                                                │ porte driven:
+                   │                                                │ driven ports:
    ┌───────────────▼────────────────────────────────────────────────┴────────────────┐
-   │ APPLICAZIONE — DiagramService                                                 │
-   │ implementa DiagramUseCases · orchestra validazione e porte driven             │
+   │ APPLICATION — DiagramService                                                   │
+   │ implements DiagramUseCases · orchestrates validation and driven ports          │
    └───────────────┬────────────────────────────────────────────────────────────────┘
-                   │ usa
+                   │ uses
    ┌───────────────▼────────────────┐
-   │ DOMINIO — flexuml-domain       │
+   │ DOMAIN — flexuml-domain        │
    │ Diagram, Element, Relationship │
-   │ catalogo UML, validazione      │
-   │ (zero dipendenze)              │
+   │ UML catalog, validation        │
+   │ (zero dependencies)            │
    └────────────────────────────────┘
 ```
 
-La regola delle dipendenze è rigorosa: **le frecce di compilazione puntano sempre verso l'interno** (dominio ← applicazione ← adapter). Il dominio non dipende da nessun crate; l'applicazione dipende solo dal dominio; gli adapter dipendono da applicazione e dominio (la storage solo dall'applicazione, che espone il trait `DocumentStore`).
+The dependency rule is strict: **compile-time arrows always point inward** (domain ← application ← adapters). The domain depends on no crate; the application depends only on the domain; adapters depend on application and domain (storage only on the application, which exposes the `DocumentStore` trait).
 
-## Mappa dei crate
+## Crate Map
 
-| Crate | Ruolo | Dipendenze | Contenuto |
+| Crate | Role | Dependencies | Contents |
 | --- | --- | --- | --- |
-| `flexuml-domain` | **Nucleo** | nessuna | `DiagramKind` (14 tipi), catalogo (`ELEMENT_SPECS` 52 elementi, `RELATIONSHIP_SPECS` 29 relazioni, `DIAGRAM_SPECS`), modello `Diagram`/`Element`/`Relationship` con builder, `validate()`. |
-| `flexuml-application` | **Applicazione** | `flexuml-domain` | Porte (`DiagramUseCases`, `MarkdownCodec`, `DocumentStore`, `DiagramExporter`), errori (`AppError`), `ExportFormat`, `DiagramService`. |
-| `flexuml-markdown` | Adapter driven | `flexuml-application`, `flexuml-domain`, `serde`, `serde_yaml` | Codec canonico FlexUML Markdown (`FlexMarkdownCodec`), decodifica tollerante, test di round-trip. |
-| `flexuml-storage` | Adapter driven | `flexuml-application` | `FileDocumentStore`: lettura/scrittura su filesystem, creazione cartelle padre. |
-| `flexuml-export` | Adapter driven | `flexuml-application`, `flexuml-domain` | `CompositeExporter` con moduli `mermaid.rs` e `plantuml.rs` per tutti i 14 tipi. |
-| `flexuml-samples` | Libreria di supporto | `flexuml-domain` | I 14 diagrammi di esempio ricchi usati da GUI e CLI. |
-| `flexuml-cli` | **Adapter driving** + composition root | tutti i crate core, `serde_json` | Comandi `catalog`, `new`, `validate`, `export`, `examples`. |
-| `flexuml-desktop` | **Adapter driving** Tauri + composition root | core, `tauri`, `tauri-plugin-dialog`, `serde`, `serde_json` | Comandi Tauri (`commands.rs`), DTO (`dto.rs`), finestra e frontend statico (`ui/`). |
+| `flexuml-domain` | **Core** | none | `DiagramKind` (14 types), catalog (`ELEMENT_SPECS` 52 elements, `RELATIONSHIP_SPECS` 29 relationships, `DIAGRAM_SPECS`), `Diagram`/`Element`/`Relationship` model with builders, `validate()`. |
+| `flexuml-application` | **Application** | `flexuml-domain` | Ports (`DiagramUseCases`, `MarkdownCodec`, `DocumentStore`, `DiagramExporter`), errors (`AppError`), `ExportFormat`, `DiagramService`. |
+| `flexuml-markdown` | Driven adapter | `flexuml-application`, `flexuml-domain`, `serde`, `serde_yaml` | Canonical FlexUML Markdown codec (`FlexMarkdownCodec`), tolerant decoder, round-trip tests. |
+| `flexuml-storage` | Driven adapter | `flexuml-application` | `FileDocumentStore`: filesystem read/write and parent directory creation. |
+| `flexuml-export` | Driven adapter | `flexuml-application`, `flexuml-domain` | `CompositeExporter` with `mermaid.rs` and `plantuml.rs` modules for all 14 diagram types. |
+| `flexuml-samples` | Support library | `flexuml-domain` | The 14 rich example diagrams used by the GUI and CLI. |
+| `flexuml-cli` | **Driving adapter** + composition root | all core crates, `serde_json` | Commands `catalog`, `new`, `validate`, `export`, `examples`. |
+| `flexuml-desktop` | Tauri **driving adapter** + composition root | core, `tauri`, `tauri-plugin-dialog`, `serde`, `serde_json` | Tauri commands (`commands.rs`), DTOs (`dto.rs`), window and static frontend (`ui/`). |
 
-## Porte
+## Ports
 
-| Porta | Tipo | Trait | Metodi | Implementazioni |
+| Port | Type | Trait | Methods | Implementations |
 | --- | --- | --- | --- | --- |
-| Casi d'uso | **Driving** | `DiagramUseCases` | `new_diagram`, `validate`, `encode_markdown`, `parse_markdown`, `open`, `save`, `export`, `save_export` | `DiagramService` |
-| Codec Markdown | Driven | `MarkdownCodec` | `encode(&Diagram)`, `decode(&str)` | `FlexMarkdownCodec` (e il codec JS del mock browser) |
-| Persistenza | Driven | `DocumentStore` | `read(location)`, `write(location, contents)` | `FileDocumentStore` (e `localStorage` nel mock) |
-| Esportazione | Driven | `DiagramExporter` | `export(&Diagram, ExportFormat)` | `CompositeExporter` (Mermaid, PlantUML) |
+| Use cases | **Driving** | `DiagramUseCases` | `new_diagram`, `validate`, `encode_markdown`, `parse_markdown`, `open`, `save`, `export`, `save_export` | `DiagramService` |
+| Markdown codec | Driven | `MarkdownCodec` | `encode(&Diagram)`, `decode(&str)` | `FlexMarkdownCodec` (and the JS codec in the browser mock) |
+| Persistence | Driven | `DocumentStore` | `read(location)`, `write(location, contents)` | `FileDocumentStore` (and `localStorage` in the mock) |
+| Export | Driven | `DiagramExporter` | `export(&Diagram, ExportFormat)` | `CompositeExporter` (Mermaid, PlantUML) |
 
-Note di design:
+Design notes:
 
-- **`location` è opaca** per l'applicazione: può essere un percorso, una chiave, un URL. Solo lo store sa cosa sia.
-- **`AppError`** è un vocabolario stabile (`Validation`, `Codec`, `Storage`, `Export`, `InvalidInput`): gli adapter traducono i propri errori tecnologici in questi casi e il livello di presentazione li mostra così come sono.
-- **La validazione vive nel dominio** (`Diagram::validate`), l'applicazione la invoca prima di ogni codifica, salvataggio o esportazione e dopo ogni decodifica.
-- Il **formato di esportazione** è un tipo dell'applicazione (`ExportFormat::Mermaid | PlantUml`), non una stringa magica.
+- **`location` is opaque** to the application: it can be a path, a key, or a URL. Only the store knows what it means.
+- **`AppError`** is a stable vocabulary (`Validation`, `Codec`, `Storage`, `Export`, `InvalidInput`): adapters translate their technology-specific errors into these cases, and the presentation layer displays them as-is.
+- **Validation lives in the domain** (`Diagram::validate`); the application calls it before every encode, save, or export and after every decode.
+- The **export format** is an application type (`ExportFormat::Mermaid | PlantUml`), not a magic string.
 
-## Composition root
+## Composition Root
 
-L'assemblaggio avviene in un solo punto per ciascun eseguibile.
+Assembly happens in a single place per executable.
 
 **Desktop** — `crates/flexuml-desktop/src/lib.rs`:
 
@@ -69,111 +69,111 @@ pub fn build_service() -> Arc<dyn DiagramUseCases> {
 }
 ```
 
-`AppState` (in `commands.rs`) conserva `Arc<dyn DiagramUseCases>` e ogni comando Tauri traduce il payload JSON in tipi di dominio, chiama la porta driving e rimappa il risultato in DTO. **Nessuna logica di business vive nei comandi.**
+`AppState` (in `commands.rs`) holds `Arc<dyn DiagramUseCases>`, and each Tauri command translates the JSON payload into domain types, calls the driving port, and maps the result back into DTOs. **No business logic lives in the commands.**
 
-**CLI** — `crates/flexuml-cli/src/main.rs` costruisce lo stesso `DiagramService` con gli stessi adapter: è la prova concreta che il core è indipendente dalla UI.
+**CLI** — `crates/flexuml-cli/src/main.rs` builds the same `DiagramService` with the same adapters: concrete proof that the core is independent of the UI.
 
-## Il frontend come adapter driving
+## The Frontend as a Driving Adapter
 
-Il frontend in `crates/flexuml-desktop/ui/` è un'applicazione statica (HTML + CSS + moduli ES, senza bundler né npm) servita da Tauri come `frontendDist`. Comunica con il core **solo** attraverso `js/bridge.js`:
+The frontend in `crates/flexuml-desktop/ui/` is a static application (HTML, CSS, and ES modules, with no bundler or npm) served by Tauri as `frontendDist`. It talks to the core **only** through `js/bridge.js`:
 
-- in desktop (`withGlobalTauri: true`) invoca i comandi Tauri con `window.__TAURI__.core.invoke` e usa `window.__TAURI__.dialog` per i selettori di file;
-- in browser usa `js/mock.js`, che implementa gli stessi comandi con il codec YAML in JavaScript, `localStorage` come store e un export semplificato.
+- on desktop (`withGlobalTauri: true`) it invokes Tauri commands with `window.__TAURI__.core.invoke` and uses `window.__TAURI__.dialog` for file pickers;
+- in a plain browser it uses `js/mock.js`, which implements the same commands with a small JavaScript YAML codec, `localStorage` as the store, and a simplified exporter.
 
-Il contratto tra frontend e core è un insieme di DTO in **camelCase** (definiti in `src/dto.rs` e speculari a `normalizeDiagram` in `js/main.js`).
+The contract between frontend and core is a set of **camelCase** DTOs (defined in `src/dto.rs` and mirrored by `normalizeDiagram` in `js/main.js`).
 
-| Comando Tauri | Porta / sorgente | Descrizione |
+| Tauri command | Port / source | Description |
 | --- | --- | --- |
-| `get_catalog` | dominio (`DIAGRAM_SPECS`, `ELEMENT_SPECS`, `RELATIONSHIP_SPECS`) | Catalogo JSON per palette, default, validazione client. |
-| `new_diagram(kind, title?)` | `DiagramUseCases::new_diagram` | Nuovo diagramma vuoto con id generato. |
-| `encode_markdown(diagram)` | `DiagramUseCases::encode_markdown` | Diagramma → Markdown (scheda Markdown, salvataggio). |
-| `parse_markdown(markdown)` | `DiagramUseCases::parse_markdown` | Markdown → Diagramma (scheda Markdown, apertura file). |
-| `open_document(path)` | `DiagramUseCases::open` | Legge e decodifica un file `.md` restituendo `{path, markdown, diagram}`. |
-| `save_document(path, diagram)` | `DiagramUseCases::save` | Valida, codifica e scrive il file. |
-| `export_diagram(diagram, format)` | `DiagramUseCases::export` | Anteprima Mermaid/PlantUML. |
-| `save_export_file(path, diagram, format)` | `DiagramUseCases::save_export` | Esporta e salva su file. |
-| `get_example(kind)` | `flexuml-samples` + `encode_markdown` | Esempio integrato del tipo richiesto. |
+| `get_catalog` | domain (`DIAGRAM_SPECS`, `ELEMENT_SPECS`, `RELATIONSHIP_SPECS`) | JSON catalog for the palette, defaults, and client-side validation. |
+| `new_diagram(kind, title?)` | `DiagramUseCases::new_diagram` | New empty diagram with a generated id. |
+| `encode_markdown(diagram)` | `DiagramUseCases::encode_markdown` | Diagram → Markdown (Markdown tab, save). |
+| `parse_markdown(markdown)` | `DiagramUseCases::parse_markdown` | Markdown → Diagram (Markdown tab, file open). |
+| `open_document(path)` | `DiagramUseCases::open` | Reads and decodes a `.md` file, returning `{path, markdown, diagram}`. |
+| `save_document(path, diagram)` | `DiagramUseCases::save` | Validates, encodes, and writes the file. |
+| `export_diagram(diagram, format)` | `DiagramUseCases::export` | Mermaid/PlantUML preview. |
+| `save_export_file(path, diagram, format)` | `DiagramUseCases::save_export` | Exports and saves to a file. |
+| `get_example(kind)` | `flexuml-samples` + `encode_markdown` | Built-in example for the requested kind. |
 
-### Stato e rendering nel frontend
+### Frontend State and Rendering
 
-- `js/main.js`: stato dell'applicazione (`S`), rendering pannelli, interazioni canvas (selezione, trascinamento, ridimensionamento, connessione da porte o click-click, pan/zoom, nudge da tastiera), inspector dinamico, scheda Markdown bidirezionale, modale export, conferma modifiche non salvate, recenti, tema, undo/redo a snapshot, scorciatoie.
-- `js/shapes.js`: renderer SVG puro. Le forme sono disegnate in coordinate mondo dentro un `viewBox` che rappresenta il viewport; livelli separati per sfondo, relazioni, nodi, etichette delle relazioni e overlay di selezione. Contiene anche il layout automatico di sequence e timing.
-- `js/thumbs.js`: miniature SVG dei 14 tipi per la schermata di benvenuto.
-- `js/icons.js`: set di icone SVG inline.
-- `styles.css`: design system con variabili CSS (tema chiaro/scuro).
+- `js/main.js`: application state (`S`), panel rendering, canvas interactions (selection, dragging, resizing, port or click-click connections, pan/zoom, keyboard nudging), dynamic inspector, two-way Markdown tab, export modal, unsaved changes confirmation, recent files, theme, snapshot undo/redo, and shortcuts.
+- `js/shapes.js`: pure SVG renderer. Shapes are drawn in world coordinates inside a `viewBox` that represents the viewport, with separate layers for background elements, relationships, nodes, relationship labels, and the selection overlay. It also contains the automatic layout for sequence and timing diagrams.
+- `js/thumbs.js`: SVG thumbnails for the 14 diagram types on the welcome screen.
+- `js/icons.js`: inline SVG icon set.
+- `styles.css`: design system with CSS variables (light/dark theme).
 
-La validazione lato client (`validateDiagramForSave`) duplica intenzionalmente i controlli principali del dominio per dare feedback immediato; la validazione autorevole resta comunque nel core Rust.
+Client-side validation (`validateDiagramForSave`) intentionally duplicates the main domain checks to give immediate feedback; authoritative validation still lives in the Rust core.
 
-## Flussi principali
+## Main Flows
 
-**Apertura di un documento**
+**Opening a document**
 
-1. La GUI ottiene il percorso dal dialogo Tauri (`chooseOpenPath`).
+1. The GUI gets a path from the Tauri dialog (`chooseOpenPath`).
 2. `open_document(path)` → `DiagramService::open` → `DocumentStore::read` → `MarkdownCodec::decode` → `Diagram::validate`.
-3. Il DTO `{path, markdown, diagram}` popola tela, inspector, scheda Markdown e recenti.
+3. The `{path, markdown, diagram}` DTO populates the canvas, inspector, Markdown tab, and recent files.
 
-**Salvataggio**
+**Saving**
 
-1. La GUI valida il modello locale (titolo, id, tipi ammessi, riferimenti, dimensioni).
-2. `save_document(path, diagram)` → DTO → tipi di dominio → `DiagramService::save` → `Diagram::validate` → `MarkdownCodec::encode` → `DocumentStore::write`.
-3. La GUI aggiorna `dirty`, percorso, scheda Markdown e recenti con il Markdown canonico restituito.
+1. The GUI validates the local model (title, id, allowed types, references, dimensions).
+2. `save_document(path, diagram)` → DTO → domain types → `DiagramService::save` → `Diagram::validate` → `MarkdownCodec::encode` → `DocumentStore::write`.
+3. The GUI updates `dirty`, the current path, the Markdown tab, and recent files with the canonical Markdown returned by the backend.
 
-**Editing bidirezionale del Markdown**
+**Two-way Markdown editing**
 
-- Tela → testo: `encode_markdown` rigenera il documento quando si apre la scheda Markdown o dopo modifiche al modello (se il testo non è stato modificato a mano).
-- Testo → tela: **Applica** chiama `parse_markdown`; se il tipo coincide con quello aperto, il nuovo diagramma sostituisce il precedente in un unico passo di undo; altrimenti l'errore viene mostrato inline.
+- Canvas → text: `encode_markdown` regenerates the document when the Markdown tab is opened or after model changes (if the text has not been edited by hand).
+- Text → canvas: **Apply** calls `parse_markdown`; if the type matches the open document, the new diagram replaces the previous one in a single undo step; otherwise an inline error is shown.
 
-**Esportazione**
+**Export**
 
-`export_diagram` produce l'anteprima; `save_export_file` scrive il file passando per `DiagramUseCases::save_export` (che valida, esporta e usa `DocumentStore::write`).
+`export_diagram` produces the preview; `save_export_file` writes the file through `DiagramUseCases::save_export` (which validates, exports, and uses `DocumentStore::write`).
 
-**Modifiche non salvate**
+**Unsaved changes**
 
-Alla chiusura del documento o all'apertura di un altro, la GUI chiede *Annulla / Non salvare / Salva*; il salvataggio passa dallo stesso caso d'uso.
+When leaving the document or opening another one, the GUI asks *Cancel / Don't save / Save*; saving goes through the same use case.
 
-## Come estendere FlexUML
+## Extending FlexUML
 
-### Aggiungere un adapter driven (es. store su database o cloud)
+### Adding a Driven Adapter (e.g. a database or cloud store)
 
-1. Crea un crate (o modulo) che dipenda da `flexuml-application` e implementi il trait, per esempio `DocumentStore`.
-2. Traduci gli errori tecnologici in `AppError::Storage`.
-3. Sostituisci la riga corrispondente nel composition root (`build_service` nel desktop e `service` nella CLI). Nessun'altra parte del codice cambia.
+1. Create a crate (or module) that depends on `flexuml-application` and implements the trait, for example `DocumentStore`.
+2. Translate technology errors into `AppError::Storage`.
+3. Replace the corresponding line in the composition root (`build_service` in desktop and `service` in the CLI). No other code changes.
 
-### Aggiungere un formato di esportazione
+### Adding an Export Format
 
-1. Aggiungi una variante a `ExportFormat` in `flexuml-application/src/ports.rs` (id, label, estensione) e il relativo ramo in `DiagramExporter`/`CompositeExporter`.
-2. Estendi il frontend: pulsante/tab nel modale export e filtro del dialogo in `bridge.js`.
-3. Aggiungi test in `flexuml-export` per tutti i 14 tipi.
+1. Add a variant to `ExportFormat` in `flexuml-application/src/ports.rs` (id, label, extension) and the matching branch in `DiagramExporter`/`CompositeExporter`.
+2. Extend the frontend: button/tab in the export modal and dialog filter in `bridge.js`.
+3. Add tests in `flexuml-export` for all 14 diagram types.
 
-### Aggiungere o modificare un tipo di diagramma / elemento / relazione
+### Adding or Changing a Diagram Type, Element, or Relationship
 
-1. Modifica il catalogo in `flexuml-domain/src/catalog.rs` (`DIAGRAM_SPECS`, `ELEMENT_SPECS`, `RELATIONSHIP_SPECS`).
-2. Aggiungi il rendering della forma in `ui/js/shapes.js`, la miniatura in `ui/js/thumbs.js` e, se serve, la sezione dedicata nell'inspector (`ui/js/main.js`).
-3. Aggiorna exporter Mermaid/PlantUML e relativi test.
-4. Rigenera il catalogo e gli esempi:
+1. Update the catalog in `flexuml-domain/src/catalog.rs` (`DIAGRAM_SPECS`, `ELEMENT_SPECS`, `RELATIONSHIP_SPECS`).
+2. Add the shape rendering in `ui/js/shapes.js`, the thumbnail in `ui/js/thumbs.js`, and, if needed, the dedicated inspector section (`ui/js/main.js`).
+3. Update the Mermaid/PlantUML exporters and their tests.
+4. Regenerate the catalog and examples:
    ```bash
    cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
    cargo run -p flexuml-cli -- examples examples
-   cp examples/sample-*.md crates/flexuml-desktop/ui/examples/
+   cargo run -p flexuml-cli -- examples crates/flexuml-desktop/ui/examples
    ```
-5. Aggiorna `docs/uml-support.md`.
+5. Update `docs/uml-support.md`.
 
-### Aggiungere un comando Tauri
+### Adding a Tauri Command
 
-1. Implementa il comando in `crates/flexuml-desktop/src/commands.rs` delegando alla porta driving.
-2. Registralo in `tauri::generate_handler![...]` in `lib.rs`.
-3. Aggiungi il metodo in `api` di `ui/js/bridge.js` e il comando corrispondente in `ui/js/mock.js`.
-4. Se introduce un nuovo permesso, aggiorna `capabilities/default.json`.
+1. Implement the command in `crates/flexuml-desktop/src/commands.rs`, delegating to the driving port.
+2. Register it in `tauri::generate_handler![...]` in `lib.rs`.
+3. Add the method to `api` in `ui/js/bridge.js` and the matching command in `ui/js/mock.js`.
+4. If it introduces a new permission, update `capabilities/default.json`.
 
-## Strategia di test
+## Testing Strategy
 
-| Livello | Crate | Cosa verifica |
+| Level | Crate | What it verifies |
 | --- | --- | --- |
-| Dominio | `flexuml-domain` | catalogo coerente (spec uniche, riferimenti validi), builder, regole di validazione. |
-| Applicazione | `flexuml-application` | casi d'uso con **fake in-memory** di codec, store ed exporter (nessun filesystem). |
-| Codec | `flexuml-markdown` | round-trip senza perdite, stabilità della codifica, CRLF/BOM, YAML manoscritto, errori diagnostici. |
-| Export | `flexuml-export` | sintassi Mermaid/PlantUML per tutti i 14 tipi, ordinamento messaggi, transizioni, timing. |
-| Storage | `flexuml-storage` | scrittura/lettura file e creazione cartelle. |
-| Esempi | `flexuml-samples` | i 14 esempi sono validi e coprono elementi/relazioni rappresentativi. |
-| End-to-end | CLI | `validate` ed `export` sui 14 file in `examples/`. |
-| UI | Firefox headless + bridge mock | boot, rendering dei 14 esempi, palette, drag/resize, connessioni, inspector, Markdown bidirezionale, export, tema, scorciatoie, recenti. |
+| Domain | `flexuml-domain` | coherent catalog (unique specs, valid references), builders, validation rules. |
+| Application | `flexuml-application` | use cases with **in-memory fakes** for codec, store, and exporter (no filesystem). |
+| Codec | `flexuml-markdown` | lossless round-trip, encoding stability, CRLF/BOM, hand-written YAML, diagnostic errors. |
+| Export | `flexuml-export` | Mermaid/PlantUML syntax for all 14 types, message ordering, transitions, timing. |
+| Storage | `flexuml-storage` | file read/write and directory creation. |
+| Examples | `flexuml-samples` | all 14 examples are valid and cover representative elements/relationships. |
+| End-to-end | CLI | `validate` and `export` on the 14 files in `examples/`. |
+| UI | headless Firefox + mock bridge | boot, rendering of all 14 examples, palette, drag/resize, connections, inspector, two-way Markdown, export, theme, shortcuts, recent files. |

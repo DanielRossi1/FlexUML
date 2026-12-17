@@ -20,7 +20,7 @@ impl FileDocumentStore {
 impl DocumentStore for FileDocumentStore {
     fn read(&self, location: &str) -> Result<String, AppError> {
         fs::read_to_string(location)
-            .map_err(|error| AppError::Storage(format!("impossibile leggere `{location}`: {error}")))
+            .map_err(|error| AppError::Storage(format!("cannot read `{location}`: {error}")))
     }
 
     fn write(&self, location: &str, contents: &str) -> Result<(), AppError> {
@@ -29,14 +29,14 @@ impl DocumentStore for FileDocumentStore {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 fs::create_dir_all(parent).map_err(|error| {
                     AppError::Storage(format!(
-                        "impossibile creare la cartella `{}`: {error}",
+                        "cannot create directory `{}`: {error}",
                         parent.display()
                     ))
                 })?;
             }
         }
         fs::write(path, contents)
-            .map_err(|error| AppError::Storage(format!("impossibile scrivere `{location}`: {error}")))
+            .map_err(|error| AppError::Storage(format!("cannot write `{location}`: {error}")))
     }
 }
 
@@ -50,8 +50,8 @@ mod tests {
         let path = dir.join("nested").join("doc.md");
         let location = path.to_string_lossy().to_string();
         let store = FileDocumentStore::new();
-        store.write(&location, "contenuto").unwrap();
-        assert_eq!(store.read(&location).unwrap(), "contenuto");
+        store.write(&location, "contents").unwrap();
+        assert_eq!(store.read(&location).unwrap(), "contents");
         let _ = fs::remove_dir_all(&dir);
     }
 }

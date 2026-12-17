@@ -40,7 +40,7 @@ mod tests {
     use flexuml_domain::{DiagramKind, Element, Relationship};
 
     fn class_diagram() -> Diagram {
-        Diagram::new(DiagramKind::Class, "Ordini")
+        Diagram::new(DiagramKind::Class, "Orders")
             .with_elements([
                 Element::with_catalog_size("a", "class", "Customer", 0.0, 0.0)
                     .with_attributes(["+ id: UUID"])
@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn every_diagram_kind_exports_to_both_formats() {
         for kind in DiagramKind::ALL {
-            let diagram = Diagram::new(kind, "Titolo di prova");
+            let diagram = Diagram::new(kind, "Test title");
             let mermaid = CompositeExporter.export_mermaid(&diagram);
             let plantuml = CompositeExporter.export_plantuml(&diagram);
             assert!(!mermaid.trim().is_empty(), "empty Mermaid for {kind:?}");
@@ -119,10 +119,10 @@ mod tests {
 
     #[test]
     fn state_diagram_maps_pseudostates_to_star_syntax() {
-        let diagram = Diagram::new(DiagramKind::StateMachine, "Ciclo")
+        let diagram = Diagram::new(DiagramKind::StateMachine, "Cycle")
             .with_elements([
                 Element::with_catalog_size("i", "initial_pseudo", "", 0.0, 0.0),
-                Element::with_catalog_size("s", "state", "Attivo", 100.0, 0.0),
+                Element::with_catalog_size("s", "state", "Active", 100.0, 0.0),
                 Element::with_catalog_size("f", "final_state", "", 300.0, 0.0),
             ])
             .with_relationships([
@@ -130,26 +130,25 @@ mod tests {
                 Relationship::new("t2", "transition", "s", "f").with_label("stop"),
             ]);
         let mermaid = CompositeExporter.export_mermaid(&diagram);
-        assert!(mermaid.contains("[*] --> Attivo"));
-        assert!(mermaid.contains("Attivo --> [*] : stop"));
+        assert!(mermaid.contains("[*] --> Active"));
+        assert!(mermaid.contains("Active --> [*] : stop"));
         let plantuml = CompositeExporter.export_plantuml(&diagram);
-        assert!(plantuml.contains("[*] --> Attivo"));
-        assert!(plantuml.contains("Attivo --> [*] : stop"));
+        assert!(plantuml.contains("[*] --> Active"));
+        assert!(plantuml.contains("Active --> [*] : stop"));
     }
 
     #[test]
     fn timing_diagram_generates_time_markers() {
-        let diagram = Diagram::new(DiagramKind::Timing, "Latenza")
-            .with_elements([
-                Element::with_catalog_size("lane", "timing_lifeline", "Rete", 0.0, 100.0),
-                Element::with_catalog_size("s1", "timing_state", "Idle", 100.0, 110.0)
-                    .with_parent("lane"),
-                Element::with_catalog_size("s2", "timing_state", "Busy", 360.0, 110.0)
-                    .with_parent("lane"),
-            ]);
+        let diagram = Diagram::new(DiagramKind::Timing, "Latency").with_elements([
+            Element::with_catalog_size("lane", "timing_lifeline", "Network", 0.0, 100.0),
+            Element::with_catalog_size("s1", "timing_state", "Idle", 100.0, 110.0)
+                .with_parent("lane"),
+            Element::with_catalog_size("s2", "timing_state", "Busy", 360.0, 110.0)
+                .with_parent("lane"),
+        ]);
         let plantuml = CompositeExporter.export_plantuml(&diagram);
-        assert!(plantuml.contains("robust \"Rete\" as Rete"));
-        assert!(plantuml.contains("@100\nRete is Idle"));
-        assert!(plantuml.contains("@360\nRete is Busy"));
+        assert!(plantuml.contains("robust \"Network\" as Network"));
+        assert!(plantuml.contains("@100\nNetwork is Idle"));
+        assert!(plantuml.contains("@360\nNetwork is Busy"));
     }
 }

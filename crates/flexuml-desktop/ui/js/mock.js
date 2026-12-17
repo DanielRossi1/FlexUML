@@ -198,9 +198,9 @@ function encodeMarkdown(diagram) {
 
 function parseMarkdown(markdown) {
   const text = String(markdown ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  if (!text.startsWith("---")) throw "frontmatter YAML mancante: il file deve iniziare con una riga `---`";
+  if (!text.startsWith("---")) throw "missing YAML front matter: the file must start with a `---` line";
   const frontEnd = text.indexOf("\n---", 3);
-  if (frontEnd < 0) throw "frontmatter YAML non chiuso";
+  if (frontEnd < 0) throw "unclosed YAML front matter";
   const frontRaw = text.slice(4, frontEnd);
   const front = {};
   for (const line of frontRaw.split("\n")) {
@@ -208,20 +208,20 @@ function parseMarkdown(markdown) {
     const [k, v] = splitKey(line.trim());
     front[k] = parseScalar(v);
   }
-  if (Number(front.flexuml) !== 1 && front.flexuml !== "1") throw "formato FlexUML non supportato: atteso `flexuml: 1`";
-  if (!front.type) throw "campo `type` mancante nel frontmatter";
-  if (!front.title) throw "campo `title` mancante nel frontmatter";
+  if (Number(front.flexuml) !== 1 && front.flexuml !== "1") throw "unsupported FlexUML format: expected `flexuml: 1`";
+  if (!front.type) throw "missing `type` field in front matter";
+  if (!front.title) throw "missing `title` field in front matter";
   const body = text.slice(frontEnd + 4);
   const fenceRe = /^```flexuml\s*$/m;
   const match = fenceRe.exec(body);
-  if (!match) throw "blocco di codice ```flexuml mancante nel corpo Markdown";
+  if (!match) throw "missing ```flexuml code block in the Markdown body";
   const blockStart = match.index + match[0].length;
   const closeIdx = body.indexOf("\n```", blockStart);
-  if (closeIdx < 0) throw "blocco ```flexuml non chiuso (manca la riga ``` finale)";
+  if (closeIdx < 0) throw "unterminated ```flexuml block (missing closing ``` line)";
   const blockText = body.slice(blockStart, closeIdx);
   let block;
   try { block = JSON.parse(blockText); } catch { block = parseYamlSubset(blockText); }
-  if (!block || typeof block !== "object") throw "blocco ```flexuml non valido";
+  if (!block || typeof block !== "object") throw "invalid ```flexuml block";
   const before = body.slice(0, match.index).replace(/^\s*\n/, "").split("\n");
   if (before.length && before[0].startsWith("# ")) before.shift();
   const description = before.join("\n").trim();
@@ -301,7 +301,7 @@ function mockExport(diagram, format) {
     for (const el of elements.filter((e) => /lifeline/.test(e.kind))) lines.push(`participant "${safe(el.name)}" as ${el.id.replace(/[^A-Za-z0-9_]/g, "_")}`);
     for (const rel of rels.filter((r) => r.kind.startsWith("message_")).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))) {
       const a = rel.from.replace(/[^A-Za-z0-9_]/g, "_"), b = rel.to.replace(/[^A-Za-z0-9_]/g, "_");
-      lines.push(`${a} -> ${b} : ${safe(rel.label || "messaggio")}`);
+      lines.push(`${a} -> ${b} : ${safe(rel.label || "message")}`);
     }
   } else {
     for (const el of elements) lines.push(`rectangle "${safe(el.name || el.kind)}" as ${el.id.replace(/[^A-Za-z0-9_]/g, "_")}`);
@@ -323,7 +323,7 @@ export async function mockInvoke(command, args = {}) {
     case "get_catalog": {
       if (!catalogCache) {
         const response = await fetch("catalog.json");
-        if (!response.ok) throw "catalogo non trovato (catalog.json)";
+        if (!response.ok) throw "catalog not found (catalog.json)";
         catalogCache = await response.json();
       }
       return structuredClone(catalogCache);
@@ -331,7 +331,7 @@ export async function mockInvoke(command, args = {}) {
     case "new_diagram": {
       const catalog = await mockInvoke("get_catalog");
       const spec = catalog.diagrams.find((d) => d.id === args.kind);
-      if (!spec) throw `tipo di diagramma sconosciuto \`${args.kind}\``;
+      if (!spec) throw `unknown diagram kind \`${args.kind}\``;
       return {
         id: `diagram-${Date.now().toString(16)}-1`,
         title: (args.title || "").trim() || spec.label,
@@ -348,7 +348,7 @@ export async function mockInvoke(command, args = {}) {
     case "open_document": {
       const files = loadFiles();
       const markdown = files[args.path];
-      if (markdown == null) throw `file non trovato: ${args.path}`;
+      if (markdown == null) throw `file not found: ${args.path}`;
       return { path: args.path, markdown, diagram: parseMarkdown(markdown) };
     }
     case "save_document": {
@@ -371,12 +371,12 @@ export async function mockInvoke(command, args = {}) {
     }
     case "get_example": {
       const response = await fetch(`examples/sample-${args.kind}.md`);
-      if (!response.ok) throw `esempio non trovato per ${args.kind}`;
+      if (!response.ok) throw `example not found for ${args.kind}`;
       const markdown = await response.text();
       return { path: null, markdown, diagram: parseMarkdown(markdown) };
     }
     default:
-      throw `comando mock sconosciuto: ${command}`;
+      throw `unknown mock command: ${command}`;
   }
 }
 
@@ -410,7 +410,7 @@ export function mockOpenDialog() {
 }
 
 export function mockSaveDialog(defaultName) {
-  const name = window.prompt("Salva come (nome file)", defaultName);
+  const name = window.prompt("Save as (file name)", defaultName);
   if (!name) return null;
   return name.startsWith("/mock/") || name.startsWith("/") ? name : `/mock/${name}`;
 }

@@ -241,7 +241,9 @@ function textAccentStyle(el) {
 
 export function elementFrontMarkup(el, ctx = {}) {
   if (BACK_LAYER_KINDS.has(el.kind)) return "";
-  if (isLifeline(el)) return lifelineHeaderMarkup(el, ctx);
+  if (isLifeline(el)) {
+    return `<g class="uml-node" data-el-id="${esc(el.id)}">${lifelineHeaderMarkup(el, ctx)}</g>`;
+  }
   const common = `data-el-id="${esc(el.id)}"`;
   const kind = el.kind;
   let inner = "";
@@ -313,7 +315,7 @@ export function elementBackMarkup(el, ctx = {}) {
     const cx = el.x + el.width / 2;
     const top = el.y + lifelineHeaderHeight(el);
     const bottom = el.y + Math.max(el.height, lifelineHeaderHeight(el) + 40);
-    return `<g class="uml-node lifeline-back" data-el-id="${esc(el.id)}" style="pointer-events:none">
+    return `<g class="lifeline-back" data-el-id="${esc(el.id)}" style="pointer-events:none">
       <line x1="${r(cx)}" y1="${r(top)}" x2="${r(cx)}" y2="${r(bottom)}" fill="none" stroke="var(--c-border)" stroke-width="1.6" stroke-dasharray="7 6" vector-effect="non-scaling-stroke"/>
     </g>`;
   }

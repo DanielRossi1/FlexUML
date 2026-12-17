@@ -12,7 +12,7 @@ export const runtime = {
 };
 
 function normalizeError(error) {
-  if (!error) return "Errore sconosciuto";
+  if (!error) return "Unknown error";
   if (typeof error === "string") return error;
   if (error.message) return error.message;
   try { return JSON.stringify(error); } catch { return String(error); }
@@ -49,8 +49,8 @@ export async function chooseOpenPath() {
   if (tauriDialog && tauriDialog.open) {
     const selected = await tauriDialog.open({
       multiple: false,
-      title: "Apri diagramma FlexUML",
-      filters: [{ name: "Markdown FlexUML", extensions: ["md", "markdown"] }],
+      title: "Open FlexUML diagram",
+      filters: [{ name: "FlexUML Markdown", extensions: ["md", "markdown"] }],
     });
     if (!selected) return null;
     if (typeof selected === "string") return selected;
@@ -65,10 +65,10 @@ export async function chooseSavePath(defaultName, kind = "document") {
     ? [{ name: "Mermaid", extensions: ["mmd", "mermaid", "md"] }]
     : kind === "plantuml"
       ? [{ name: "PlantUML", extensions: ["puml", "plantuml", "pu"] }]
-      : [{ name: "Markdown FlexUML", extensions: ["md"] }];
+      : [{ name: "FlexUML Markdown", extensions: ["md"] }];
   if (tauriDialog && tauriDialog.save) {
     const selected = await tauriDialog.save({
-      title: kind === "document" ? "Salva diagramma FlexUML" : "Esporta diagramma",
+      title: kind === "document" ? "Save FlexUML diagram" : "Export diagram",
       defaultPath: defaultName,
       filters,
     });

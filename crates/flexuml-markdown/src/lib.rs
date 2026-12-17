@@ -6,12 +6,12 @@
 //! ---
 //! flexuml: 1
 //! type: class
-//! title: Sistema di ordini
+//! title: Order system
 //! ---
 //!
-//! # Sistema di ordini
+//! # Order system
 //!
-//! Descrizione libera in Markdown.
+//! Free-form Markdown description.
 //!
 //! ```flexuml
 //! id: diagram-...
@@ -33,9 +33,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use flexuml_application::{AppError, MarkdownCodec};
-use flexuml_domain::{
-    Diagram, DiagramKind, Element, ElementKind, Relationship, RelationshipKind,
-};
+use flexuml_domain::{Diagram, DiagramKind, Element, ElementKind, Relationship, RelationshipKind};
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
@@ -61,28 +59,28 @@ impl fmt::Display for MarkdownError {
         match self {
             MarkdownError::MissingFrontMatter => write!(
                 f,
-                "frontmatter YAML mancante: il file deve iniziare con una riga `---`"
+                "missing YAML front matter: the file must start with a `---` line"
             ),
             MarkdownError::InvalidFrontMatter(message) => {
-                write!(f, "frontmatter YAML non valido: {message}")
+                write!(f, "invalid YAML front matter: {message}")
             }
             MarkdownError::UnsupportedVersion(version) => write!(
                 f,
-                "versione del formato FlexUML non supportata: {version} (supportata: {FORMAT_VERSION})"
+                "unsupported FlexUML format version: {version} (supported: {FORMAT_VERSION})"
             ),
             MarkdownError::UnknownDiagramType(kind) => write!(
                 f,
-                "tipo di diagramma sconosciuto `{kind}` (validi: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing)"
+                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing)"
             ),
             MarkdownError::MissingModelBlock => write!(
                 f,
-                "blocco di codice ```{FENCE_LANGUAGE} mancante nel corpo Markdown"
+                "missing ```{FENCE_LANGUAGE} code block in the Markdown body"
             ),
             MarkdownError::UnterminatedModelBlock => {
-                write!(f, "blocco ```{FENCE_LANGUAGE} non chiuso (manca la riga ``` finale)")
+                write!(f, "unterminated ```{FENCE_LANGUAGE} block (missing closing ``` line)")
             }
             MarkdownError::InvalidModelBlock(message) => {
-                write!(f, "blocco ```{FENCE_LANGUAGE} non valido: {message}")
+                write!(f, "invalid ```{FENCE_LANGUAGE} block: {message}")
             }
         }
     }
@@ -131,15 +129,27 @@ struct ElementBlock {
     width: f64,
     #[serde(deserialize_with = "de_f64_lenient")]
     height: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     stereotype: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attributes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     methods: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     parent: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     props: BTreeMap<String, String>,
@@ -151,15 +161,35 @@ struct RelationshipBlock {
     kind: String,
     from: String,
     to: String,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     source_multiplicity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     target_multiplicity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_string_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
     stereotype: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u32_lenient")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_u32_lenient"
+    )]
     order: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     props: BTreeMap<String, String>,
@@ -173,7 +203,7 @@ where
     impl Visitor<'_> for F64Visitor {
         type Value = f64;
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("un numero (es. 120 o 120.5)")
+            f.write_str("a number (e.g. 120 or 120.5)")
         }
         fn visit_f64<E>(self, value: f64) -> Result<f64, E> {
             Ok(value)
@@ -188,7 +218,7 @@ where
             value
                 .trim()
                 .parse::<f64>()
-                .map_err(|_| E::custom(format!("numero non valido `{value}`")))
+                .map_err(|_| E::custom(format!("invalid number `{value}`")))
         }
     }
     deserializer.deserialize_any(F64Visitor)
@@ -233,16 +263,16 @@ where
         None => Ok(None),
         Some(LenientScalar::UInt(number)) => u32::try_from(number)
             .map(Some)
-            .map_err(|_| de::Error::custom(format!("ordine fuori intervallo: {number}"))),
+            .map_err(|_| de::Error::custom(format!("order out of range: {number}"))),
         Some(LenientScalar::Int(number)) => u32::try_from(number)
             .map(Some)
-            .map_err(|_| de::Error::custom(format!("ordine non valido: {number}"))),
+            .map_err(|_| de::Error::custom(format!("invalid order: {number}"))),
         Some(LenientScalar::String(text)) => text
             .trim()
             .parse::<u32>()
             .map(Some)
-            .map_err(|_| de::Error::custom(format!("ordine non valido: `{text}`"))),
-        Some(_) => Err(de::Error::custom("ordine non valido")),
+            .map_err(|_| de::Error::custom(format!("invalid order: `{text}`"))),
+        Some(_) => Err(de::Error::custom("invalid order")),
     }
 }
 
@@ -481,7 +511,8 @@ pub fn yaml_snapshot(diagram: &Diagram) -> Result<Value, MarkdownError> {
     let markdown = FlexMarkdownCodec.encode_diagram(diagram)?;
     let (_, body) = split_front_matter(&markdown)?;
     let (block, _) = extract_model_block(body)?;
-    serde_yaml::from_str(&block).map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))
+    serde_yaml::from_str(&block)
+        .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))
 }
 
 #[cfg(test)]
@@ -489,9 +520,9 @@ mod tests {
     use super::*;
 
     fn sample_diagram() -> Diagram {
-        Diagram::new(DiagramKind::Class, "Sistema di ordini: \"v1\"")
+        Diagram::new(DiagramKind::Class, "Order system: \"v1\"")
             .with_id("diagram-test")
-            .with_description("Diagramma del **dominio** ordini.\n\nSeconda riga.")
+            .with_description("Order **domain** diagram.\n\nSecond line.")
             .with_elements([
                 Element::new("customer", "class", "Customer", 80.0, 100.0, 230.0, 150.0)
                     .with_stereotype("entity")
@@ -511,7 +542,7 @@ mod tests {
     fn encode_produces_markdown_document() {
         let markdown = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
         assert!(markdown.starts_with("---\nflexuml: 1\ntype: class\ntitle:"));
-        assert!(markdown.contains("# Sistema di ordini"));
+        assert!(markdown.contains("# Order system"));
         assert!(markdown.contains("```flexuml\n"));
         assert!(markdown.contains("kind: association"));
         assert!(markdown.ends_with("```\n"));
@@ -531,7 +562,7 @@ mod tests {
     #[test]
     fn every_diagram_kind_roundtrips_frontmatter() {
         for kind in DiagramKind::ALL {
-            let diagram = Diagram::new(kind, "Titolo").with_id("d");
+            let diagram = Diagram::new(kind, "Title").with_id("d");
             let markdown = FlexMarkdownCodec.encode_diagram(&diagram).unwrap();
             let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
             assert_eq!(decoded.kind, kind);
@@ -543,26 +574,26 @@ mod tests {
         let markdown = r#"---
 flexuml: 1
 type: usecase
-title: "Acquisti online"
+title: "Online shopping"
 ---
 
-# Acquisti online
+# Online shopping
 
-Versione modificata a mano.
+Hand-edited version.
 
 ```flexuml
 id: hand-made
 elements:
-  - id: cliente
+  - id: customer
     kind: actor
-    name: Cliente
+    name: Customer
     x: 40
     y: 120
     width: 90
     height: 120
-  - id: acquista
+  - id: buy
     kind: use_case
-    name: Acquista
+    name: Buy
     x: 320
     y: 130
     width: 200
@@ -570,15 +601,15 @@ elements:
 relationships:
   - id: r1
     kind: association
-    from: cliente
-    to: acquista
+    from: customer
+    to: buy
     target_multiplicity: 1..*
 ```
 "#;
         let diagram = FlexMarkdownCodec.decode_diagram(markdown).unwrap();
         assert_eq!(diagram.kind, DiagramKind::UseCase);
-        assert_eq!(diagram.title, "Acquisti online");
-        assert_eq!(diagram.description, "Versione modificata a mano.");
+        assert_eq!(diagram.title, "Online shopping");
+        assert_eq!(diagram.description, "Hand-edited version.");
         assert_eq!(diagram.elements.len(), 2);
         assert_eq!(diagram.elements[0].x, 40.0);
         assert_eq!(
@@ -599,7 +630,9 @@ relationships:
     #[test]
     fn reports_helpful_errors() {
         assert_eq!(
-            FlexMarkdownCodec.decode_diagram("# solo markdown").unwrap_err(),
+            FlexMarkdownCodec
+                .decode_diagram("# markdown only")
+                .unwrap_err(),
             MarkdownError::MissingFrontMatter
         );
         let missing_block = "---\nflexuml: 1\ntype: class\ntitle: X\n---\n\n# X\n";

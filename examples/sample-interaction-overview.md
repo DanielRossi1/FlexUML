@@ -1,12 +1,12 @@
 ---
 flexuml: 1
 type: interaction-overview
-title: Flusso di checkout
+title: Checkout flow
 ---
 
-# Flusso di checkout
+# Checkout flow
 
-Panoramica del flusso di checkout: interazioni riutilizzabili, decisione e azione di errore.
+Overview of the checkout flow: reusable interactions, decision and error action.
 
 ```flexuml
 id: sample-interaction-overview
@@ -20,35 +20,35 @@ elements:
   height: 34.0
 - id: browse
   kind: interaction_use
-  name: 'ref: Sfoglia catalogo'
+  name: 'ref: Browse catalog'
   x: 150.0
   y: 65.0
   width: 240.0
   height: 100.0
 - id: cart
   kind: interaction_use
-  name: 'ref: Gestisci carrello'
+  name: 'ref: Manage cart'
   x: 450.0
   y: 65.0
   width: 240.0
   height: 100.0
 - id: decision
   kind: decision_node
-  name: Scorte?
+  name: In stock?
   x: 535.0
   y: 220.0
   width: 70.0
   height: 70.0
 - id: pay
   kind: interaction_use
-  name: 'ref: Paga ordine'
+  name: 'ref: Pay for order'
   x: 450.0
   y: 360.0
   width: 240.0
   height: 100.0
 - id: notify
   kind: action
-  name: Notifica errore
+  name: Notify error
   x: 160.0
   y: 370.0
   width: 190.0
@@ -84,7 +84,7 @@ relationships:
   kind: control_flow
   from: decision
   to: pay
-  label: '[sì]'
+  label: '[yes]'
 - id: f5
   kind: control_flow
   from: decision

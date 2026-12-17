@@ -1,19 +1,19 @@
 ---
 flexuml: 1
 type: component
-title: Architettura applicativa
+title: Application architecture
 ---
 
-# Architettura applicativa
+# Application architecture
 
-Componenti principali del sistema, interfacce fornite/richieste e dipendenze di comunicazione.
+Main system components, provided/required interfaces and communication dependencies.
 
 ```flexuml
 id: sample-component
 elements:
 - id: web
   kind: component
-  name: Portale Web
+  name: Web Portal
   x: 40.0
   y: 80.0
   width: 230.0
@@ -27,35 +27,35 @@ elements:
   height: 100.0
 - id: orders
   kind: component
-  name: Servizio Ordini
+  name: Order Service
   x: 640.0
   y: 80.0
   width: 230.0
   height: 100.0
 - id: iface
   kind: provided_interface
-  name: IRegistraOrdini
+  name: IRegisterOrders
   x: 700.0
   y: 260.0
   width: 110.0
   height: 96.0
 - id: req
   kind: required_interface
-  name: ICatalogo
+  name: ICatalog
   x: 470.0
   y: 465.0
   width: 110.0
   height: 96.0
 - id: inventory
   kind: component
-  name: Servizio Magazzino
+  name: Inventory Service
   x: 640.0
   y: 440.0
   width: 230.0
   height: 100.0
 - id: db
   kind: component
-  name: Database PostgreSQL
+  name: PostgreSQL Database
   x: 40.0
   y: 420.0
   width: 230.0
@@ -90,7 +90,7 @@ relationships:
   kind: dependency
   from: inventory
   to: orders
-  label: eventi
+  label: events
 - id: r6
   kind: association
   from: inventory
