@@ -114,14 +114,18 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Collect release assets
+        run: |
+          mkdir -p release
+          find dist -type f \( \
+            -name '*.deb' -o -name '*.AppImage' -o -name '*.msi' \
+            -o -name '*.dmg' -o -name '*.app.zip' \
+            -o -name 'flexuml-desktop.exe' -o -name '*-setup.exe' \
+          \) -exec cp -v {} release/ \;
+          ls -la release
+
       - name: Publish release assets
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/*.deb
-            dist/*.AppImage
-            dist/*.exe
-            dist/*.msi
-            dist/*.dmg
-            dist/*.app.zip
+          files: release/*
           generate_release_notes: true
