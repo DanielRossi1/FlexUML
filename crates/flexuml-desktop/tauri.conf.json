@@ -25,7 +25,13 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": "all",
+    "publisher": "Daniel Rossi",
+    "copyright": "Copyright © 2026 Daniel Rossi",
+    "category": "DeveloperTool",
+    "shortDescription": "UML 2.5 sketches in Markdown",
+    "longDescription": "FlexUML is a desktop editor for all 14 UML 2.5 diagram types. Diagrams are stored as readable Markdown files and can be exported to Mermaid and PlantUML.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
