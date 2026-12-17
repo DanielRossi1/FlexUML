@@ -5,7 +5,7 @@ FlexUML includes a **Model Context Protocol (MCP) server** so that AI agents can
 - **Transport**: Streamable HTTP (JSON responses), bound to the loopback interface only.
 - **Endpoint**: `http://127.0.0.1:3927/mcp`
 - **Authentication**: bearer token, generated on first run and regeneratable from the app.
-- **Scope**: the 16 tools and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 21 example resources, 25 entries in total), plus the built-in guide sent to clients at initialization.
+- **Scope**: the 17 tools and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 21 example resources, 25 entries in total), plus the built-in guide sent to clients at initialization.
 
 The implementation lives in `crates/flexuml-desktop/src/mcp/`: `mod.rs` (settings, manager, live bridge), `ops.rs` (guardrail-aware helpers), and `server.rs` (tools, resources, HTTP router).
 
@@ -92,12 +92,13 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 | `open_document` | Open a FlexUML Markdown file from disk and load it in the live editor |
 | `save_document` | Save the current or supplied diagram to a FlexUML Markdown file |
 | `apply_markdown` | Parse and apply a full FlexUML Markdown document to the live editor |
-| `add_element` | Add an element to the live diagram. Omitting x/y auto-places it; invalid explicit positions are rejected unless override is true |
-| `update_element` | Update an element by id. Geometry changes to locked elements and guardrail violations require override:true |
+| `add_element` | Describe semantics only (kind, name, parent): omit x/y, width and height and FlexUML places and sizes the element. Explicit positions that violate layout guardrails are rejected unless override is true |
+| `update_element` | Update an element by id (name, stereotype, attributes, methods, props, parent). Explicit geometry changes to locked elements or guardrail violations require override:true |
 | `remove_element` | Remove an element by id together with its relationships |
-| `add_relationship` | Add a relationship between two elements, with optional label, multiplicities, order, waypoints and props |
+| `add_relationship` | Add a relationship between two elements with optional label, multiplicities, order and props. Omit waypoints: FlexUML routes the arrow automatically |
 | `update_relationship` | Update a relationship by id, including endpoints, label, order, waypoints and props |
 | `remove_relationship` | Remove a relationship by id |
+| `apply_batch` | Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. See [Batch operations](#batch-operations) |
 | `validate_diagram` | Validate semantic rules and layout guardrails; returns errors, warnings and isolated elements |
 | `layout_diagram` | Run the deterministic auto-layout (respects locked elements) and mirror the result in the live editor |
 | `export_diagram` | Export the diagram to Mermaid, PlantUML, SVG or PNG; optionally save it to a file |
@@ -115,6 +116,55 @@ Common parameters:
 - `create_diagram`: `kind` (required), `title`, `description`, `sync`.
 - `open_document` / `save_document`: `path` (absolute path), `sync`; `save_document` uses the current path when `path` is omitted.
 - `get_example`: `kind` (required).
+- `apply_batch`: `operations` (required, ordered), optional `diagram`, `sync`, and `override`. See below.
+
+## Semantic-Only Mode
+
+Describe semantics only: elements, names and relationships. Omit coordinates, sizes and waypoints; FlexUML places, sizes and routes them.
+
+- `add_element` without `x`/`y` is placed in a free spot next to the existing diagram. Without `width`/`height` the catalog default size is used.
+- `add_relationship` and `update_relationship` without `waypoints` leave the route automatic. Waypoints are only needed to pin a route by hand.
+- Self-connections are still checked against the guardrails, because an automatic route cannot describe them.
+
+Use `apply_batch` for many changes.
+
+## Batch operations
+
+`apply_batch` applies an ordered list of operations to one copy of the open document and commits the result once (one editor sync). Later operations may reference ids created earlier in the same batch.
+
+Each operation is an object with `op` plus the same fields as the matching single tool. Fields that do not apply to the chosen `op` are ignored.
+
+| `op` | Fields |
+| --- | --- |
+| `add_element` | `kind` (required), `id`, `name`, `x`, `y`, `width`, `height`, `stereotype`, `attributes`, `methods`, `color`, `parent`, `locked`, `props` |
+| `update_element` | `id` (required), and any element field above except `kind` |
+| `remove_element` | `id` (required) |
+| `add_relationship` | `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints`, `props` |
+| `update_relationship` | `id` (required), and any relationship field above except `kind`, `from` and `to` (which may be provided to change endpoints) |
+| `remove_relationship` | `id` (required) |
+
+Every operation also accepts `override`. A batch-level `override: true` applies it to every operation and lets the batch commit despite remaining layout issues.
+
+Rules:
+
+- Operations run in order. If any operation fails, a semantic check fails, or a layout issue remains after FlexUML's automatic layout, the whole batch is rejected and the document is left unchanged. The error names the failing operation index, for example `operation 1 (add_relationship) failed: ...`.
+- When the batch leaves guardrail issues among the items it touched, FlexUML re-runs the automatic layout (locked elements stay put) before deciding. Items with explicit coordinates can move in that case.
+- The success result includes `applied` (counts), `createdIds` (`elements` and `relationships`), `validation` and the usual `path`, `markdown` and `diagram` fields.
+
+Example:
+
+```json
+{
+  "sync": true,
+  "operations": [
+    {"op": "add_element", "kind": "class", "id": "customer", "name": "Customer"},
+    {"op": "add_element", "kind": "class", "id": "order", "name": "Order"},
+    {"op": "add_relationship", "kind": "association", "from": "customer", "to": "order", "label": "places", "sourceMultiplicity": "1", "targetMultiplicity": "0..*"}
+  ]
+}
+```
+
+Note that the JSON uses the camelCase field names the tools expect.
 
 ## Layout Guardrails for Agents
 
@@ -124,7 +174,7 @@ Agents should follow the same rules as the editor (see [uml-support.md](uml-supp
 - Background layers (`system_boundary`, `architecture_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`), elements with a `parent`, and `port` elements are exempt from the node spacing checks.
 - Omit `x` and `y` on `add_element` to let FlexUML place the element in a free spot. Explicit positions that break the guardrails are rejected unless you pass `override: true`.
 - Elements with `locked: true` cannot be moved, resized, reparented or deleted unless you pass `override: true`. Auto-layout never moves locked elements.
-- The recommended workflow is: inspect with `get_document`, change with the element and relationship tools, run `layout_diagram` when the diagram has grown, and check `validate_diagram` before exporting.
+- The recommended workflow is: inspect with `get_document`, describe the change semantically with the element and relationship tools (or `apply_batch` for many changes), run `layout_diagram` when the diagram has grown, and check `validate_diagram` before exporting.
 
 ## Resources
 

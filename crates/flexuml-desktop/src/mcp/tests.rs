@@ -928,3 +928,101 @@ fn optional_diagram_argument_is_typed_as_object() {
     let required = add_element.input_schema["required"].clone();
     assert_eq!(required, json!(["kind"]));
 }
+
+#[tokio::test]
+async fn apply_batch_commits_many_items_in_one_call() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-batch").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "title": "Batch demo", "sync": false}),
+        )
+        .await;
+    assert!(!error, "{created}");
+
+    let mut operations = Vec::new();
+    for index in 0..300 {
+        operations.push(json!({
+            "op": "add_element",
+            "kind": "class",
+            "id": format!("c{index}"),
+            "name": format!("Class {index}"),
+        }));
+    }
+    for index in 0..299 {
+        operations.push(json!({
+            "op": "add_relationship",
+            "kind": "association",
+            "from": format!("c{index}"),
+            "to": format!("c{}", index + 1),
+        }));
+    }
+    let started = std::time::Instant::now();
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": operations, "sync": false}),
+        )
+        .await;
+    let elapsed = started.elapsed();
+    assert!(!error, "{result}");
+    assert_eq!(result["applied"]["elementsAdded"], 300);
+    assert_eq!(result["applied"]["relationshipsAdded"], 299);
+    assert_eq!(
+        result["createdIds"]["elements"].as_array().unwrap().len(),
+        300
+    );
+    assert_eq!(result["validation"]["semanticValid"], true);
+    // The 2 s target applies to optimized builds; debug builds get a looser bound.
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(2)
+    };
+    assert!(elapsed < limit, "batch took {elapsed:?}");
+}
+
+#[tokio::test]
+async fn apply_batch_with_invalid_operation_leaves_document_unchanged() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-rollback").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "title": "Rollback demo", "sync": false}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    let (error, seeded) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "class", "id": "base", "sync": false}),
+        )
+        .await;
+    assert!(!error, "{seeded}");
+    let (_, before) = client.call_tool("get_document", json!({})).await;
+
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({
+                "sync": false,
+                "operations": [
+                    {"op": "add_element", "kind": "class", "id": "extra"},
+                    {"op": "add_relationship", "kind": "association", "from": "extra", "to": "missing"},
+                    {"op": "remove_element", "id": "base"}
+                ]
+            }),
+        )
+        .await;
+    assert!(error, "invalid batch should fail: {result}");
+    assert!(
+        result.to_string().contains("operation 1"),
+        "error should name the failing operation: {result}"
+    );
+
+    let (_, after) = client.call_tool("get_document", json!({})).await;
+    assert_eq!(before["diagram"], after["diagram"]);
+    assert_eq!(before["markdown"], after["markdown"]);
+}

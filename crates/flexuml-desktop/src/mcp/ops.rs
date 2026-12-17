@@ -1,7 +1,7 @@
 //! Pure helpers shared by the MCP tool handlers. They translate DTOs to domain
 //! types and wrap the domain layout guardrails.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flexuml_domain::{
     auto_layout, check_layout, isolated_elements, Diagram, Element, LayoutDirection, LayoutIssue,
@@ -25,6 +25,15 @@ pub fn layout_report(diagram: &Diagram, options: &LayoutOptions) -> LayoutReport
 }
 
 pub fn validation_report(diagram: &Diagram, options: &LayoutOptions) -> ValidationReportDto {
+    validation_report_from(diagram, options, &check_layout(diagram, options))
+}
+
+/// Same as [`validation_report`] but reuses layout issues the caller already computed.
+pub fn validation_report_from(
+    diagram: &Diagram,
+    options: &LayoutOptions,
+    all_issues: &[LayoutIssue],
+) -> ValidationReportDto {
     let (semantic_valid, errors) = match diagram.validate() {
         Ok(()) => (true, Vec::new()),
         Err(issues) => (
@@ -32,7 +41,6 @@ pub fn validation_report(diagram: &Diagram, options: &LayoutOptions) -> Validati
             issues.iter().map(ToString::to_string).collect::<Vec<_>>(),
         ),
     };
-    let all_issues = check_layout(diagram, options);
     let layout_issues = all_issues
         .iter()
         .map(LayoutIssueDto::from)
@@ -87,6 +95,31 @@ pub fn geometry_issues_for(
                 .unwrap_or(false);
             touches_element || touches_relationship
         })
+        .collect()
+}
+
+/// Placement and routing step for the ids touched by a batch.
+///
+/// Elements without coordinates are already placed by `add_element` at a free
+/// position next to the diagram as it stands, and relationships without
+/// waypoints keep automatic routing. This returns the blocking layout issues
+/// (ignoring isolated-element notices) that involve the touched ids.
+pub fn place_and_route(
+    issues: &[LayoutIssue],
+    element_ids: &BTreeSet<String>,
+    relationship_ids: &BTreeSet<String>,
+) -> Vec<LayoutIssue> {
+    issues
+        .iter()
+        .filter(|issue| issue.kind != LayoutIssueKind::IsolatedElement)
+        .filter(|issue| {
+            issue.elements.iter().any(|id| element_ids.contains(id))
+                || issue
+                    .relationships
+                    .iter()
+                    .any(|id| relationship_ids.contains(id))
+        })
+        .cloned()
         .collect()
 }
 
