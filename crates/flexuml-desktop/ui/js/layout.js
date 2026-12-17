@@ -294,7 +294,7 @@ function segmentsCross(a1, a2, b1, b2) {
 
 // Parallel segments overlapping in projection and closer than `margin`.
 // Returns {overlap, distance} or null.
-function parallelSegmentViolation(a1, a2, b1, b2, margin) {
+function parallelSegmentViolation(a1, a2, b1, b2, margin, minOverlap = 4.0) {
   const la = segmentLength(a1, a2);
   const lb = segmentLength(b1, b2);
   if (la < 1.0 || lb < 1.0) return null;
@@ -311,7 +311,7 @@ function parallelSegmentViolation(a1, a2, b1, b2, margin) {
   const bStart = project(orient < 0 ? b2 : b1);
   const bEnd = project(orient < 0 ? b1 : b2);
   const overlap = Math.min(bEnd, la) - Math.max(bStart, 0);
-  if (overlap <= 4.0) return null;
+  if (overlap <= minOverlap) return null;
   const perp = Math.abs((b1.x - a1.x) * -uy + (b1.y - a1.y) * ux);
   if (perp <= 1.5) return { overlap: true, distance: perp };
   if (perp < margin) return { overlap: false, distance: perp };
@@ -922,7 +922,7 @@ const ROUTE_BEND_PENALTY = 12;
 const ROUTE_HINT_FACTOR = 1.5;
 // Fractions of a side offered as candidate ports, centre first.
 const PORT_FRACTIONS = [0.5, 1 / 3, 2 / 3];
-const ROUTE_EXPANSION_LIMIT = 200000;
+const ROUTE_EXPANSION_LIMIT = 40000;
 
 const DIR_RIGHT = 0;
 const DIR_DOWN = 1;
@@ -1041,16 +1041,208 @@ function simplifyPath(points) {
   return out;
 }
 
-function segmentHitsAny(a, b, obstacles, sourceShrunk, targetShrunk) {
-  if (obstacles.some((rect) => segmentIntersectsRect(a, b, rect))) return true;
-  if (sourceShrunk && segmentIntersectsRect(a, b, sourceShrunk)) return true;
-  if (targetShrunk && segmentIntersectsRect(a, b, targetShrunk)) return true;
-  return false;
+// Penalty-free overlap threshold used by the router (the checker uses 4).
+const ROUTE_MIN_OVERLAP = 0.5;
+// Routed segments farther than this from the terminals add no grid lines.
+const ROUTE_CORRIDOR = 256;
+// Edge length of the buckets of the spatial indexes.
+const INDEX_CELL = 128;
+
+// Bucket index over bounding boxes: queries return candidate ids in sorted
+// order, so every consumer is deterministic.
+class BoxIndex {
+  constructor() { this.buckets = new Map(); }
+
+  static cells(minX, minY, maxX, maxY) {
+    return [
+      Math.floor(minX / INDEX_CELL),
+      Math.floor(minY / INDEX_CELL),
+      Math.floor(maxX / INDEX_CELL),
+      Math.floor(maxY / INDEX_CELL),
+    ];
+  }
+
+  insert(id, minX, minY, maxX, maxY) {
+    const [x0, y0, x1, y1] = BoxIndex.cells(minX, minY, maxX, maxY);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const key = `${cx},${cy}`;
+        let bucket = this.buckets.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.buckets.set(key, bucket);
+        }
+        bucket.push(id);
+      }
+    }
+  }
+
+  query(minX, minY, maxX, maxY) {
+    const [x0, y0, x1, y1] = BoxIndex.cells(minX, minY, maxX, maxY);
+    const out = [];
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const bucket = this.buckets.get(`${cx},${cy}`);
+        if (bucket) for (const id of bucket) out.push(id);
+      }
+    }
+    out.sort((a, b) => a - b);
+    return out.filter((id, index) => index === 0 || id !== out[index - 1]);
+  }
 }
 
-// Index of the first grid coordinate within 0.05 of `value`, or -1.
+// Obstacle and routed-segment structures built once and reused by every route
+// of a batch. Routed segments are indexed spatially and updated as
+// relationships are re-routed.
+class RoutingContext {
+  constructor(diagram, options) {
+    const checkMargin = options.nodeEdge + 0.25;
+    const gridMargin = options.nodeEdge + 1;
+    this.nodeEdge = options.nodeEdge;
+    this.elementSlot = new Map();
+    this.elementRects = [];
+    this.obstacles = [];
+    this.obstacleIndex = new BoxIndex();
+    this.obstacleXs = [];
+    this.obstacleYs = [];
+    (diagram.elements || []).forEach((element, slot) => {
+      if (!this.elementSlot.has(element.id)) this.elementSlot.set(element.id, slot);
+      const rect = rectOf(element);
+      this.elementRects.push(rect);
+      const usable = !isExemptElement(element)
+        && finite(element.x) && finite(element.y) && finite(element.width) && finite(element.height);
+      if (usable) {
+        const inflated = inflateRect(rect, checkMargin);
+        this.obstacleIndex.insert(slot, inflated.x, inflated.y, rectRight(inflated), rectBottom(inflated));
+        this.obstacles.push(inflated);
+        const grid = inflateRect(rect, gridMargin);
+        this.obstacleXs.push(grid.x, rectRight(grid));
+        this.obstacleYs.push(grid.y, rectBottom(grid));
+      } else {
+        this.obstacles.push(null);
+      }
+    });
+    this.relSlot = new Map();
+    this.relsOfElement = new Map();
+    (diagram.relationships || []).forEach((rel, slot) => {
+      if (!this.relSlot.has(rel.id)) this.relSlot.set(rel.id, slot);
+      if (!this.relsOfElement.has(rel.from)) this.relsOfElement.set(rel.from, []);
+      this.relsOfElement.get(rel.from).push(slot);
+      if (rel.to !== rel.from) {
+        if (!this.relsOfElement.has(rel.to)) this.relsOfElement.set(rel.to, []);
+        this.relsOfElement.get(rel.to).push(slot);
+      }
+    });
+    this.segments = [];
+    this.relSegments = (diagram.relationships || []).map(() => []);
+    this.segmentIndex = new BoxIndex();
+  }
+
+  // Context that already sees the stored route of every relationship.
+  static withAllRoutes(diagram, options) {
+    const ctx = new RoutingContext(diagram, options);
+    for (let slot = 0; slot < (diagram.relationships || []).length; slot++) ctx.refreshRel(diagram, slot);
+    return ctx;
+  }
+
+  // Replaces the indexed segments of one relationship by its current route.
+  refreshRel(diagram, slot) {
+    for (const id of this.relSegments[slot]) this.segments[id].alive = false;
+    this.relSegments[slot] = [];
+    const points = relationshipPoints(diagram, diagram.relationships[slot]);
+    if (points.length < 2) return;
+    for (const [a, b] of segmentsOf(points)) {
+      const id = this.segments.length;
+      this.segments.push({ rel: slot, a, b, alive: true });
+      this.relSegments[slot].push(id);
+      this.segmentIndex.insert(id, Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y));
+    }
+  }
+
+  queryFor(diagram, slot) {
+    const rel = diagram.relationships[slot];
+    const excluded = [];
+    for (const end of [rel.from, rel.to]) {
+      let cursor = end;
+      let guard = 0;
+      for (;;) {
+        const index = this.elementSlot.get(cursor);
+        if (index !== undefined && !excluded.includes(index)) excluded.push(index);
+        guard += 1;
+        const element = elementById(diagram, cursor);
+        const parent = element ? element.parent : null;
+        if (!parent) break;
+        if (guard > (diagram.elements || []).length) break;
+        cursor = parent;
+      }
+    }
+    const zones = new Map();
+    const ends = [rel.from, rel.to];
+    ends.forEach((end, position) => {
+      if (position === 1 && ends[0] === ends[1]) return;
+      for (const other of this.relsOfElement.get(end) || []) {
+        if (other === slot) continue;
+        const index = this.elementSlot.get(end);
+        if (index === undefined) continue;
+        const zone = inflateRect(this.elementRects[index], this.nodeEdge);
+        if (!zones.has(other)) zones.set(other, []);
+        zones.get(other).push(zone);
+      }
+    });
+    return { rel: slot, excluded, zones };
+  }
+
+  hitsObstacle(query, a, b) {
+    const candidates = this.obstacleIndex.query(
+      Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x, b.x), Math.max(a.y, b.y));
+    return candidates.some((slot) => !query.excluded.includes(slot)
+      && this.obstacles[slot] !== null
+      && segmentIntersectsRect(a, b, this.obstacles[slot]));
+  }
+
+  // Penalty for a candidate move against the indexed routes, using the
+  // checker's rules: the stretch within node_edge of a shared node is ignored,
+  // parallel overlap or closeness costs ROUTE_PARALLEL_PENALTY and a crossing
+  // ROUTE_CROSSING_PENALTY.
+  penalty(query, a, b, margin) {
+    const candidates = this.segmentIndex.query(
+      Math.min(a.x, b.x) - margin, Math.min(a.y, b.y) - margin,
+      Math.max(a.x, b.x) + margin, Math.max(a.y, b.y) + margin);
+    let total = 0;
+    for (const id of candidates) {
+      const segment = this.segments[id];
+      if (!segment.alive || segment.rel === query.rel) continue;
+      const zones = query.zones.get(segment.rel) || [];
+      const mine = trimmedSegments([a, b], zones);
+      const theirs = trimmedSegments([segment.a, segment.b], zones);
+      let parallel = false;
+      let crossing = false;
+      for (const [p, q] of mine) {
+        for (const [c, d] of theirs) {
+          if (parallelSegmentViolation(p, q, c, d, margin, ROUTE_MIN_OVERLAP)) parallel = true;
+          else if (segmentsCross(p, q, c, d)) crossing = true;
+        }
+      }
+      if (parallel) total += ROUTE_PARALLEL_PENALTY;
+      else if (crossing) total += ROUTE_CROSSING_PENALTY;
+    }
+    return total;
+  }
+}
+
+// Index of the first grid coordinate within 0.05 of `value`, or -1 (binary
+// search, the same partition as the Rust router).
 function coordIndex(coords, value) {
-  return coords.findIndex((candidate) => Math.abs(candidate - value) < 0.05);
+  let lo = 0;
+  let hi = coords.length;
+  const bound = value - 0.05;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (coords[mid] < bound) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo < coords.length && Math.abs(coords[lo] - value) < 0.05) return lo;
+  return -1;
 }
 
 function nextCoordIndex(ix, iy, dir, nx, ny) {
@@ -1061,13 +1253,15 @@ function nextCoordIndex(ix, iy, dir, nx, ny) {
   return null;
 }
 
-// Binary min-heap ordered by (cost, state), the same pop order as the Rust
+// Binary min-heap ordered by (f, deepest g first, state), the same pop order as the Rust
 // router's BinaryHeap with its reversed Ord.
 class RouteHeap {
   constructor() { this.items = []; }
 
   static less(a, b) {
-    return a.cost < b.cost || (a.cost === b.cost && a.state < b.state);
+    if (a.f !== b.f) return a.f < b.f;
+    if (a.g !== b.g) return a.g > b.g;
+    return a.state < b.state;
   }
 
   push(item) {
@@ -1107,16 +1301,6 @@ class RouteHeap {
   get size() { return this.items.length; }
 }
 
-// Penalty for a candidate move against already routed segments.
-function routePenalty(a, b, existing, margin) {
-  let total = 0;
-  for (const [c, d] of existing) {
-    if (parallelSegmentViolation(a, b, c, d, margin)) total += ROUTE_PARALLEL_PENALTY;
-    else if (segmentsCross(a, b, c, d)) total += ROUTE_CROSSING_PENALTY;
-  }
-  return total;
-}
-
 // Dedupe of a sorted coordinate list: a value within 0.05 of the last kept one
 // is dropped (same semantics as Vec::dedup_by in the Rust router).
 function dedupCoords(values) {
@@ -1128,26 +1312,27 @@ function dedupCoords(values) {
   return out;
 }
 
-// Cost-driven orthogonal router on a sparse grid (Dijkstra over cell-and-
-// direction states). Obstacles (inflated by node_edge) are forbidden; parallel
-// closeness and crossings with `existing` segments are penalised.
-function routeTerminals(source, target, obstaclesRaw, existing, options) {
+// Cost-driven orthogonal router: A* over a sparse grid of cell-and-direction
+// states (grid lines come from obstacle outlines, ports and routed segments).
+// Obstacles (inflated by node_edge) are forbidden; parallel closeness and
+// crossings with the routes indexed in `ctx` are penalised with the checker's
+// own rules.
+function routeTerminals(source, target, ctx, query, options) {
   const gridMargin = options.nodeEdge + 1;
-  const checkMargin = options.nodeEdge + 0.25;
   const edgeGridGap = options.edgeEdge + 2;
   const edgeCheckMargin = options.edgeEdge + 1;
 
-  const obstacles = obstaclesRaw.map((rect) => inflateRect(rect, checkMargin));
-  const inflated = obstaclesRaw.map((rect) => inflateRect(rect, gridMargin));
   const sourceShrunk = source.rect ? shrinkRect(source.rect) : null;
   const targetShrunk = target.rect ? shrinkRect(target.rect) : null;
+  const hits = (a, b) => {
+    if (ctx.hitsObstacle(query, a, b)) return true;
+    if (sourceShrunk && segmentIntersectsRect(a, b, sourceShrunk)) return true;
+    if (targetShrunk && segmentIntersectsRect(a, b, targetShrunk)) return true;
+    return false;
+  };
 
-  let xs = [];
-  let ys = [];
-  for (const rect of inflated) {
-    xs.push(rect.x, rectRight(rect));
-    ys.push(rect.y, rectBottom(rect));
-  }
+  let xs = ctx.obstacleXs.slice();
+  let ys = ctx.obstacleYs.slice();
   for (const terminal of [source, target]) {
     for (const [dir, point] of terminal.anchors) {
       xs.push(point.x);
@@ -1161,20 +1346,55 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
       ys.push(terminal.rect.y, rectBottom(terminal.rect));
     }
   }
-  for (const [a, b] of existing) {
-    xs.push(a.x, b.x);
-    ys.push(a.y, b.y);
-    if (Math.abs(a.y - b.y) < 0.5) {
-      ys.push(a.y - edgeGridGap, a.y + edgeGridGap);
-    } else if (Math.abs(a.x - b.x) < 0.5) {
-      xs.push(a.x - edgeGridGap, a.x + edgeGridGap);
+  // Routed segments contribute grid lines only near the route: far from it the
+  // obstacle outlines already offer every detour.
+  let corridor = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const terminal of [source, target]) {
+    for (const [, point] of terminal.anchors) {
+      corridor = [
+        Math.min(corridor[0], point.x),
+        Math.min(corridor[1], point.y),
+        Math.max(corridor[2], point.x),
+        Math.max(corridor[3], point.y),
+      ];
     }
   }
+  corridor = [
+    corridor[0] - ROUTE_CORRIDOR,
+    corridor[1] - ROUTE_CORRIDOR,
+    corridor[2] + ROUTE_CORRIDOR,
+    corridor[3] + ROUTE_CORRIDOR,
+  ];
+  ctx.relSegments.forEach((ids, slot) => {
+    if (slot === query.rel) return;
+    for (const id of ids) {
+      const { a, b } = ctx.segments[id];
+      if (Math.max(a.x, b.x) < corridor[0] || Math.min(a.x, b.x) > corridor[2]
+        || Math.max(a.y, b.y) < corridor[1] || Math.min(a.y, b.y) > corridor[3]) {
+        continue;
+      }
+      xs.push(a.x, b.x);
+      ys.push(a.y, b.y);
+      if (Math.abs(a.y - b.y) < 0.5) {
+        ys.push(a.y - edgeGridGap, a.y + edgeGridGap);
+      } else if (Math.abs(a.x - b.x) < 0.5) {
+        xs.push(a.x - edgeGridGap, a.x + edgeGridGap);
+      }
+    }
+  });
   // Bounds around everything so routing around the outside is always possible.
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const value of xs) {
+    if (value < minX) minX = value;
+    if (value > maxX) maxX = value;
+  }
+  for (const value of ys) {
+    if (value < minY) minY = value;
+    if (value > maxY) maxY = value;
+  }
   if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
     return null;
   }
@@ -1185,7 +1405,6 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
   ys = dedupCoords(ys.sort((a, b) => a - b));
   const nx = xs.length;
   const ny = ys.length;
-  const stateCount = nx * ny * 4;
   // State index layout: ((ix * ny + iy) * 4 + dir).
   const stateOf = (ix, iy, dir) => (ix * ny + iy) * 4 + dir;
 
@@ -1196,12 +1415,27 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
     const ix = coordIndex(xs, point.x);
     const iy = coordIndex(ys, point.y);
     if (ix < 0 || iy < 0) return;
+    // The last move runs from the neighbouring grid line to the anchor; when
+    // that is blocked the anchor can never be reached.
+    const step = nextCoordIndex(ix, iy, dir, nx, ny);
+    if (!step) return;
+    if (hits({ x: xs[step[0]], y: ys[step[1]] }, point)) return;
     targetCells.push([ix, iy, (dir + 2) % 4, anchor]);
   });
+  if (!targetCells.length) return null;
+  // Manhattan distance to the nearest target anchor never exceeds the
+  // remaining cost, so A* returns the same optimum as plain Dijkstra.
+  const heuristic = (point) => {
+    let best = Infinity;
+    for (const [, anchor] of target.anchors) {
+      const distance = Math.abs(point.x - anchor.x) + Math.abs(point.y - anchor.y);
+      if (distance < best) best = distance;
+    }
+    return Number.isFinite(best) ? best : 0;
+  };
 
-  const dist = new Array(stateCount).fill(Infinity);
-  const parent = new Array(stateCount).fill(-1);
-  const seedAnchor = new Array(stateCount).fill(-1);
+  // state -> { g: cost so far, parent state, seed anchor }
+  const known = new Map();
   const heap = new RouteHeap();
 
   // Seed moves: leave each source anchor along its outward direction.
@@ -1213,14 +1447,13 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
     if (!step) return;
     const [nix, niy] = step;
     const next = { x: xs[nix], y: ys[niy] };
-    if (segmentHitsAny(point, next, obstacles, sourceShrunk, targetShrunk)) return;
-    const cost = segmentLength(point, next) + routePenalty(point, next, existing, edgeCheckMargin);
+    if (hits(point, next)) return;
+    const cost = segmentLength(point, next) + ctx.penalty(query, point, next, edgeCheckMargin);
     const state = stateOf(nix, niy, dir);
-    if (cost < dist[state]) {
-      dist[state] = cost;
-      parent[state] = -1;
-      seedAnchor[state] = anchor;
-      heap.push({ cost, state });
+    const entry = known.get(state);
+    if (!entry || cost < entry.g) {
+      known.set(state, { g: cost, parent: -1, seed: anchor });
+      heap.push({ f: cost + heuristic(next), g: cost, state });
     }
   });
 
@@ -1228,7 +1461,10 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
   let expanded = 0;
   while (heap.size) {
     const item = heap.pop();
-    if (item.cost > dist[item.state] + 1e-9) continue;
+    const entry = known.get(item.state);
+    if (!entry) continue;
+    if (item.g > entry.g + 1e-9) continue;
+    if (bestEnd !== null && item.f >= bestEnd.cost) break;
     expanded += 1;
     if (expanded > ROUTE_EXPANSION_LIMIT) break;
     const state = item.state;
@@ -1239,27 +1475,26 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
     const point = { x: xs[ix], y: ys[iy] };
     for (const [tix, tiy, tdir, anchor] of targetCells) {
       const arrives = tix === ix && tiy === iy && tdir === dir;
-      if (arrives && (bestEnd === null || item.cost < bestEnd.cost)) {
-        bestEnd = { cost: item.cost, state, anchor };
+      if (arrives && (bestEnd === null || item.g < bestEnd.cost)) {
+        bestEnd = { cost: item.g, state, anchor };
       }
     }
-    if (bestEnd !== null && item.cost >= bestEnd.cost) break;
     for (let ndir = 0; ndir < 4; ndir++) {
       if (ndir === (dir + 2) % 4) continue;
       const step = nextCoordIndex(ix, iy, ndir, nx, ny);
       if (!step) continue;
       const [nix, niy] = step;
       const next = { x: xs[nix], y: ys[niy] };
-      if (segmentHitsAny(point, next, obstacles, sourceShrunk, targetShrunk)) continue;
       const length = segmentLength(point, next);
       if (length < 0.01) continue;
+      if (hits(point, next)) continue;
       const bend = ndir !== dir ? ROUTE_BEND_PENALTY : 0;
-      const cost = item.cost + length + bend + routePenalty(point, next, existing, edgeCheckMargin);
+      const cost = item.g + length + bend + ctx.penalty(query, point, next, edgeCheckMargin);
       const nextState = stateOf(nix, niy, ndir);
-      if (cost < dist[nextState] - 1e-9) {
-        dist[nextState] = cost;
-        parent[nextState] = state;
-        heap.push({ cost, state: nextState });
+      const nextEntry = known.get(nextState);
+      if (!nextEntry || cost < nextEntry.g - 1e-9) {
+        known.set(nextState, { g: cost, parent: state, seed: entry.seed });
+        heap.push({ f: cost + heuristic(next), g: cost, state: nextState });
       }
     }
   }
@@ -1269,14 +1504,16 @@ function routeTerminals(source, target, obstaclesRaw, existing, options) {
   const chain = [];
   let cursor = bestEnd.state;
   let guard = 0;
-  while (guard < stateCount + 8) {
+  while (guard < known.size + 8) {
     chain.push(cursor);
-    if (parent[cursor] === -1) break;
-    cursor = parent[cursor];
+    const entry = known.get(cursor);
+    if (!entry) return null;
+    if (entry.parent === -1) break;
+    cursor = entry.parent;
     guard += 1;
   }
   const seedState = chain[chain.length - 1];
-  const startAnchor = seedAnchor[seedState];
+  const startAnchor = known.get(seedState).seed;
   if (startAnchor < 0 || !source.anchors[startAnchor]) return null;
   const points = [source.anchors[startAnchor][1]];
   for (let index = chain.length - 1; index >= 0; index--) {
@@ -1302,19 +1539,6 @@ function interiorWaypoints(points) {
     interior.push({ x: (first.x + last.x) / 2, y: (first.y + last.y) / 2 });
   }
   return interior;
-}
-
-// Element outlines a route must avoid: every non-exempt element except the
-// endpoints and their ancestors.
-function routingObstacles(diagram, rel) {
-  return (diagram.elements || [])
-    .filter((element) => !isExemptElement(element)
-      && finite(element.x) && finite(element.y) && finite(element.width) && finite(element.height))
-    .filter((element) => element.id !== rel.from
-      && element.id !== rel.to
-      && !isAncestorElement(diagram, element.id, rel.from)
-      && !isAncestorElement(diagram, element.id, rel.to))
-    .map(rectOf);
 }
 
 // Inflated outlines of the nodes two relationships share. Segments of the
@@ -1345,35 +1569,24 @@ function trimmedSegments(points, zones) {
   return segments;
 }
 
-// Segments of every other relationship, as seen from `rel`.
-function existingSegments(diagram, rel, others, options) {
-  const segments = [];
-  for (const prev of others) {
-    const points = relationshipPoints(diagram, prev);
-    if (points.length < 2) continue;
-    const zones = sharedEndpointZones(diagram, [rel.from, rel.to], [prev.from, prev.to], options);
-    segments.push(...trimmedSegments(points, zones));
-  }
-  return segments;
-}
-
-// Routes one relationship against `others`. With a hint, the route through the
-// hint point is used while its cost stays within ROUTE_HINT_FACTOR.
-function computeRoute(diagram, rel, others, hint, options) {
+// Routes one relationship against the routes indexed in `ctx`. With a hint, the
+// route through the hint point is used while its cost stays within
+// ROUTE_HINT_FACTOR.
+function computeRoute(ctx, diagram, slot, hint, options) {
+  const rel = diagram.relationships[slot];
   const from = elementById(diagram, rel.from);
   const to = elementById(diagram, rel.to);
   if (!from || !to) return null;
-  const obstacles = routingObstacles(diagram, rel);
-  const existing = existingSegments(diagram, rel, others, options);
+  const query = ctx.queryFor(diagram, slot);
   const source = terminalOfElement(from);
   const target = terminalOfElement(to);
-  const direct = routeTerminals(source, target, obstacles, existing, options);
+  const direct = routeTerminals(source, target, ctx, query, options);
   if (!direct) return null;
   let best = direct;
   if (hint) {
     const via = terminalOfPoint(hint);
-    const first = routeTerminals(source, via, obstacles, existing, options);
-    const second = first ? routeTerminals(via, target, obstacles, existing, options) : null;
+    const first = routeTerminals(source, via, ctx, query, options);
+    const second = routeTerminals(via, target, ctx, query, options);
     if (first && second) {
       const cost = first.cost + second.cost;
       if (cost <= best.cost * ROUTE_HINT_FACTOR + 1e-9) {
@@ -1385,21 +1598,25 @@ function computeRoute(diagram, rel, others, hint, options) {
   return interiorWaypoints(best.points);
 }
 
+function isRoutableKind(diagram) {
+  return diagram.kind !== "sequence" && diagram.kind !== "timing";
+}
+
 // Computes the stored waypoints of one relationship, routed around every
 // unrelated element and away from every other relationship. `hint` forces a
 // bend through the point when that route costs at most 1.5 times the best
 // route. Returns null when the relationship cannot be routed; self-loops return
 // an empty list, which keeps their default loop shape.
 export function routeRelationship(diagram, relId, hint, options = DEFAULT_LAYOUT_OPTIONS) {
-  if (diagram.kind === "sequence" || diagram.kind === "timing") return null;
+  if (!isRoutableKind(diagram)) return null;
   const relationships = diagram.relationships || [];
-  const index = relationships.findIndex((rel) => rel.id === relId);
-  if (index < 0) return null;
-  const rel = relationships[index];
+  const slot = relationships.findIndex((rel) => rel.id === relId);
+  if (slot < 0) return null;
+  const rel = relationships[slot];
   if (rel.from === rel.to) return [];
   const opts = normalizeLayoutOptions(options);
-  const others = relationships.filter((_, position) => position !== index);
-  return computeRoute(diagram, rel, others, hint ? { x: Number(hint.x), y: Number(hint.y) } : null, opts);
+  const ctx = RoutingContext.withAllRoutes(diagram, opts);
+  return computeRoute(ctx, diagram, slot, hint ? { x: Number(hint.x), y: Number(hint.y) } : null, opts);
 }
 
 // True when the stored route of a relationship has no through-node, near-node,
@@ -1411,15 +1628,27 @@ export function routeIsClean(diagram, relId, options = DEFAULT_LAYOUT_OPTIONS) {
 
 // Re-routes the given relationships in id order. Each route sees the routes
 // already stored, so edges spread apart. A relationship that cannot be routed
-// keeps its previous waypoints.
+// keeps its previous waypoints. The obstacle and segment structures are built
+// once for the whole batch.
 export function rerouteRelationships(diagram, ids, options = DEFAULT_LAYOUT_OPTIONS) {
   const opts = normalizeLayoutOptions(options);
+  if (!isRoutableKind(diagram)) return;
   const ordered = [...new Set(ids)].sort();
+  if (!ordered.length) return;
+  const ctx = RoutingContext.withAllRoutes(diagram, opts);
   for (const id of ordered) {
-    const points = routeRelationship(diagram, id, null, opts);
-    if (!points) continue;
-    const rel = (diagram.relationships || []).find((item) => item.id === id);
-    if (rel) rel.waypoints = points;
+    const slot = ctx.relSlot.get(id);
+    if (slot === undefined) continue;
+    const rel = diagram.relationships[slot];
+    let points;
+    if (rel.from === rel.to) {
+      points = [];
+    } else {
+      points = computeRoute(ctx, diagram, slot, null, opts);
+      if (!points) continue;
+    }
+    rel.waypoints = points;
+    ctx.refreshRel(diagram, slot);
   }
 }
 
@@ -1439,14 +1668,18 @@ export function rerouteAttached(diagram, movedIds, options = DEFAULT_LAYOUT_OPTI
   rerouteRelationships(diagram, ids, opts);
 }
 
-// Routes every structural relationship in order (used by auto-layout).
+// Routes every structural relationship in order (used by auto-layout). Each
+// relationship only sees the ones before it.
 function routeStructuralRelationships(diagram, options) {
   const relationships = diagram.relationships || [];
+  const ctx = new RoutingContext(diagram, options);
   for (let index = 0; index < relationships.length; index++) {
     const rel = relationships[index];
-    if (rel.from === rel.to) continue;
-    const routed = computeRoute(diagram, rel, relationships.slice(0, index), null, options);
-    rel.waypoints = routed || [];
+    if (rel.from !== rel.to) {
+      const routed = computeRoute(ctx, diagram, index, null, options);
+      rel.waypoints = routed || [];
+    }
+    ctx.refreshRel(diagram, index);
   }
 }
 

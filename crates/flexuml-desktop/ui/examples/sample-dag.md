@@ -86,18 +86,18 @@ relationships:
   from: clean
   to: merge
   waypoints:
-  - x: 784.0
+  - x: 783.0
     y: 133.33333333333331
-  - x: 784.0
+  - x: 783.0
     y: 196.66666666666666
 - id: d5
   kind: dag_dependency
   from: enrich
   to: merge
   waypoints:
-  - x: 798.0
+  - x: 797.0
     y: 306.6666666666667
-  - x: 798.0
+  - x: 797.0
     y: 223.33333333333331
 - id: d6
   kind: dag_dependency

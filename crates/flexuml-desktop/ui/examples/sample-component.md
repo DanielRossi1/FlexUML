@@ -148,9 +148,9 @@ relationships:
     y: 433.3333333333333
   - x: 313.0
     y: 170.66666666666666
-  - x: 594.0
+  - x: 604.0
     y: 170.66666666666666
-  - x: 594.0
+  - x: 604.0
     y: 166.66666666666666
 - id: r6
   kind: interface_required
@@ -167,17 +167,17 @@ relationships:
   to: db
   label: SQL
   waypoints:
-  - x: 593.0
+  - x: 594.0
     y: 166.66666666666666
-  - x: 593.0
+  - x: 594.0
     y: 500.0
 - id: r8
   kind: dependency
   from: schema
   to: db
   waypoints:
-  - x: 590.0
+  - x: 594.0
     y: 533.3333333333334
-  - x: 590.0
+  - x: 594.0
     y: 530.0
 ```

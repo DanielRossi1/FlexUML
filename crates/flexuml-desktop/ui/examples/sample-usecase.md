@@ -82,14 +82,14 @@ relationships:
   from: customer
   to: cart
   waypoints:
-  - x: 162.0
+  - x: 38.0
     y: 148.0
-  - x: 162.0
-    y: 201.0
+  - x: 38.0
+    y: 83.0
   - x: 600.0
-    y: 201.0
+    y: 83.0
   - x: 600.0
-    y: 156.0
+    y: 128.0
 - id: r3
   kind: include
   from: order

@@ -102,8 +102,6 @@ relationships:
   to: payment
   label: pays with
   waypoints:
-  - x: 637.0
-    y: 243.33333333333331
-  - x: 637.0
+  - x: 543.3333333333333
     y: 506.6666666666667
 ```

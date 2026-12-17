@@ -111,8 +111,8 @@ relationships:
   from: war
   to: app
   waypoints:
-  - x: 646.0
+  - x: 645.0
     y: 290.0
-  - x: 646.0
+  - x: 645.0
     y: 233.33333333333331
 ```

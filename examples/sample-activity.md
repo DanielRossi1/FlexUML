@@ -119,9 +119,9 @@ relationships:
   label: '[invalid]'
   waypoints:
   - x: 497.0
-    y: 472.0
+    y: 382.0
   - x: 603.0
-    y: 472.0
+    y: 382.0
   - x: 603.0
     y: 533.3333333333334
   props:
@@ -132,18 +132,18 @@ relationships:
   to: final
   waypoints:
   - x: 265.0
-    y: 606.0
+    y: 603.0
   - x: 263.3333333333333
-    y: 606.0
+    y: 603.0
 - id: f7
   kind: flow
   from: notify
   to: flow_final
   waypoints:
   - x: 715.0
-    y: 606.0
+    y: 603.0
   - x: 713.3333333333334
-    y: 606.0
+    y: 603.0
 - id: f8
   kind: exception_handler
   from: validate

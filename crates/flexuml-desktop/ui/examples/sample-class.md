@@ -91,9 +91,9 @@ relationships:
   source_multiplicity: '1'
   target_multiplicity: 0..*
   waypoints:
-  - x: 404.0
+  - x: 403.0
     y: 160.0
-  - x: 404.0
+  - x: 403.0
     y: 165.0
 - id: r2
   kind: composition

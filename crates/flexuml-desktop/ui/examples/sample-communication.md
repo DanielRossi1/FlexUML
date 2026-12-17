@@ -83,8 +83,6 @@ relationships:
   to: stock
   label: '4: reserveStock()'
   waypoints:
-  - x: 537.0
-    y: 203.33333333333331
-  - x: 537.0
+  - x: 443.3333333333333
     y: 556.6666666666666
 ```

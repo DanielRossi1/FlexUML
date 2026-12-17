@@ -103,9 +103,9 @@ relationships:
   to: confirmed
   label: confirm [lines > 0]
   waypoints:
-  - x: 489.0
+  - x: 488.0
     y: 151.0
-  - x: 489.0
+  - x: 488.0
     y: 155.66666666666666
 - id: t3
   kind: transition
@@ -162,8 +162,8 @@ relationships:
   to: cancelled
   label: delivery failed
   waypoints:
-  - x: 503.0
+  - x: 505.0
     y: 186.33333333333331
-  - x: 503.0
-    y: 350.6666666666667
+  - x: 505.0
+    y: 366.0
 ```
