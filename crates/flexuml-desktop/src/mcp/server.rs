@@ -38,6 +38,7 @@ use super::ops::{
     relationship_from_fields, run_auto_layout, validation_report, ElementFields,
     RelationshipFields,
 };
+use super::schema::sanitize_tool;
 use super::{LiveDocument, McpManager};
 use crate::dto::{build_catalog, DiagramDto, LayoutOptionsDto, ValidationReportDto};
 
@@ -252,6 +253,7 @@ pub struct SaveDocumentRequest {
     #[schemars(description = "Destination path; defaults to the current document path")]
     pub path: Option<String>,
     #[schemars(description = "Optional diagram object to save instead of the live document")]
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(description = "Mirror the saved document in the live editor (default true)")]
     pub sync: Option<bool>,
@@ -295,6 +297,7 @@ pub struct AddElementRequest {
     #[schemars(description = "Allow guardrail violations; use sparingly")]
     pub r#override: Option<bool>,
     #[schemars(description = "Optional full diagram object; defaults to the live document")]
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(description = "Mirror the edit in the live editor (default true)")]
     pub sync: Option<bool>,
@@ -322,6 +325,7 @@ pub struct UpdateElementRequest {
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub sync: Option<bool>,
 }
@@ -333,6 +337,7 @@ pub struct RemoveElementRequest {
     #[serde(rename = "override")]
     #[schemars(description = "Required to delete a locked element")]
     pub r#override: Option<bool>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub sync: Option<bool>,
 }
@@ -355,6 +360,7 @@ pub struct AddRelationshipRequest {
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub sync: Option<bool>,
 }
@@ -380,6 +386,7 @@ pub struct UpdateRelationshipRequest {
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub sync: Option<bool>,
 }
@@ -388,6 +395,7 @@ pub struct UpdateRelationshipRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RemoveRelationshipRequest {
     pub id: String,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub sync: Option<bool>,
 }
@@ -395,6 +403,7 @@ pub struct RemoveRelationshipRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidateDiagramRequest {
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub options: Option<LayoutOptionsInput>,
 }
@@ -405,6 +414,7 @@ pub struct LayoutRequest {
     #[schemars(description = "left-to-right (default) or top-to-bottom")]
     pub direction: Option<String>,
     pub options: Option<LayoutOptionsInput>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     pub sync: Option<bool>,
 }
@@ -414,6 +424,7 @@ pub struct LayoutRequest {
 pub struct ExportRequest {
     #[schemars(description = "mermaid, plantuml, svg or png")]
     pub format: String,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(description = "Optional file path where the export is saved")]
     pub path: Option<String>,
@@ -500,8 +511,18 @@ impl FlexUmlServer {
     pub fn new(manager: Arc<McpManager>) -> Self {
         Self {
             manager,
-            tool_router: Self::tool_router(),
+            tool_router: Self::sanitized_tool_router(),
         }
+    }
+
+    /// The generated router with every tool normalised for strict MCP clients.
+    /// This is the only place schemas are post-processed.
+    pub(crate) fn sanitized_tool_router() -> ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        for route in router.map.values_mut() {
+            sanitize_tool(&mut route.attr);
+        }
+        router
     }
 }
 

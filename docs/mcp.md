@@ -81,6 +81,8 @@ curl -s http://127.0.0.1:3927/mcp \
 
 All tools return structured JSON. Errors are returned as tool errors with an explanation and a suggested fix. Unknown tool names return a JSON-RPC error.
 
+Input schemas use a conservative subset of JSON Schema draft-07 so that strict clients (VS Code, Cursor, OpenAI-style function calling and similar) accept every tool: each schema is self-contained (no `$schema`, `$ref` or `$defs`), optional fields are simply absent from `required` (there are no `null` type unions), and numeric formats are omitted. Tools do not declare an output schema; results are returned as structured content only.
+
 | Tool | Description |
 | --- | --- |
 | `get_catalog` | Return the FlexUML catalog: 21 diagram kinds with allowed element and relationship kinds |

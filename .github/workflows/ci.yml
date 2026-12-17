@@ -60,6 +60,11 @@ jobs:
             target/release/flexuml validate "$file"
           done
 
+      - name: Check example diagrams (strict)
+        run: |
+          cargo run -p flexuml-cli -- check-all examples --strict
+          cargo run -p flexuml-cli -- check-all crates/flexuml-desktop/ui/examples --strict
+
   js-check:
     name: Check UI JavaScript
     runs-on: ubuntu-22.04

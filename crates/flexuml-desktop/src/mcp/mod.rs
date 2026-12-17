@@ -7,6 +7,7 @@
 //! tests or CLI-like usage) the server falls back to its own document cache.
 
 pub mod ops;
+pub mod schema;
 pub mod server;
 
 #[cfg(test)]

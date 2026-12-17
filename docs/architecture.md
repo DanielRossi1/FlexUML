@@ -37,7 +37,7 @@ The dependency rule is strict: **compile-time arrows always point inward** (doma
 | `flexuml-storage` | Driven adapter | `flexuml-application` | `FileDocumentStore`: filesystem read/write (text and binary) and parent directory creation. |
 | `flexuml-export` | Driven adapter | `flexuml-application`, `flexuml-domain`, `resvg` | `CompositeExporter` with `mermaid.rs`, `plantuml.rs` and `svg.rs` modules (SVG and PNG rendering) for all 21 diagram kinds. |
 | `flexuml-samples` | Support library | `flexuml-domain` | The 21 rich example diagrams used by the GUI and CLI. |
-| `flexuml-cli` | **Driving adapter** + composition root | all core crates, `serde_json` | Commands `catalog`, `new`, `validate`, `check`, `layout`, `export`, `examples`. |
+| `flexuml-cli` | **Driving adapter** + composition root | all core crates, `serde_json` | Commands `catalog`, `new`, `validate`, `check`, `check-all`, `layout`, `export`, `examples`. |
 | `flexuml-desktop` | Tauri **driving adapter** + composition root | core, `tauri`, `rmcp`, `axum`, `tokio`, `serde`, `serde_json` | Tauri commands (`commands.rs`), DTOs (`dto.rs`), the embedded MCP server (`mcp/`), window and static frontend (`ui/`). |
 
 ## Ports

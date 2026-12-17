@@ -19,6 +19,8 @@ use flexuml_markdown::FlexMarkdownCodec;
 use flexuml_samples::{all_samples, sample_diagram};
 use flexuml_storage::FileDocumentStore;
 
+mod check_all;
+
 fn service() -> Arc<dyn DiagramUseCases> {
     let codec: Arc<dyn MarkdownCodec> = Arc::new(FlexMarkdownCodec::new());
     let store: Arc<dyn DocumentStore> = Arc::new(FileDocumentStore::new());
@@ -55,6 +57,8 @@ fn usage() -> String {
         "  flexuml layout <file.md> [--apply] [--direction <lr|tb>] [--json]",
         "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
         "  flexuml examples <directory> [--force]       Create the 21 example diagrams",
+        "  flexuml check-all [dir] [--strict] [--format text|json] [--include-crossings]",
+        "                                               Check every FlexUML document under dir",
         "",
         "Layout margins (validate/check/layout):",
         "  --node-margin <units>       Minimum node-to-node distance (default 24)",
@@ -89,6 +93,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "layout" => cmd_layout(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "examples" => cmd_examples(&args[1..]),
+        "check-all" => check_all::cmd_check_all(&args[1..], &layered_options(&args[1..])),
         other => Err(format!("unknown command `{other}`\n\n{}", usage())),
     }
 }
