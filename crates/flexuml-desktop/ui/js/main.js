@@ -15,7 +15,9 @@ import {
   baseNameOf, onMcpRequest,
 } from "./bridge.js";
 import {
-  DEFAULT_LAYOUT_OPTIONS, checkLayout, findFreePosition, isExemptElement, semanticErrors,
+  DEFAULT_LAYOUT_OPTIONS, checkLayout, findFreePosition, isBlockingIssue, isExemptElement,
+  relationshipLabelAnchors,
+  rerouteAttached, routeRelationship, semanticErrors,
 } from "./layout.js";
 
 // ---------------------------------------------------------------------------
@@ -85,6 +87,11 @@ const els = {
   reloadText: $("#reload-text"),
   reloadNow: $("#reload-now"),
   reloadDismiss: $("#reload-dismiss"),
+  btnSettings: $("#btn-settings"),
+  settingsPanel: $("#settings-panel"),
+  settingsClose: $("#settings-close"),
+  settingSmart: $("#setting-smart-layout"),
+  settingCrossings: $("#setting-count-crossings"),
   btnMcp: $("#btn-mcp"),
   mcpPanel: $("#mcp-panel"),
   mcpClose: $("#mcp-close"),
@@ -132,16 +139,21 @@ const S = {
   draggingPaletteKind: null,
   interaction: null,
   lastPointerWorld: null,
-  warnings: { items: [], elements: new Set(), relationships: new Set() },
+  warnings: { items: [], elements: new Set(), relationships: new Set(), blocking: 0 },
+  // Persisted per device (localStorage `flexuml.settings`), loaded at boot.
+  settings: { smartLayout: true, countCrossingsAsErrors: false },
 };
 
 const WARNING_LABELS = {
   overlap: "Overlap",
   margin: "Too close",
+  crossing: "Crossing",
   "missing-link": "Missing link",
   isolated: "Isolated",
   invalid: "Invalid",
 };
+
+const SETTINGS_KEY = "flexuml.settings";
 
 const PRESET_COLORS = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#ef4444", "#64748b"];
 
@@ -231,18 +243,14 @@ function issueKey(issue) {
 }
 
 // Layout issues that involve at least one of the moved element ids.
+// With smart routing on, only node spacing blocks a move: arrows are re-routed
+// when the move is dropped (see rerouteAfterMove). With it off nothing blocks.
 function guardIssues(ids) {
-  if (!S.diagram) return [];
+  if (!S.diagram || !smartLayoutOn()) return [];
   const moved = new Set(ids);
-  const relById = new Map(S.diagram.relationships.map((rel) => [rel.id, rel]));
-  return checkLayout(S.diagram, DEFAULT_LAYOUT_OPTIONS).filter((issue) => {
-    if (issue.kind === "isolated_element") return false;
-    if (issue.elements.some((id) => moved.has(id))) return true;
-    return issue.relationships.some((rid) => {
-      const rel = relById.get(rid);
-      return !!rel && (moved.has(rel.from) || moved.has(rel.to));
-    });
-  });
+  return checkLayout(S.diagram, layoutOptions()).filter((issue) =>
+    (issue.kind === "node_overlap" || issue.kind === "node_too_close")
+    && issue.elements.some((id) => moved.has(id)));
 }
 
 function guardKeySet(ids) {
@@ -294,18 +302,38 @@ function childIdsOf(id) {
   return S.diagram.elements.filter((child) => child.parent === id).map((child) => child.id);
 }
 
-function issueDataKind(issue) {
-  if (issue.kind === "node_overlap" || issue.kind === "edge_overlap") return "overlap";
-  if (issue.kind === "isolated_element") return "isolated";
-  return "margin";
+function issueDisplay(issue) {
+  switch (issue.kind) {
+    case "node_overlap":
+    case "edge_overlap":
+      return { dataKind: "overlap", label: "Overlap" };
+    case "edge_through_node":
+      return { dataKind: "overlap", label: "Through node" };
+    case "edge_crossing":
+      return { dataKind: "crossing", label: "Crossing" };
+    case "label_overlap":
+      return { dataKind: "overlap", label: "Label overlap" };
+    case "label_over_node":
+      return { dataKind: "overlap", label: "Label over node" };
+    case "text_truncated":
+      return { dataKind: "margin", label: "Truncated text" };
+    case "isolated_element":
+      return { dataKind: "isolated", label: "Isolated" };
+    default:
+      return { dataKind: "margin", label: "Too close" };
+  }
 }
 
 function collectWarnings() {
   const items = [];
   if (!S.diagram) return items;
-  for (const issue of checkLayout(S.diagram, DEFAULT_LAYOUT_OPTIONS)) {
+  const options = layoutOptions();
+  for (const issue of checkLayout(S.diagram, options)) {
+    const display = issueDisplay(issue);
     items.push({
-      dataKind: issueDataKind(issue),
+      dataKind: display.dataKind,
+      label: display.label,
+      blocking: isBlockingIssue(issue, options),
       message: issue.message,
       elements: issue.elements,
       relationships: issue.relationships,
@@ -316,6 +344,7 @@ function collectWarnings() {
     const isLinkError = /does not exist/.test(error);
     items.push({
       dataKind: isLinkError ? "missing-link" : "invalid",
+      blocking: true,
       message: error,
       elements: [],
       relationships: isLinkError && relMatch ? [relMatch[1]] : [],
@@ -329,24 +358,26 @@ function refreshWarnings() {
   const elements = new Set();
   const relationships = new Set();
   for (const item of items) {
-    if (item.dataKind === "isolated") continue;
+    // Isolated elements and informational crossings are listed but not highlighted.
+    if (item.dataKind === "isolated" || (item.dataKind === "crossing" && !item.blocking)) continue;
     item.elements.forEach((id) => elements.add(id));
     item.relationships.forEach((id) => relationships.add(id));
   }
-  S.warnings = { items, elements, relationships };
+  const blocking = items.filter((item) => item.blocking).length;
+  S.warnings = { items, elements, relationships, blocking };
   renderWarnings();
   requestRender();
 }
 
 function renderWarnings() {
-  const { items } = S.warnings;
-  const count = String(items.length);
-  els.warningCount.textContent = count;
-  els.warningCount.classList.toggle("hidden", items.length === 0);
-  els.warnCount.textContent = count;
+  const { items, blocking } = S.warnings;
+  // The badge counts blocking issues only; informational crossings stay in the list.
+  els.warningCount.textContent = String(blocking);
+  els.warningCount.classList.toggle("hidden", blocking === 0);
+  els.warnCount.textContent = String(items.length);
   els.warnList.innerHTML = items.map((item, index) => `
     <li class="warn-item" data-kind="${item.dataKind}" data-warn-index="${index}" tabindex="0" title="${esc(item.message)}">
-      <span class="warn-kind">${esc(WARNING_LABELS[item.dataKind] || item.dataKind)}</span>
+      <span class="warn-kind">${esc(item.label || WARNING_LABELS[item.dataKind] || item.dataKind)}</span>
       <span class="warn-msg">${esc(item.message)}</span>
     </li>`).join("");
   let empty = els.layoutWarnings.querySelector(".warn-empty");
@@ -596,6 +627,66 @@ function applyTheme(theme) {
 function toggleTheme() {
   const current = document.documentElement.getAttribute("data-theme");
   applyTheme(current === "dark" ? "light" : "dark");
+}
+
+// ---------------------------------------------------------------------------
+// Settings (saved per device in localStorage)
+// ---------------------------------------------------------------------------
+
+function loadSettings() {
+  let stored = {};
+  try { stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {}; } catch { stored = {}; }
+  S.settings = {
+    smartLayout: stored.smartLayout !== false,
+    countCrossingsAsErrors: stored.countCrossingsAsErrors === true,
+  };
+  syncSettingsControls();
+}
+
+function saveSettings() {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(S.settings));
+}
+
+function syncSettingsControls() {
+  els.settingSmart.checked = S.settings.smartLayout;
+  els.settingCrossings.checked = S.settings.countCrossingsAsErrors;
+}
+
+function smartLayoutOn() {
+  return !!S.settings.smartLayout;
+}
+
+function layoutOptions() {
+  return { ...DEFAULT_LAYOUT_OPTIONS, countCrossingsAsErrors: !!S.settings.countCrossingsAsErrors };
+}
+
+function setSettingsPanelOpen(open) {
+  if (open) setMcpPanelOpen(false);
+  els.settingsPanel.classList.toggle("hidden", !open);
+  els.btnSettings.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) syncSettingsControls();
+}
+
+function onSettingChange(key, value) {
+  S.settings = { ...S.settings, [key]: value };
+  saveSettings();
+  refreshWarnings();
+}
+
+// Smart routing: re-routes the arrows attached to moved elements, plus any arrow
+// the move left violating a route rule. Callers push undo first, so the move and
+// its re-routing undo together.
+function rerouteAfterMove(ids) {
+  if (!S.diagram || !smartLayoutOn()) return;
+  rerouteAttached(S.diagram, ids, layoutOptions());
+}
+
+// Re-routes one relationship (optionally through a dropped point). Keeps the
+// user's own points when no route can be found.
+function routeOne(rel, hint = null) {
+  if (!rel || !S.diagram) return;
+  const points = routeRelationship(S.diagram, rel.id, hint, layoutOptions());
+  if (points) rel.waypoints = points;
 }
 
 // ---------------------------------------------------------------------------
@@ -1209,12 +1300,13 @@ function renderCanvas() {
     .filter((el) => BACK_LAYER_KINDS.has(el.kind) || isLifeline(el))
     .sort((a, b) => (b.width * b.height) - (a.width * a.height));
   const front = diagram.elements.filter((el) => !BACK_LAYER_KINDS.has(el.kind));
-  const edgeCtx = { ...ctx, skipLabels: true };
+  const labelAnchors = relationshipLabelAnchors(diagram);
+  const edgeCtx = { ...ctx, skipLabels: true, labelAnchors };
   let markup = SVG_DEFS;
   markup += `<g class="layer-back">${back.map((el) => decorateNodeMarkup(el, elementBackMarkup(el, ctx))).join("")}</g>`;
   markup += `<g class="layer-edges">${diagram.relationships.map((rel) => decorateEdgeMarkup(rel, relationshipMarkup(rel, diagram, edgeCtx))).join("")}</g>`;
   markup += `<g class="layer-nodes">${front.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
-  markup += `<g class="layer-labels">${diagram.relationships.map((rel) => relationshipLabelMarkup(rel, diagram, ctx)).join("")}</g>`;
+  markup += `<g class="layer-labels">${diagram.relationships.map((rel) => relationshipLabelMarkup(rel, diagram, { ...ctx, labelAnchors })).join("")}</g>`;
   markup += `<g class="layer-marks">${lockBadgesMarkup()}</g>`;
   markup += selectionOverlayMarkup();
   els.canvas.innerHTML = markup;
@@ -1562,6 +1654,7 @@ function createRelationship(kind, fromId, toId) {
     stereotype: null, order, waypoints: [], props: {},
   };
   S.diagram.relationships.push(rel);
+  if (smartLayoutOn()) routeOne(rel);
   S.connectMode = null;
   S.connectPointer = null;
   S.hoverTargetId = null;
@@ -1663,6 +1756,7 @@ function nudgeSelected(event) {
     toast("Move blocked by the layout guardrails (hold Alt to bypass)", "error");
     return;
   }
+  rerouteAfterMove(ids);
   pushUndo(snapshot);
   markDirty();
   renderCanvas();
@@ -1783,10 +1877,13 @@ function waypointHandlesMarkup() {
   return out;
 }
 
+// Smart routing recomputes the route; without it the bends are simply cleared.
 function resetRelationshipRoute(rel) {
-  if (!rel || !rel.waypoints.length) return;
+  if (!rel || !canEditWaypoints(rel)) return;
+  const routed = smartLayoutOn() ? routeRelationship(S.diagram, rel.id, null, layoutOptions()) : null;
+  if (!routed && !rel.waypoints.length) return;
   pushUndo();
-  rel.waypoints = [];
+  rel.waypoints = routed || [];
   markDirty();
   renderInspector();
   renderCanvas();
@@ -2040,6 +2137,7 @@ function onWindowPointerUp() {
   }
   if (it.type === "drag" || it.type === "resize") {
     if (it.changed) {
+      rerouteAfterMove(it.type === "drag" ? it.ids : [it.id]);
       markDirty();
       scheduleMdRefresh();
       renderCanvas();
@@ -2048,6 +2146,9 @@ function onWindowPointerUp() {
   }
   if (it.type === "waypoint") {
     if (it.moved || it.inserted) {
+      const rel = S.diagram.relationships.find((item) => item.id === it.relId);
+      const wp = rel && rel.waypoints[it.index];
+      if (wp && smartLayoutOn()) routeOne(rel, { x: wp.x, y: wp.y });
       pushUndo(it.snapshot);
       markDirty();
       scheduleMdRefresh();
@@ -2637,7 +2738,7 @@ function renderRelationshipInspector(panel, rel) {
     ${fields.join("")}
     ${canEditWaypoints(rel) ? `<div class="field"><span class="hint">Drag the handles on the selected connector to bend it; double-click a bend to remove it.</span></div>` : ""}
     <div class="insp-actions">
-      <button class="btn btn-outline btn-small" id="f-rel-reset"${rel.waypoints.length ? "" : " disabled"}>${icon("refresh", 15)}<span>Reset route</span></button>
+      <button class="btn btn-outline btn-small" id="f-rel-reset"${rel.waypoints.length || smartLayoutOn() ? "" : " disabled"}>${icon("refresh", 15)}<span>Reset route</span></button>
       <button class="btn btn-outline btn-small danger" id="f-rel-delete">${icon("trash", 15)}<span>Delete relationship</span></button>
     </div>`;
 
@@ -3117,6 +3218,7 @@ async function loadMcpGuide() {
 }
 
 function setMcpPanelOpen(open) {
+  if (open) setSettingsPanelOpen(false);
   els.mcpPanel.classList.toggle("hidden", !open);
   els.btnMcp.setAttribute("aria-expanded", open ? "true" : "false");
   clearInterval(mcpTimer);
@@ -3288,6 +3390,10 @@ function wireEvents() {
     const warning = S.warnings.items[Number(item.dataset.warnIndex)];
     if (warning) selectWarningTarget(warning);
   });
+  els.btnSettings.addEventListener("click", () => setSettingsPanelOpen(els.settingsPanel.classList.contains("hidden")));
+  els.settingsClose.addEventListener("click", () => setSettingsPanelOpen(false));
+  els.settingSmart.addEventListener("change", () => onSettingChange("smartLayout", els.settingSmart.checked));
+  els.settingCrossings.addEventListener("change", () => onSettingChange("countCrossingsAsErrors", els.settingCrossings.checked));
   els.btnMcp.addEventListener("click", () => setMcpPanelOpen(els.mcpPanel.classList.contains("hidden")));
   els.mcpClose.addEventListener("click", () => setMcpPanelOpen(false));
   els.mcpEnabled.addEventListener("change", () => onMcpEnabledChange());
@@ -3420,6 +3526,7 @@ function handleHashRoute() {
 }
 
 async function boot() {
+  loadSettings();
   const storedTheme = localStorage.getItem("flexuml.theme");
   const preferred = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   applyTheme(storedTheme || preferred);
@@ -3465,6 +3572,8 @@ async function boot() {
     toggleLock: () => toggleLockSelected(),
     warnings: () => S.warnings.items,
     openMcp: () => setMcpPanelOpen(true),
+    openSettings: () => setSettingsPanelOpen(true),
+    settings: () => ({ ...S.settings }),
     exportBytes: (format) => api.exportDiagramBytes(S.diagram, format),
   };
 

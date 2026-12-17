@@ -285,6 +285,8 @@ pub struct LayoutOptionsDto {
     pub edge_edge: f64,
     #[serde(default = "default_true")]
     pub include_isolated: bool,
+    #[serde(default)]
+    pub count_crossings_as_errors: bool,
 }
 
 fn default_node_node() -> f64 {
@@ -307,6 +309,7 @@ impl Default for LayoutOptionsDto {
             node_edge: 16.0,
             edge_edge: 12.0,
             include_isolated: true,
+            count_crossings_as_errors: false,
         }
     }
 }
@@ -318,6 +321,7 @@ impl From<&LayoutOptionsDto> for LayoutOptions {
             node_edge: value.node_edge.max(0.0),
             edge_edge: value.edge_edge.max(0.0),
             include_isolated: value.include_isolated,
+            count_crossings_as_errors: value.count_crossings_as_errors,
         }
     }
 }
@@ -329,6 +333,7 @@ impl From<&LayoutOptions> for LayoutOptionsDto {
             node_edge: value.node_edge,
             edge_edge: value.edge_edge,
             include_isolated: value.include_isolated,
+            count_crossings_as_errors: value.count_crossings_as_errors,
         }
     }
 }

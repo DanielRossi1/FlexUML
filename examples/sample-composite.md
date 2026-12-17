@@ -61,19 +61,37 @@ relationships:
   from: port
   to: engine
   label: 12V
+  waypoints:
+  - x: 603.0
+    y: 153.0
+  - x: 603.0
+    y: 148.33333333333331
 - id: c2
   kind: connector
   from: port
   to: wheel
   label: brakes
+  waypoints:
+  - x: 603.0
+    y: 171.0
+  - x: 603.0
+    y: 281.6666666666667
 - id: c3
   kind: connector
   from: port
   to: ecu
   label: CAN bus
+  waypoints:
+  - x: 434.0
+    y: 171.0
+  - x: 434.0
+    y: 451.6666666666667
 - id: c4
   kind: connector
   from: engine
   to: wheel
   label: torque
+  waypoints:
+  - x: 683.3333333333334
+    y: 215.0
 ```

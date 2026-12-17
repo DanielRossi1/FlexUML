@@ -3,7 +3,7 @@
 // SVG markup strings in world coordinates.
 
 import { escapeHtml as esc } from "./icons.js";
-import { orthogonalRoute } from "./layout.js";
+import { relationshipPoints, relationshipLabelAnchors, wrapLines, truncateChars } from "./layout.js";
 
 const TAU = Math.PI * 2;
 
@@ -185,37 +185,14 @@ export function diagramBounds(diagram) {
 // Text helpers
 // ---------------------------------------------------------------------------
 
+// Element text is wrapped exactly as the SVG export wraps it (text.rs).
 function wrapText(text, maxWidth, fontSize, maxLines = 3) {
-  const raw = String(text ?? "").trim();
-  if (!raw) return [];
-  const charW = fontSize * 0.56;
-  const maxChars = Math.max(4, Math.floor(maxWidth / charW));
-  const paragraphs = raw.split(/\r?\n/);
-  const lines = [];
-  for (const para of paragraphs) {
-    const words = para.split(/\s+/).filter(Boolean);
-    if (!words.length) { lines.push(""); continue; }
-    let current = "";
-    for (const word of words) {
-      // Keep long single words intact (labels may overflow the shape slightly)
-      // instead of breaking them mid-word with an ellipsis.
-      if (!current) {
-        current = word;
-      } else if (word.length <= maxChars && (current + " " + word).length <= maxChars) {
-        current += " " + word;
-      } else {
-        lines.push(current);
-        current = word;
-      }
-    }
-    if (current) lines.push(current);
-  }
-  if (lines.length > maxLines) {
-    const kept = lines.slice(0, maxLines);
-    kept[maxLines - 1] = kept[maxLines - 1].replace(/.{1}$/, "…");
-    return kept;
-  }
-  return lines;
+  return wrapLines(text, maxWidth, fontSize, maxLines);
+}
+
+// Character budget of a compartment line (text.rs `per_char`).
+function perChar(width, px) {
+  return Math.max(Math.floor(width / px), 4);
 }
 
 function textBlock(lines, cx, y, { size = 12, weight = 500, cls = "", lineHeight = 1.3, anchor = "middle", italic = false, underline = false, fill = "" } = {}) {
@@ -416,7 +393,7 @@ function cardMarkup(el, { kind }) {
   if (attrs.length) {
     for (const attr of attrs) {
       if (cursor > bottomLimit) break;
-      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(attr, Math.floor((w - 24) / 6.6)))}</text>`;
+      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(attr, perChar(w - 24, 6.6)))}</text>`;
       cursor += lineStep;
     }
     if (methods.length && cursor + 2 < bottomLimit) {
@@ -425,14 +402,14 @@ function cardMarkup(el, { kind }) {
       cursor += 9;
       for (const method of methods) {
         if (cursor > bottomLimit) break;
-        out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(method, Math.floor((w - 24) / 6.6)))}</text>`;
+        out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(method, perChar(w - 24, 6.6)))}</text>`;
         cursor += lineStep;
       }
     }
   } else if (methods.length) {
     for (const method of methods) {
       if (cursor > bottomLimit) break;
-      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(method, Math.floor((w - 24) / 6.6)))}</text>`;
+      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(method, perChar(w - 24, 6.6)))}</text>`;
       cursor += lineStep;
     }
   }
@@ -440,9 +417,7 @@ function cardMarkup(el, { kind }) {
 }
 
 function truncate(text, maxChars) {
-  if (maxChars < 4) return text;
-  if (text.length <= maxChars) return text;
-  return text.slice(0, maxChars - 1) + "…";
+  return truncateChars(String(text ?? ""), maxChars);
 }
 
 function noteMarkup(el) {
@@ -732,8 +707,8 @@ function stateMarkup(el, composite) {
     out += `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${rx}"${strokeStyle(el)}/>`;
     out += `<path d="M ${r(x)} ${r(y + rx)} Q ${r(x)} ${r(y)} ${r(x + rx)} ${r(y)} H ${r(x + w - rx)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + rx)} V ${r(y + 30)} H ${r(x)} Z" fill="${color || "var(--c-accent)"}" fill-opacity="${color ? 0.16 : 0.1}"/>`;
     out += `<line class="shape-line" x1="${r(x)}" y1="${r(y + 30)}" x2="${r(x + w)}" y2="${r(y + 30)}"/>`;
-    const lines = wrapText(el.name, w - 28, 12.5, 1);
-    out += textBlock(lines, x + 14, y + 20, { size: 12.5, weight: 700, anchor: "start", fill: color || "" });
+    const lines = wrapText(el.name, w - 24, 13, 1);
+    out += textBlock(lines, x + 14, y + 20, { size: 13, weight: 700, anchor: "start", fill: color || "" });
     return out;
   }
   out += `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${rx}"${strokeStyle(el)}/>`;
@@ -751,7 +726,7 @@ function stateMarkup(el, composite) {
     let cursor = y + 48;
     for (const attr of attrs) {
       if (cursor > y + h - 6) break;
-      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="11.5" font-weight="450">${esc(truncate(attr, Math.floor((w - 24) / 6.4)))}</text>`;
+      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="11.5" font-weight="450">${esc(truncate(attr, perChar(w - 24, 6.4)))}</text>`;
       cursor += 16;
     }
   } else {
@@ -1241,7 +1216,7 @@ function edgeLabelText(rel, ctx) {
   return label;
 }
 
-function edgeGeometry(rel, from, to) {
+function edgeGeometry(rel, from, to, diagram, ctx = {}) {
   const self = rel.from === rel.to;
   let points;
   let labelPos;
@@ -1259,21 +1234,11 @@ function edgeGeometry(rel, from, to) {
       { x: c.x + c.w * 0.62, y: topY },
     ];
     labelPos = { x: x0 + out + 8, y: (y0 + topY) / 2 + 4, anchor: "start" };
-  } else if (Array.isArray(rel.waypoints) && rel.waypoints.length) {
-    const wps = rel.waypoints.map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }));
-    const start = anchorPoint(from, wps[0]);
-    const end = anchorPoint(to, wps[wps.length - 1]);
-    points = [start, ...wps, end];
-    labelPos = labelAnchor(points);
-    multStart = multPoint(points, 0.18, -8);
-    multEnd = multPoint(points, 0.82, -8);
   } else {
-    const cf = centerOf(from);
-    const ct = centerOf(to);
-    const start = anchorPoint(from, ct);
-    const end = anchorPoint(to, cf);
-    points = orthogonalRoute(start, end);
-    labelPos = labelAnchor(points);
+    // Same polyline as the domain (`relationship_points`), so the canvas, the
+    // SVG export and the layout checks always agree.
+    points = relationshipPoints(diagram, rel);
+    labelPos = labelAnchorFor(rel, diagram, points, ctx);
     multStart = multPoint(points, 0.18, -8);
     multEnd = multPoint(points, 0.82, -8);
   }
@@ -1286,7 +1251,7 @@ export function relationshipPolyline(rel, diagram) {
   const from = elementById(diagram, rel.from);
   const to = elementById(diagram, rel.to);
   if (!from || !to) return [];
-  return edgeGeometry(rel, from, to).points;
+  return edgeGeometry(rel, from, to, diagram).points;
 }
 
 export function relationshipMarkup(rel, diagram, ctx = {}) {
@@ -1300,7 +1265,7 @@ export function relationshipMarkup(rel, diagram, ctx = {}) {
   const to = elementById(diagram, rel.to);
   if (!from || !to) return "";
   const style = REL_STYLE[rel.kind] || { end: "open" };
-  const { self, points } = edgeGeometry(rel, from, to);
+  const { self, points } = edgeGeometry(rel, from, to, diagram, ctx);
 
   // Trim line ends for markers
   let linePoints = points.map((p) => ({ ...p }));
@@ -1333,7 +1298,7 @@ export function relationshipMarkup(rel, diagram, ctx = {}) {
     out += diamondMarker(sp, sa, 16, 6, style.start === "diamond-filled");
   }
 
-  if (!ctx.skipLabels) out += edgeLabelLayer(rel, from, to, label, selected, style);
+  if (!ctx.skipLabels) out += edgeLabelLayer(rel, from, to, label, selected, style, diagram, ctx);
   out += `</g>`;
   return out;
 }
@@ -1350,11 +1315,11 @@ export function relationshipLabelMarkup(rel, diagram, ctx = {}) {
     const cls = `uml-edge${selected ? " is-selected" : ""}`;
     return `<g class="${cls}">${sequenceMessageMarkup(rel, diagram, ctx, cls, label, true)}</g>`;
   }
-  return edgeLabelLayer(rel, from, to, label, selected, REL_STYLE[rel.kind] || { end: "open" });
+  return edgeLabelLayer(rel, from, to, label, selected, REL_STYLE[rel.kind] || { end: "open" }, diagram, ctx);
 }
 
-function edgeLabelLayer(rel, from, to, label, selected, style) {
-  const { self, labelPos, multStart, multEnd } = edgeGeometry(rel, from, to);
+function edgeLabelLayer(rel, from, to, label, selected, style, diagram, ctx = {}) {
+  const { self, labelPos, multStart, multEnd } = edgeGeometry(rel, from, to, diagram, ctx);
   const sm = (rel.sourceMultiplicity ?? "").trim();
   const tm = (rel.targetMultiplicity ?? "").trim();
   const hasMult = !self && (sm || tm);
@@ -1465,6 +1430,15 @@ function pathFrom(points) {
   const last = pts[pts.length - 1];
   d += ` L ${r(last.x)} ${r(last.y)}`;
   return d;
+}
+
+// Baseline of a non-message relationship label: the anchor the domain chose
+// (`relationship_label_anchors`), centred on its x. Computed once per render
+// and passed in through ctx.labelAnchors.
+function labelAnchorFor(rel, diagram, points, ctx = {}) {
+  const anchors = ctx.labelAnchors || relationshipLabelAnchors(diagram);
+  const anchor = anchors.get(rel.id);
+  return anchor ? { x: anchor.x, y: anchor.y, anchor: "middle" } : labelAnchor(points);
 }
 
 function labelAnchor(points) {

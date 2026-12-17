@@ -131,6 +131,7 @@
           <span class="divider"></span>
           <button id="btn-undo" class="icon-btn" data-icon="undo" title="Undo (Ctrl+Z)"></button>
           <button id="btn-redo" class="icon-btn" data-icon="redo" title="Redo (Ctrl+Shift+Z)"></button>
+          <button id="btn-settings" class="icon-btn" data-icon="sliders" title="Settings" aria-expanded="false" aria-controls="settings-panel"></button>
           <button id="btn-theme" class="icon-btn" data-icon="sun" title="Toggle theme"></button>
         </div>
       </header>
@@ -236,6 +237,24 @@
                 <div id="mcp-tools" class="chip-list"></div>
                 <div id="mcp-resources" class="chip-list"></div>
               </details>
+            </aside>
+            <aside id="settings-panel" class="settings-panel hidden" role="dialog" aria-labelledby="settings-title">
+              <div class="mcp-head">
+                <span class="mcp-head-icon" data-icon="sliders" data-icon-size="18"></span>
+                <div class="mcp-head-copy">
+                  <h3 id="settings-title">Settings</h3>
+                  <p class="settings-lede">Editor behaviour, saved on this device.</p>
+                </div>
+                <button id="settings-close" class="icon-btn" data-icon="close" data-icon-size="15" title="Close"></button>
+              </div>
+              <label class="switch-row" for="setting-smart-layout">
+                <span><strong>Layout constraints &amp; smart routing</strong><small>Keeps nodes apart and re-routes arrows around elements when you move them. Hold Alt to bypass while dragging.</small></span>
+                <input id="setting-smart-layout" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row" for="setting-count-crossings">
+                <span><strong>Treat arrow crossings as errors</strong><small>Crossings are shown as information by default; enable this to count them in the warning badge and strict checks.</small></span>
+                <input id="setting-count-crossings" class="switch" type="checkbox" role="switch" />
+              </label>
             </aside>
             <div class="zoom-controls">
               <button id="zoom-out" class="zoom-btn" data-icon="minus" title="Zoom out"></button>

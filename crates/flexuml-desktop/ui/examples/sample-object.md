@@ -67,6 +67,11 @@ relationships:
   from: customer
   to: order
   label: places
+  waypoints:
+  - x: 373.0
+    y: 206.66666666666666
+  - x: 373.0
+    y: 196.66666666666666
 - id: l2
   kind: link
   from: order
@@ -74,6 +79,11 @@ relationships:
   label: contains
   source_multiplicity: '1'
   target_multiplicity: '1'
+  waypoints:
+  - x: 703.0
+    y: 196.66666666666666
+  - x: 703.0
+    y: 153.33333333333331
 - id: l3
   kind: link
   from: order
@@ -81,9 +91,19 @@ relationships:
   label: contains
   source_multiplicity: '1'
   target_multiplicity: '1'
+  waypoints:
+  - x: 717.0
+    y: 243.33333333333331
+  - x: 717.0
+    y: 306.6666666666667
 - id: l4
   kind: link
   from: order
   to: payment
   label: pays with
+  waypoints:
+  - x: 637.0
+    y: 243.33333333333331
+  - x: 637.0
+    y: 506.6666666666667
 ```

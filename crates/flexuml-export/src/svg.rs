@@ -101,40 +101,6 @@ fn is_background_kind(kind: &str) -> bool {
     ) || is_lifeline_kind(kind)
 }
 
-fn wrap_text(text: &str, max_width: f64, size: f64, max_lines: usize) -> Vec<String> {
-    let raw = text.trim();
-    if raw.is_empty() {
-        return Vec::new();
-    }
-    let max_chars = ((max_width / (size * 0.56)).floor() as usize).max(4);
-    let mut lines = Vec::new();
-    for paragraph in raw.split('\n') {
-        let mut current = String::new();
-        for word in paragraph.split_whitespace() {
-            if current.is_empty() {
-                current.push_str(word);
-            } else if word.len() <= max_chars && current.len() + 1 + word.len() <= max_chars {
-                current.push(' ');
-                current.push_str(word);
-            } else {
-                lines.push(current);
-                current = word.to_owned();
-            }
-        }
-        if !current.is_empty() {
-            lines.push(current);
-        }
-    }
-    if lines.len() > max_lines {
-        lines.truncate(max_lines);
-        if let Some(last) = lines.last_mut() {
-            let kept: String = last.chars().take(max_chars - 1).collect();
-            *last = format!("{kept}…");
-        }
-    }
-    lines
-}
-
 #[allow(clippy::too_many_arguments)]
 fn text_lines(
     out: &mut String,
@@ -160,15 +126,6 @@ fn text_lines(
             esc(line)
         );
     }
-}
-
-fn truncate(text: &str, max_chars: usize) -> String {
-    if max_chars < 4 || text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }
 
 fn is_dark(hex: &str) -> bool {
@@ -213,7 +170,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"18\" fill=\"{}\" fill-opacity=\"0.05\" stroke=\"{}\" stroke-opacity=\"0.7\" stroke-width=\"1.5\"{dash}/>",
                 num(x), num(y), num(w), num(h), tint, tint
             );
-            let lines = wrap_text(&el.name, (w - 32.0).min(420.0), 14.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             text_lines(
                 out,
                 &lines,
@@ -236,7 +193,7 @@ fn render_element(out: &mut String, el: &Element) {
                 let _ = write!(
                     out,
                     "<text x=\"{}\" y=\"{}\" font-size=\"10.5\" font-weight=\"600\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">region: {}</text>",
-                    num(x + 10.0), num(y + 15.0), MUTED, esc(&truncate(&el.name, 40))
+                    num(x + 10.0), num(y + 15.0), MUTED, esc(&flexuml_domain::text::block_lines(el, "name").concat())
                 );
             }
         }
@@ -253,7 +210,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"16\" fill=\"{}\" fill-opacity=\"0.055\" stroke=\"{}\" stroke-opacity=\"0.55\" stroke-width=\"1.5\"/>",
                 num(x), num(y), num(w), num(h), tint, tint
             );
-            let lines = wrap_text(&el.name, (w - 32.0).min(420.0), 15.0, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             text_lines(
                 out,
                 &lines,
@@ -313,82 +270,21 @@ fn render_element(out: &mut String, el: &Element) {
                 let _ = write!(
                     out,
                     "<text x=\"{}\" y=\"{}\" font-size=\"11\" font-weight=\"600\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-                    num(x + tab_w + 10.0), num(y + 16.0), INK, esc(&truncate(&el.name, 44))
+                    num(x + tab_w + 10.0), num(y + 16.0), INK, esc(&flexuml_domain::text::block_lines(el, "name").concat())
                 );
             }
             let mut cursor = y + 38.0;
-            for branch in &el.attributes {
-                let trimmed = branch.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
+            for branch in &flexuml_domain::text::block_lines(el, "branch") {
                 if cursor > y + h - 8.0 {
                     break;
                 }
                 let _ = write!(
                     out,
                     "<text x=\"{}\" y=\"{}\" font-size=\"10.5\" font-weight=\"600\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-                    num(x + 12.0), num(cursor), MUTED, esc(&truncate(trimmed, 48))
+                    num(x + 12.0), num(cursor), MUTED, esc(branch)
                 );
                 cursor += 15.0;
             }
-        }
-        "timing_lifeline" => {
-            let label_w = (w * 0.26).clamp(84.0, 140.0);
-            let _ = write!(
-                out,
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"13\" fill=\"{}\" fill-opacity=\"0.38\" stroke=\"{}\" stroke-width=\"1.3\"/>",
-                num(x), num(y), num(w), num(h), ACCENT_SOFT, BORDER
-            );
-            let _ = write!(
-                out,
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.3\"/>",
-                num(x + 6.0), num(y + 6.0), num(label_w - 12.0), num(h - 12.0), SURFACE, tint
-            );
-            let lines = wrap_text(&el.name, label_w - 24.0, 12.5, 2);
-            let base = y + h / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 7.8 - 4.0;
-            text_lines(
-                out,
-                &lines,
-                x + label_w / 2.0,
-                base,
-                12.5,
-                700,
-                "middle",
-                &tint,
-                15.5,
-            );
-            let mut tx = x + label_w + 16.0;
-            while tx < x + w - 10.0 {
-                let _ = write!(
-                    out,
-                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1\" stroke-opacity=\"0.55\"/>",
-                    num(tx), num(y + h - 7.0), num(tx), num(y + h - 1.0), MUTED
-                );
-                tx += 48.0;
-            }
-        }
-        "timing_state" => {
-            let fill = safe_color(&el.color, ACCENT);
-            let text_fill = if is_dark(&fill) { "#ffffff" } else { "#1e293b" };
-            let _ = write!(
-                out,
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.2\"/>",
-                num(x), num(y), num(w), num(h), num((h / 2.0).min(10.0)), fill, fill
-            );
-            let lines = wrap_text(&el.name, w - 14.0, 12.0, 2);
-            let base = y + h / 2.0 + 4.0 - (lines.len().saturating_sub(1) as f64) * 7.5 - 4.0;
-            text_lines(
-                out,
-                &lines,
-                x + w / 2.0,
-                base,
-                12.0,
-                700,
-                "middle",
-                text_fill,
-                14.6,
-            );
         }
         kind if is_lifeline_kind(kind) => {
             let hh = lifeline_height(el);
@@ -402,7 +298,7 @@ fn render_element(out: &mut String, el: &Element) {
                     num(cx), num(y + 38.0), num(cx - 11.0), num(y + 52.0),
                     num(cx), num(y + 38.0), num(cx + 11.0), num(y + 52.0)
                 );
-                let lines = wrap_text(&el.name, w - 4.0, 12.5, 2);
+                let lines = flexuml_domain::text::name_lines(el);
                 text_lines(out, &lines, cx, y + 66.0, 12.5, 700, "middle", &tint, 15.5);
             } else {
                 let stereo = el
@@ -432,7 +328,7 @@ fn render_element(out: &mut String, el: &Element) {
                         "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"9.5\" font-weight=\"600\" font-style=\"italic\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">«{}»</text>",
                         num(x + w / 2.0), num(y + 15.0), tint, esc(&stereo)
                     );
-                    let lines = wrap_text(&el.name, w - 14.0, 12.5, 1);
+                    let lines = flexuml_domain::text::name_lines(el);
                     text_lines(
                         out,
                         &lines,
@@ -445,7 +341,7 @@ fn render_element(out: &mut String, el: &Element) {
                         16.0,
                     );
                 } else {
-                    let lines = wrap_text(&el.name, w - 14.0, 13.0, 2);
+                    let lines = flexuml_domain::text::name_lines(el);
                     let base = y + 27.0 - (lines.len().saturating_sub(1) as f64) * 7.5 - 4.0;
                     text_lines(
                         out,
@@ -474,7 +370,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<path d=\"M {} {} V {} H {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>",
                 num(x + w - fold), num(y), num(y + fold), num(x + w), NOTE_BORDER
             );
-            let lines = wrap_text(&el.name, w - 22.0, 12.0, 4);
+            let lines = flexuml_domain::text::name_lines(el);
             text_lines(
                 out,
                 &lines,
@@ -520,7 +416,7 @@ fn render_element(out: &mut String, el: &Element) {
                 );
                 name_y += 8.0;
             }
-            let lines = wrap_text(&el.name, w - 24.0, 13.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             text_lines(
                 out,
                 &lines,
@@ -544,7 +440,7 @@ fn render_element(out: &mut String, el: &Element) {
                 num(cx), num(top + 48.0), num(cx - 14.0), num(top + 66.0),
                 num(cx), num(top + 48.0), num(cx + 14.0), num(top + 66.0)
             );
-            let lines = wrap_text(&el.name, w - 4.0, 12.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             text_lines(out, &lines, cx, y + 82.0, 12.5, 600, "middle", INK, 15.6);
         }
         "use_case" => {
@@ -555,7 +451,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"/>",
                 num(cx), num(cy), num(w / 2.0), num(h / 2.0), SURFACE, tint
             );
-            let lines = wrap_text(&el.name, w * 0.72, 12.5, 3);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = cy + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.2 - 4.0;
             text_lines(out, &lines, cx, base, 12.5, 600, "middle", &tint, 16.2);
         }
@@ -605,7 +501,7 @@ fn render_element(out: &mut String, el: &Element) {
                 SURFACE, stroke
             );
             if !el.name.trim().is_empty() {
-                let lines = wrap_text(&el.name, w * 0.55, 11.0, 2);
+                let lines = flexuml_domain::text::name_lines(el);
                 let base = cy + 4.0 - (lines.len().saturating_sub(1) as f64) * 6.5 - 4.0;
                 text_lines(out, &lines, cx, base, 11.0, 600, "middle", &tint, 13.2);
             }
@@ -671,7 +567,7 @@ fn render_element(out: &mut String, el: &Element) {
                     .unwrap_or_else(|| "acceptEvent".to_owned()),
                 _ => el.stereotype.clone().unwrap_or_default(),
             };
-            let lines = wrap_text(&el.name, w - 26.0, 12.5, 3);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = y + h / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.2 / 2.0 - 4.0;
             if !stereo.trim().is_empty() {
                 let _ = write!(
@@ -698,7 +594,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
                 num(x), num(y), num(w), num(h), SURFACE, stroke_color
             );
-            let lines = wrap_text(&el.name, w - 20.0, 12.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = y + h / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.0 - 4.0;
             text_lines(
                 out,
@@ -728,7 +624,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"700\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">ref</text>",
                 num(x + 17.0), num(y + 13.5), ACCENT
             );
-            let lines = wrap_text(&el.name, w - 22.0, 12.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = y + h / 2.0 + 2.0 - (lines.len().saturating_sub(1) as f64) * 8.0 - 4.0;
             text_lines(
                 out,
@@ -768,7 +664,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<ellipse cx=\"{}\" cy=\"{}\" rx=\"{}\" ry=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"/>",
                 num(cx), num(cy), num(w / 2.0), num(h / 2.0), SURFACE, tint
             );
-            let lines = wrap_text(&el.name, w * 0.68, 12.5, 3);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = cy + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.0 - 4.0;
             text_lines(out, &lines, cx, base, 12.5, 700, "middle", &tint, 16.0);
         }
@@ -795,7 +691,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"/>",
                 num(x + w), num(y), num(x + w), num(y + h), tint
             );
-            let lines = wrap_text(&el.name, w - 40.0, 12.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = y + h / 2.0 + 4.0 - (lines.len().saturating_sub(1) as f64) * 7.8 - 4.0;
             text_lines(
                 out,
@@ -832,7 +728,7 @@ fn render_element(out: &mut String, el: &Element) {
                 "dag_output" => "output",
                 _ => "",
             };
-            let lines = wrap_text(&el.name, w - 20.0, 12.5, 2);
+            let lines = flexuml_domain::text::name_lines(el);
             let mut base = y + h / 2.0 + 4.0 - (lines.len().saturating_sub(1) as f64) * 7.8 - 4.0;
             if !stereotype.is_empty() {
                 let _ = write!(
@@ -919,7 +815,7 @@ fn render_element(out: &mut String, el: &Element) {
                     );
                 }
             }
-            let lines = wrap_text(&el.name, w * 0.68, 12.5, 3);
+            let lines = flexuml_domain::text::name_lines(el);
             let base = y + h / 2.0 + 4.0 - (lines.len().saturating_sub(1) as f64) * 7.8 - 4.0;
             let text_fill = if el.color.is_some() && is_dark(&fill) {
                 "#ffffff"
@@ -1036,7 +932,7 @@ fn render_card(out: &mut String, el: &Element, stroke_color: &str, tint: &str) {
     } else {
         y + 34.0
     };
-    let lines = wrap_text(&el.name, w - 22.0, 13.5, 1);
+    let lines = flexuml_domain::text::name_lines(el);
     if !lines.is_empty() {
         let italic = if kind == "abstract_class" {
             " font-style=\"italic\""
@@ -1067,15 +963,16 @@ fn render_card(out: &mut String, el: &Element, stroke_color: &str, tint: &str) {
     let mut cursor = y + header_h + 16.0;
     let bottom = y + h - 6.0;
     let step = 16.5;
-    let max_chars = ((w - 24.0) / 6.6).floor().max(4.0) as usize;
-    for attr in &attrs {
+    let attr_lines = flexuml_domain::text::block_lines(el, "attribute");
+    let method_lines = flexuml_domain::text::block_lines(el, "operation");
+    for attr in &attr_lines {
         if cursor > bottom {
             break;
         }
         let _ = write!(
             out,
             "<text x=\"{}\" y=\"{}\" font-size=\"12\" font-weight=\"450\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-            num(x + 13.0), num(cursor), INK, esc(&truncate(attr, max_chars))
+            num(x + 13.0), num(cursor), INK, esc(attr)
         );
         cursor += step;
     }
@@ -1092,14 +989,14 @@ fn render_card(out: &mut String, el: &Element, stroke_color: &str, tint: &str) {
         );
         cursor += 9.0;
     }
-    for method in &methods {
+    for method in &method_lines {
         if cursor > bottom {
             break;
         }
         let _ = write!(
             out,
             "<text x=\"{}\" y=\"{}\" font-size=\"12\" font-weight=\"450\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-            num(x + 13.0), num(cursor), INK, esc(&truncate(method, max_chars))
+            num(x + 13.0), num(cursor), INK, esc(method)
         );
         cursor += step;
     }
@@ -1143,7 +1040,7 @@ fn render_state(out: &mut String, el: &Element, stroke_color: &str, tint: &str) 
             num(y + header),
             BORDER
         );
-        let lines = wrap_text(&el.name, w - 24.0, 13.0, 1);
+        let lines = flexuml_domain::text::name_lines(el);
         let anchor = if composite { "start" } else { "middle" };
         let tx = if composite { x + 14.0 } else { x + w / 2.0 };
         let name_y = if composite {
@@ -1161,21 +1058,21 @@ fn render_state(out: &mut String, el: &Element, stroke_color: &str, tint: &str) 
             );
         }
         text_lines(out, &lines, tx, name_y, 13.0, 700, anchor, tint, 16.0);
-        let max_chars = ((w - 24.0) / 6.4).floor().max(4.0) as usize;
+        let attr_lines = flexuml_domain::text::block_lines(el, "attribute");
         let mut cursor = y + 48.0;
-        for attr in &attrs {
+        for attr in &attr_lines {
             if cursor > y + h - 6.0 {
                 break;
             }
             let _ = write!(
                 out,
                 "<text x=\"{}\" y=\"{}\" font-size=\"11.5\" font-weight=\"450\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-                num(x + 13.0), num(cursor), INK, esc(&truncate(attr, max_chars))
+                num(x + 13.0), num(cursor), INK, esc(attr)
             );
             cursor += 16.0;
         }
     } else {
-        let lines = wrap_text(&el.name, w - 22.0, 13.0, 2);
+        let lines = flexuml_domain::text::name_lines(el);
         let base = y + h / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.2 - 4.0;
         text_lines(
             out,
@@ -1221,7 +1118,7 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             "process" => "process".to_owned(),
             _ => String::new(),
         });
-        let lines = wrap_text(&el.name, w - d - 22.0, 13.5, 2);
+        let lines = flexuml_domain::text::name_lines(el);
         let mut base = y + d + (h - d) / 2.0 + (if stereo.is_empty() { 1.0 } else { 5.0 })
             - (lines.len().saturating_sub(1) as f64) * 8.5
             - 4.0;
@@ -1275,7 +1172,7 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             "<rect x=\"{}\" y=\"{}\" width=\"18\" height=\"22\" rx=\"2.5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.4\"/>",
             num(ix), num(iy), SURFACE, tint
         );
-        let lines = wrap_text(&el.name, w - 54.0, 13.5, 2);
+        let lines = flexuml_domain::text::name_lines(el);
         let base =
             y + 30.0 + (h - 30.0) / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.5 - 4.0;
         text_lines(
@@ -1301,7 +1198,7 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             num(cx), num(cy), num(rad), SURFACE, tint,
             if kind == "required_interface" { " stroke-dasharray=\"5 4\"" } else { "" }
         );
-        let lines = wrap_text(&el.name, w - 6.0, 11.5, 2);
+        let lines = flexuml_domain::text::name_lines(el);
         text_lines(
             out,
             &lines,
@@ -1325,7 +1222,7 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             num(px), num(py), num(size), num(size), ACCENT_SOFT, tint,
             num(px + size * 0.3), num(py + size * 0.3), num(size * 0.4), num(size * 0.4), tint
         );
-        let lines = wrap_text(&el.name, w - 4.0, 11.0, 2);
+        let lines = flexuml_domain::text::name_lines(el);
         text_lines(
             out,
             &lines,
@@ -1359,7 +1256,7 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" font-style=\"italic\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">«{}»</text>",
             num(x + w / 2.0), num(y + 21.0), tint, esc(&stereo)
         );
-        let lines = wrap_text(&el.name, w - 22.0, 13.0, 2);
+        let lines = flexuml_domain::text::name_lines(el);
         let base = y + 28.0 + (h - 28.0) / 2.0 - (lines.len().saturating_sub(1) as f64) * 8.0 - 4.0;
         text_lines(
             out,
@@ -1380,7 +1277,7 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
         "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"12\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
         num(x), num(y), num(w), num(h), SURFACE, stroke_color
     );
-    let lines = wrap_text(&el.name, w - 22.0, 13.0, 2);
+    let lines = flexuml_domain::text::name_lines(el);
     let base = y + h / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.2 - 4.0;
     text_lines(
         out,
@@ -1399,57 +1296,6 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
 // Relationships
 // ---------------------------------------------------------------------------
 
-/// Appends the communication `protocol` prop and the `bidirectional` direction
-/// to a relationship label, mirroring the PlantUML exporter.
-fn edge_label(rel: &Relationship, base: &str) -> String {
-    let mut label = base.trim().to_owned();
-    // Mirrors the canvas (shapes.js edgeLabelText): C4 uses edges show their
-    // technology unconditionally, before protocol and direction are appended.
-    if let Some(technology) = rel
-        .props
-        .get("technology")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    {
-        if rel.kind.as_str() == "c4_uses" {
-            if label.is_empty() {
-                label = format!("[{technology}]");
-            } else {
-                label = format!("{label} [{technology}]");
-            }
-        }
-    }
-    if let Some(protocol) = rel
-        .props
-        .get("protocol")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    {
-        if !label.contains(protocol) {
-            if label.is_empty() {
-                label = protocol.to_owned();
-            } else {
-                label = format!("{label} [{protocol}]");
-            }
-        }
-    }
-    if let Some(direction) = rel
-        .props
-        .get("direction")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    {
-        if direction == "bidirectional" && !label.to_ascii_lowercase().contains("bidirectional") {
-            if label.is_empty() {
-                label = "bidirectional".to_owned();
-            } else {
-                label = format!("{label} [bidirectional]");
-            }
-        }
-    }
-    label
-}
-
 // Edge labels go to `labels`, drawn after the foreground shapes so boxes and
 // activation bars never hide them (the canvas draws labels in a layer above nodes).
 fn render_relationship(
@@ -1457,6 +1303,7 @@ fn render_relationship(
     labels: &mut String,
     diagram: &Diagram,
     rel: &Relationship,
+    anchors: &std::collections::BTreeMap<String, Point>,
 ) {
     let Some(from) = diagram.element(&rel.from) else {
         return;
@@ -1514,7 +1361,10 @@ fn render_relationship(
         );
         let angle = if x2 >= x1 { 0.0 } else { std::f64::consts::PI };
         draw_arrow(out, Point::new(x2, y), angle, kind);
-        let label = edge_label(rel, rel.label.as_deref().unwrap_or(""));
+        let label = flexuml_domain::layout::relationship_label_with_base(
+            rel,
+            rel.label.as_deref().unwrap_or(""),
+        );
         if !label.is_empty() {
             // Opaque backing so lifelines and activation bars do not cut through the label.
             let label_w = label.chars().count() as f64 * 6.4 + 10.0;
@@ -1598,35 +1448,15 @@ fn render_relationship(
     }
 
     // Label at the middle of the polyline.
-    let base_label = rel
-        .label
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| default_label(kind).map(str::to_owned))
-        .unwrap_or_default();
-    let label = edge_label(rel, &base_label);
-    let mut total = 0.0;
-    for pair in points.windows(2) {
-        total += ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt();
-    }
-    let mut remaining = total / 2.0;
-    let mut label_pos = points[0];
-    for pair in points.windows(2) {
-        let len = ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt();
-        if remaining <= len || len == 0.0 {
-            let t = if len > 0.0 {
-                (remaining / len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            label_pos = Point::new(
-                pair[0].x + (pair[1].x - pair[0].x) * t,
-                pair[0].y + (pair[1].y - pair[0].y) * t - 9.0,
-            );
-            break;
-        }
-        remaining -= len;
-    }
+    let label = flexuml_domain::layout::relationship_label(rel);
+    let label_pos = anchors
+        .get(&rel.id)
+        .copied()
+        .unwrap_or_else(|| flexuml_domain::layout::relationship_label_midpoint(&points));
+    let total: f64 = points
+        .windows(2)
+        .map(|pair| ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt())
+        .sum();
     if !label.is_empty() {
         let _ = write!(
             labels,
@@ -1750,24 +1580,6 @@ fn relationship_style(kind: &str) -> RelStyle {
             end: EndStyle::Open,
             ..Default::default()
         },
-    }
-}
-
-fn default_label(kind: &str) -> Option<&'static str> {
-    match kind {
-        "usage" => Some("«use»"),
-        "import" => Some("«import»"),
-        "access" => Some("«access»"),
-        "merge" => Some("«merge»"),
-        "include" => Some("«include»"),
-        "extend" => Some("«extend»"),
-        "deployment" => Some("«deploy»"),
-        "manifest" => Some("«manifest»"),
-        "extension" => Some("«extension»"),
-        "exception_handler" => Some("«exception»"),
-        "interface_provided" => Some("«provided»"),
-        "interface_required" => Some("«required»"),
-        _ => None,
     }
 }
 
@@ -1922,8 +1734,9 @@ pub fn export(diagram: &Diagram) -> String {
     }
 
     let mut labels = String::new();
+    let anchors = flexuml_domain::layout::relationship_label_anchors(diagram);
     for rel in &diagram.relationships {
-        render_relationship(&mut out, &mut labels, diagram, rel);
+        render_relationship(&mut out, &mut labels, diagram, rel, &anchors);
     }
 
     for el in &diagram.elements {
@@ -1968,7 +1781,7 @@ mod tests {
     fn wrap_text_truncation_keeps_leading_characters() {
         // max_chars = floor(80 / (12 * 0.56)) = 11; the second line is cut to
         // its first 10 characters plus an ellipsis, not shifted by one.
-        let lines = wrap_text(
+        let lines = flexuml_domain::text::wrap_lines(
             "alpha beta gamma delta epsilon zeta eta theta",
             80.0,
             12.0,

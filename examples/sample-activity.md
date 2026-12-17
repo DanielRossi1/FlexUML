@@ -81,19 +81,35 @@ relationships:
   kind: flow
   from: start
   to: receive
+  waypoints:
+  - x: 491.3333333333333
+    y: 138.0
+  - x: 490.0
+    y: 138.0
 - id: f2
   kind: flow
   from: receive
   to: validate
+  waypoints:
+  - x: 458.3333333333333
+    y: 247.5
 - id: f3
   kind: flow
   from: validate
   to: decision
+  waypoints:
+  - x: 490.0
+    y: 368.0
+  - x: 497.0
+    y: 368.0
 - id: f4
   kind: flow
   from: decision
   to: confirm
   label: '[valid]'
+  waypoints:
+  - x: 497.0
+    y: 533.3333333333334
   props:
     guard: valid
 - id: f5
@@ -101,19 +117,41 @@ relationships:
   from: decision
   to: notify
   label: '[invalid]'
+  waypoints:
+  - x: 497.0
+    y: 472.0
+  - x: 603.0
+    y: 472.0
+  - x: 603.0
+    y: 533.3333333333334
   props:
     guard: invalid
 - id: f6
   kind: flow
   from: confirm
   to: final
+  waypoints:
+  - x: 265.0
+    y: 606.0
+  - x: 263.3333333333333
+    y: 606.0
 - id: f7
   kind: flow
   from: notify
   to: flow_final
+  waypoints:
+  - x: 715.0
+    y: 606.0
+  - x: 713.3333333333334
+    y: 606.0
 - id: f8
   kind: exception_handler
   from: validate
   to: notify
   label: validation error
+  waypoints:
+  - x: 617.0
+    y: 316.6666666666667
+  - x: 617.0
+    y: 533.3333333333334
 ```

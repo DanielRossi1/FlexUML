@@ -66,7 +66,7 @@ elements:
   name: ''
   x: 328.0
   y: 250.0
-  width: 14.0
+  width: 24.0
   height: 300.0
   parent: portal
 - id: payments_active
@@ -74,7 +74,7 @@ elements:
   name: ''
   x: 838.0
   y: 300.0
-  width: 14.0
+  width: 24.0
   height: 100.0
   parent: payments
 relationships:

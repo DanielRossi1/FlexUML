@@ -984,6 +984,62 @@ async fn apply_batch_commits_many_items_in_one_call() {
 }
 
 #[tokio::test]
+async fn apply_batch_without_coordinates_ends_with_no_blocking_issues() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-batch-semantic").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "title": "Semantic batch", "sync": false}),
+        )
+        .await;
+    assert!(!error, "{created}");
+
+    let mut operations = Vec::new();
+    for index in 0..50 {
+        operations.push(json!({
+            "op": "add_element",
+            "kind": "class",
+            "id": format!("n{index}"),
+            "name": format!("Node number {index} with a fairly long name"),
+            "attributes": ["id: long-attribute-name-for-sizing"],
+        }));
+    }
+    // Sixty distinct node pairs: parallel edges between the same two nodes
+    // cannot be separated, so they are not a meaningful guardrail case.
+    for index in 0..60 {
+        let from = index % 50;
+        let to = (from + if index < 50 { 2 } else { 5 }) % 50;
+        operations.push(json!({
+            "op": "add_relationship",
+            "kind": "association",
+            "from": format!("n{from}"),
+            "to": format!("n{to}"),
+        }));
+    }
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": operations, "sync": false}),
+        )
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(result["applied"]["elementsAdded"], 50);
+    let blocking: Vec<&Value> = result["validation"]["layoutIssues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| {
+            !matches!(
+                issue["kind"].as_str(),
+                Some("isolated_element") | Some("edge_crossing")
+            )
+        })
+        .collect();
+    assert!(blocking.is_empty(), "blocking issues: {blocking:?}");
+}
+
+#[tokio::test]
 async fn apply_batch_with_invalid_operation_leaves_document_unchanged() {
     let manager = manager();
     let mut client = McpClient::connect(manager.clone(), "token-rollback").await;

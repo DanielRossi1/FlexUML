@@ -68,11 +68,17 @@ relationships:
   kind: dependency
   from: ui
   to: domain
+  waypoints:
+  - x: 325.0
+    y: 120.0
 - id: d2
   kind: dependency
   from: domain
   to: infra
   label: «import»
+  waypoints:
+  - x: 655.0
+    y: 120.0
 - id: d3
   kind: association
   from: order
@@ -80,13 +86,22 @@ relationships:
   label: belongs to
   source_multiplicity: 0..*
   target_multiplicity: '1'
+  waypoints:
+  - x: 320.0
+    y: 390.0
 - id: d4
   kind: dependency
   from: repo
   to: order
   label: manages
+  waypoints:
+  - x: 650.0
+    y: 390.0
 - id: d5
   kind: realization
   from: infra
   to: domain
+  waypoints:
+  - x: 655.0
+    y: 140.0
 ```

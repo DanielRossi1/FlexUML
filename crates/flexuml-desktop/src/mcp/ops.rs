@@ -86,6 +86,7 @@ pub fn geometry_issues_for(
     check_layout(diagram, options)
         .into_iter()
         .filter(|issue| issue.kind != LayoutIssueKind::IsolatedElement)
+        .filter(|issue| issue.kind.is_blocking(options))
         .filter(|issue| {
             let touches_element = element_id
                 .map(|id| issue.elements.iter().any(|entry| entry == id))
@@ -98,20 +99,19 @@ pub fn geometry_issues_for(
         .collect()
 }
 
-/// Placement and routing step for the ids touched by a batch.
-///
-/// Elements without coordinates are already placed by `add_element` at a free
-/// position next to the diagram as it stands, and relationships without
-/// waypoints keep automatic routing. This returns the blocking layout issues
-/// (ignoring isolated-element notices) that involve the touched ids.
+/// Returns the blocking layout issues (ignoring isolated-element notices) that
+/// involve the ids touched by a batch. Placement and routing run first in the
+/// domain, so only what remains after them is reported.
 pub fn place_and_route(
     issues: &[LayoutIssue],
     element_ids: &BTreeSet<String>,
     relationship_ids: &BTreeSet<String>,
+    options: &LayoutOptions,
 ) -> Vec<LayoutIssue> {
     issues
         .iter()
         .filter(|issue| issue.kind != LayoutIssueKind::IsolatedElement)
+        .filter(|issue| issue.kind.is_blocking(options))
         .filter(|issue| {
             issue.elements.iter().any(|id| element_ids.contains(id))
                 || issue
@@ -121,44 +121,6 @@ pub fn place_and_route(
         })
         .cloned()
         .collect()
-}
-
-/// Finds a free position that satisfies both node spacing and edge clearance.
-/// `find_free_position` only avoids node rectangles, so this helper retries
-/// further to the right until the candidate is also clear of unrelated edges.
-pub fn find_clear_position(
-    diagram: &Diagram,
-    template: &Element,
-    preferred: (f64, f64),
-    options: &LayoutOptions,
-) -> Option<(f64, f64)> {
-    let mut preferred_x = preferred.0;
-    let mut preferred_y = preferred.1;
-    for _ in 0..80 {
-        let position = flexuml_domain::find_free_position(
-            diagram,
-            template.width,
-            template.height,
-            preferred_x,
-            preferred_y,
-            options,
-        );
-        if !position.x.is_finite() || !position.y.is_finite() {
-            return None;
-        }
-        let mut candidate = template.clone();
-        candidate.x = position.x;
-        candidate.y = position.y;
-        let mut trial = diagram.clone();
-        trial.elements.push(candidate);
-        let issues = geometry_issues_for(&trial, Some(&template.id), None, options);
-        if issues.is_empty() {
-            return Some((position.x, position.y));
-        }
-        preferred_x = position.x + template.width + options.node_node.max(24.0) + 16.0;
-        preferred_y = position.y;
-    }
-    None
 }
 
 pub fn format_geometry_issues(issues: &[LayoutIssue]) -> String {

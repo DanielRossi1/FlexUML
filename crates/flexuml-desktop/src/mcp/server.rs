@@ -13,8 +13,9 @@ use axum::Router;
 use base64::Engine as _;
 use flexuml_application::ExportFormat;
 use flexuml_domain::{
-    check_layout, element_allowed, find_element, find_relationship, relationship_allowed, Diagram,
-    DiagramKind, Element, LayoutDirection, LayoutOptions, Point, DIAGRAM_SPECS,
+    check_layout, element_allowed, find_element, find_relationship, place_new_elements,
+    relationship_allowed, reroute_attached, reroute_relationships, route_relationship, Diagram,
+    DiagramKind, LayoutDirection, LayoutOptions, Point, DIAGRAM_SPECS,
 };
 use flexuml_samples::sample_diagram;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -33,10 +34,10 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::ops::{
-    element_default_name, element_from_fields, find_clear_position, format_geometry_issues,
-    geometry_issues_for, next_element_id, next_message_order, next_relationship_id, non_empty,
-    place_and_route, relationship_from_fields, run_auto_layout, validation_report,
-    validation_report_from, ElementFields, RelationshipFields,
+    element_default_name, element_from_fields, format_geometry_issues, geometry_issues_for,
+    next_element_id, next_message_order, next_relationship_id, non_empty, place_and_route,
+    relationship_from_fields, run_auto_layout, validation_report, validation_report_from,
+    ElementFields, RelationshipFields,
 };
 use super::schema::sanitize_tool;
 use super::{LiveDocument, McpManager};
@@ -100,8 +101,13 @@ open in the editor live through the frontend bridge.
 
 ## Layout guardrails
 - Minimum default margins: 24 units between nodes, 16 units between nodes and
-  unrelated edges, 12 units between parallel edges. Edge crossings are allowed;
-  collinear overlap or near-parallel routes closer than the margin are not.
+  unrelated edges, 12 units between parallel edges. Edges may not pass through
+  unrelated elements; crossings are reported as warnings, not errors, and
+  collinear overlap or near-parallel routes closer than the margin are errors.
+- Relationships are auto-routed. `add_relationship` without `waypoints` computes
+  a route around elements and away from other relationships. Moving or resizing
+  an element re-routes its relationships unless you pass `override: true`.
+  Explicit `waypoints` are used as given when the relationship is created.
 - Background layers (`system_boundary`, `architecture_boundary`, `partition`,
   `fragment`, `graph_group`, `state_region`), child elements with a `parent`
   and `port` elements are exempt from node spacing checks.
@@ -210,6 +216,8 @@ pub struct LayoutOptionsInput {
     pub edge_edge: Option<f64>,
     #[schemars(description = "Include isolated elements in the report (default true)")]
     pub include_isolated: Option<bool>,
+    #[schemars(description = "Treat edge crossings as blocking issues (default false)")]
+    pub count_crossings_as_errors: Option<bool>,
 }
 
 impl LayoutOptionsInput {
@@ -220,6 +228,9 @@ impl LayoutOptionsInput {
             node_edge: self.node_edge.unwrap_or(base.node_edge).max(0.0),
             edge_edge: self.edge_edge.unwrap_or(base.edge_edge).max(0.0),
             include_isolated: self.include_isolated.unwrap_or(base.include_isolated),
+            count_crossings_as_errors: self
+                .count_crossings_as_errors
+                .unwrap_or(base.count_crossings_as_errors),
         }
     }
 }
@@ -655,32 +666,9 @@ fn add_element_on(
         if !preferred_x.is_finite() || !preferred_y.is_finite() {
             return Err("coordinates must be finite numbers".to_owned());
         }
-        let template = Element::new(
-            id.clone(),
-            kind.as_str(),
-            name.clone(),
-            preferred_x,
-            preferred_y,
-            width,
-            height,
-        );
-        if deferred {
-            let point = flexuml_domain::find_free_position(
-                diagram,
-                width,
-                height,
-                preferred_x,
-                preferred_y,
-                &options,
-            );
-            (point.x, point.y)
-        } else {
-            find_clear_position(diagram, &template, (preferred_x, preferred_y), &options)
-                .ok_or_else(|| {
-                    "could not find a free position automatically; provide explicit coordinates"
-                        .to_owned()
-                })?
-        }
+        // Automatic placement is finished by the domain (`place_new_elements`)
+        // once the element is in the diagram; batches do it after all operations.
+        (preferred_x, preferred_y)
     };
     let auto_placed = !explicit_position && parent.is_none();
     let element = element_from_fields(ElementFields {
@@ -701,9 +689,16 @@ fn add_element_on(
     });
     let mut trial = diagram.clone();
     trial.elements.push(element);
+    if auto_placed && !deferred {
+        place_new_elements(&mut trial, std::slice::from_ref(&id), &options);
+    }
     if !deferred {
         check_semantics(&trial)?;
     }
+    let placed = trial
+        .element(&id)
+        .expect("the element was just pushed to the trial diagram");
+    let (x, y) = (placed.x, placed.y);
     let issues = if deferred {
         Vec::new()
     } else {
@@ -808,6 +803,13 @@ fn update_element_on(
     if !deferred {
         check_semantics(&trial)?;
     }
+    if changes_geometry && !override_flag && !deferred {
+        reroute_attached(
+            &mut trial,
+            std::slice::from_ref(&request.id),
+            &LayoutOptions::default(),
+        );
+    }
     if (changes_geometry || changes_parent) && !override_flag && !deferred {
         let options = LayoutOptions::default();
         let issues = geometry_issues_for(&trial, Some(&request.id), None, &options);
@@ -903,20 +905,26 @@ fn add_relationship_on(
         waypoints,
         props: request.props.unwrap_or_default(),
     });
-    let routed_explicitly =
-        !relationship.waypoints.is_empty() || relationship.from == relationship.to;
+    let auto_route = relationship.waypoints.is_empty();
     let mut trial = diagram.clone();
     trial.relationships.push(relationship);
     if !deferred {
         check_semantics(&trial)?;
     }
     let options = LayoutOptions::default();
-    // Relationships without waypoints are routed automatically, so a straight
-    // guess at their path is not a guardrail violation; batches check the result.
-    let issues = if routed_explicitly && !deferred {
-        geometry_issues_for(&trial, None, Some(&id), &options)
-    } else {
+    // Relationships without waypoints are routed by FlexUML before the check,
+    // so the guardrail judges the routed path. Batches route at the end instead.
+    if auto_route && !deferred {
+        if let Some(points) = route_relationship(&trial, &id, None, &options) {
+            if let Some(rel) = trial.relationships.iter_mut().find(|rel| rel.id == id) {
+                rel.waypoints = points;
+            }
+        }
+    }
+    let issues = if deferred {
         Vec::new()
+    } else {
+        geometry_issues_for(&trial, None, Some(&id), &options)
     };
     if !issues.is_empty() && !request.r#override.unwrap_or(false) {
         return Err(format_geometry_issues(&issues));
@@ -1042,6 +1050,9 @@ fn apply_batch_operation(
     match operation.op.trim() {
         "add_element" => {
             let added = add_element_on(diagram, batch_request(&operation)?, deferred)?;
+            if added.auto_placed {
+                outcome.elements_auto_placed.push(added.id.clone());
+            }
             outcome.elements_added.push(added.id);
         }
         "update_element" => {
@@ -1053,7 +1064,15 @@ fn apply_batch_operation(
             outcome.elements_removed.push(id);
         }
         "add_relationship" => {
-            let id = add_relationship_on(diagram, batch_request(&operation)?, deferred)?;
+            let request: AddRelationshipRequest = batch_request(&operation)?;
+            let auto_route = request
+                .waypoints
+                .as_ref()
+                .is_none_or(|points| points.is_empty());
+            let id = add_relationship_on(diagram, request, deferred)?;
+            if auto_route {
+                outcome.relationships_auto_routed.push(id.clone());
+            }
             outcome.relationships_added.push(id);
         }
         "update_relationship" => {
@@ -1078,6 +1097,10 @@ fn apply_batch_operation(
 #[derive(Default)]
 struct BatchOutcome {
     elements_added: Vec<String>,
+    /// Added elements without coordinates, placed by the domain after the batch.
+    elements_auto_placed: Vec<String>,
+    /// Added relationships without waypoints, routed by the domain after the batch.
+    relationships_auto_routed: Vec<String>,
     elements_updated: Vec<String>,
     elements_removed: Vec<String>,
     relationships_added: Vec<String>,
@@ -1648,16 +1671,40 @@ impl FlexUmlServer {
         let options = LayoutOptions::default();
         let touched_elements = outcome.touched_elements();
         let touched_relationships = outcome.touched_relationships();
+        // Placement, sizing and routing are FlexUML's job: place the new elements
+        // without coordinates, route the new relationships without waypoints and
+        // re-route the edges of moved elements before the guardrails are checked.
+        place_new_elements(&mut diagram, &outcome.elements_auto_placed, &options);
+        // `place_new_elements` already routes the relationships of the new
+        // elements, so only the remaining auto-routed relationships are left.
+        let placed: BTreeSet<&String> = outcome.elements_auto_placed.iter().collect();
+        let remaining_routes: Vec<String> = outcome
+            .relationships_auto_routed
+            .iter()
+            .filter(|id| {
+                diagram
+                    .relationship(id)
+                    .is_some_and(|rel| !placed.contains(&rel.from) && !placed.contains(&rel.to))
+            })
+            .cloned()
+            .collect();
+        reroute_relationships(&mut diagram, &remaining_routes, &options);
+        reroute_attached(&mut diagram, &outcome.elements_updated, &options);
         let mut issues = check_layout(&diagram, &options);
-        let blocking = place_and_route(&issues, &touched_elements, &touched_relationships);
+        let blocking =
+            place_and_route(&issues, &touched_elements, &touched_relationships, &options);
         if !blocking.is_empty() && !batch_override {
             // Automatic routing is FlexUML's job: re-run the auto-layout (locked
             // elements stay put) and only fail if the touched items still clash.
             let (laid_out, _, _) =
                 run_auto_layout(&diagram, LayoutDirection::LeftToRight, &options);
             let laid_out_issues = check_layout(&laid_out, &options);
-            let remaining =
-                place_and_route(&laid_out_issues, &touched_elements, &touched_relationships);
+            let remaining = place_and_route(
+                &laid_out_issues,
+                &touched_elements,
+                &touched_relationships,
+                &options,
+            );
             if !remaining.is_empty() {
                 return Err(format!(
                     "batch not applied; {}",

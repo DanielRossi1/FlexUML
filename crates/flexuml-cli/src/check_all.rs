@@ -8,9 +8,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
-use flexuml_domain::{
-    check_layout, relationship_points, Diagram, LayoutOptions, Point, Relationship,
-};
+use flexuml_domain::{check_layout, LayoutIssueKind, LayoutOptions};
 use flexuml_markdown::FlexMarkdownCodec;
 use serde_json::{json, Value};
 
@@ -22,11 +20,7 @@ const SKIPPED_DIRECTORIES: &[&str] = &["target", "node_modules", ".git"];
 /// Front matter is short; anything longer is not a FlexUML header.
 const FRONT_MATTER_LINES: usize = 32;
 
-/// Layout kind id for edge crossings reported by `--include-crossings`.
-const CROSSING_KIND: &str = "edge_crossing";
-
-/// A layout warning in the CLI report. Crossings are not domain layout kinds,
-/// so the CLI keeps its own kind ids for them.
+/// A layout warning in the CLI report.
 struct Issue {
     kind: &'static str,
     message: String,
@@ -57,7 +51,14 @@ pub fn cmd_check_all(args: &[String], options: &LayoutOptions) -> Result<(), Str
     .cloned()
     .unwrap_or_else(|| ".".to_owned());
     let strict = args.iter().any(|arg| arg == "--strict");
+    // Edge crossings are informational unless `--include-crossings` makes the
+    // domain treat them as blocking (they then fail `--strict`).
     let include_crossings = args.iter().any(|arg| arg == "--include-crossings");
+    let options = &if include_crossings {
+        options.with_crossings_as_errors()
+    } else {
+        *options
+    };
     let format = if args.iter().any(|arg| arg == "--json") {
         "json".to_owned()
     } else {
@@ -249,8 +250,9 @@ fn check_document(
         Ok(()) => Vec::new(),
         Err(issues) => issues.iter().map(|issue| issue.to_string()).collect(),
     };
-    let mut issues: Vec<Issue> = check_layout(&diagram, options)
+    let issues: Vec<Issue> = check_layout(&diagram, options)
         .into_iter()
+        .filter(|issue| include_crossings || issue.kind != LayoutIssueKind::EdgeCrossing)
         .map(|issue| Issue {
             kind: issue.kind.id(),
             message: issue.message,
@@ -258,9 +260,6 @@ fn check_document(
             relationships: issue.relationships,
         })
         .collect();
-    if include_crossings {
-        issues.extend(edge_crossings(&diagram));
-    }
     let layout_issues = issues
         .iter()
         .map(|issue| {
@@ -285,83 +284,9 @@ fn check_document(
     }
 }
 
-/// Pairs of routed relationships whose polylines cross at a point interior to
-/// both segments. Relationships that share an endpoint are not reported.
-fn edge_crossings(diagram: &Diagram) -> Vec<Issue> {
-    let routes: Vec<(&Relationship, Vec<Point>)> = diagram
-        .relationships
-        .iter()
-        .map(|relationship| (relationship, relationship_points(diagram, relationship)))
-        .filter(|(_, points)| points.len() >= 2)
-        .collect();
-    let mut issues = Vec::new();
-    for (index, (first, first_points)) in routes.iter().enumerate() {
-        for (second, second_points) in &routes[index + 1..] {
-            let shared_endpoint = first.from == second.from
-                || first.from == second.to
-                || first.to == second.from
-                || first.to == second.to;
-            if shared_endpoint || !polylines_cross(first_points, second_points) {
-                continue;
-            }
-            issues.push(Issue {
-                kind: CROSSING_KIND,
-                message: format!("relationships `{}` and `{}` cross", first.id, second.id),
-                elements: Vec::new(),
-                relationships: vec![first.id.clone(), second.id.clone()],
-            });
-        }
-    }
-    issues
-}
-
-fn polylines_cross(first: &[Point], second: &[Point]) -> bool {
-    first.windows(2).any(|a| {
-        second
-            .windows(2)
-            .any(|b| proper_intersection(a[0], a[1], b[0], b[1]))
-    })
-}
-
-fn proper_intersection(a1: Point, a2: Point, b1: Point, b2: Point) -> bool {
-    let d1 = orientation(b1, b2, a1);
-    let d2 = orientation(b1, b2, a2);
-    let d3 = orientation(a1, a2, b1);
-    let d4 = orientation(a1, a2, b2);
-    d1 * d2 < 0.0 && d3 * d4 < 0.0
-}
-
-fn orientation(p: Point, q: Point, r: Point) -> f64 {
-    (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crossing_segments_are_detected_and_touching_ones_are_not() {
-        let p = |x: f64, y: f64| Point::new(x, y);
-        assert!(proper_intersection(
-            p(0.0, 5.0),
-            p(10.0, 5.0),
-            p(5.0, 0.0),
-            p(5.0, 10.0)
-        ));
-        // Endpoint touching a segment is not a proper crossing.
-        assert!(!proper_intersection(
-            p(0.0, 5.0),
-            p(5.0, 5.0),
-            p(5.0, 0.0),
-            p(5.0, 10.0)
-        ));
-        assert!(!proper_intersection(
-            p(0.0, 0.0),
-            p(4.0, 0.0),
-            p(5.0, -1.0),
-            p(5.0, 1.0)
-        ));
-    }
 
     #[test]
     fn front_matter_detection_reads_only_the_header() {

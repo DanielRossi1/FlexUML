@@ -13,7 +13,8 @@ use flexuml_application::{
 };
 use flexuml_domain::{
     all_elements, all_relationships, auto_layout, check_layout, find_element, find_relationship,
-    isolated_elements, DiagramKind, LayoutDirection, LayoutOptions, DIAGRAM_SPECS,
+    isolated_elements, relationship_label_anchors, reroute_relationships, DiagramKind,
+    LayoutDirection, LayoutOptions, DIAGRAM_SPECS,
 };
 use flexuml_export::CompositeExporter;
 use flexuml_import::MermaidImporter;
@@ -58,6 +59,7 @@ fn usage() -> String {
         "  flexuml validate <file.md> [--strict] [--json] [--no-isolated]",
         "  flexuml check <file.md> [--strict] [--json] [--no-isolated]",
         "  flexuml layout <file.md> [--apply] [--direction <lr|tb>] [--json]",
+        "  flexuml route <file.md> [--apply] [--json]   Re-route every relationship around elements",
         "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
         "  flexuml examples <directory> [--force]       Create the 21 example diagrams",
         "  flexuml check-all [dir] [--strict] [--format text|json] [--include-crossings]",
@@ -70,6 +72,7 @@ fn usage() -> String {
         "  --edge-margin <units>       Minimum node-to-edge distance (default 16)",
         "  --edge-edge-margin <units>  Minimum edge-to-edge distance (default 12)",
         "  --no-isolated               Do not report elements without relationships",
+        "  --count-crossings           Treat edge crossings as blocking under --strict",
         "",
         "Diagram kinds:",
         "  UML: class, object, component, composite, package, deployment, profile,",
@@ -96,6 +99,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "validate" => cmd_validate(&args[1..], false),
         "check" => cmd_validate(&args[1..], true),
         "layout" => cmd_layout(&args[1..]),
+        "route" => cmd_route(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "examples" => cmd_examples(&args[1..]),
         "check-all" => check_all::cmd_check_all(&args[1..], &layered_options(&args[1..])),
@@ -235,6 +239,9 @@ fn layered_options(args: &[String]) -> LayoutOptions {
     {
         options = options.without_isolated();
     }
+    if args.iter().any(|arg| arg == "--count-crossings") {
+        options = options.with_crossings_as_errors();
+    }
     options
 }
 
@@ -359,10 +366,13 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
             semantic_errors.len()
         ));
     }
-    if strict && !issues.is_empty() {
+    let blocking = issues
+        .iter()
+        .filter(|issue| issue.kind.is_blocking(&options))
+        .count();
+    if strict && blocking > 0 {
         return Err(format!(
-            "{} layout issue(s) in `{file}` (strict mode)",
-            issues.len()
+            "{blocking} layout issue(s) in `{file}` (strict mode)"
         ));
     }
     Ok(())
@@ -407,6 +417,20 @@ fn cmd_layout(args: &[String]) -> Result<(), String> {
                 "elements": issue.elements,
                 "relationships": issue.relationships,
             })).collect::<Vec<_>>(),
+            "elements": laid_out.elements.iter().map(|el| serde_json::json!({
+                "id": el.id,
+                "x": el.x,
+                "y": el.y,
+                "width": el.width,
+                "height": el.height,
+            })).collect::<Vec<_>>(),
+            "routes": laid_out.relationships.iter().map(|rel| serde_json::json!({
+                "id": rel.id,
+                "waypoints": rel.waypoints.iter().map(|point| serde_json::json!({
+                    "x": point.x,
+                    "y": point.y,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
         });
         println!(
             "{}",
@@ -428,6 +452,73 @@ fn cmd_layout(args: &[String]) -> Result<(), String> {
                 .encode_markdown(&laid_out)
                 .map_err(|error| error.to_string())?
         );
+    }
+    Ok(())
+}
+
+fn cmd_route(args: &[String]) -> Result<(), String> {
+    let file = positional(
+        args,
+        &["--node-margin", "--edge-margin", "--edge-edge-margin"],
+    )
+    .first()
+    .cloned()
+    .ok_or_else(|| "specify the Markdown file".to_owned())?;
+    let apply = args.iter().any(|arg| arg == "--apply");
+    let json = args.iter().any(|arg| arg == "--json");
+    let options = layered_options(args);
+
+    let opened = service().open(&file).map_err(|error| error.to_string())?;
+    let mut routed = opened.diagram.clone();
+    let ids: Vec<String> = routed
+        .relationships
+        .iter()
+        .map(|rel| rel.id.clone())
+        .collect();
+    reroute_relationships(&mut routed, &ids, &options);
+    let remaining = check_layout(&routed, &options);
+    if apply {
+        service()
+            .save(&file, &routed)
+            .map_err(|error| error.to_string())?;
+    }
+    if json {
+        let report = serde_json::json!({
+            "file": file,
+            "applied": apply,
+            "remainingIssues": remaining.iter().map(|issue| serde_json::json!({
+                "kind": issue.kind.id(),
+                "message": issue.message,
+                "elements": issue.elements,
+                "relationships": issue.relationships,
+            })).collect::<Vec<_>>(),
+            "labels": relationship_label_anchors(&routed).iter().map(|(id, point)| serde_json::json!({
+                "id": id,
+                "x": point.x,
+                "y": point.y,
+            })).collect::<Vec<_>>(),
+            "routes": routed.relationships.iter().map(|rel| serde_json::json!({
+                "id": rel.id,
+                "waypoints": rel.waypoints.iter().map(|point| serde_json::json!({
+                    "x": point.x,
+                    "y": point.y,
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Routed {} relationship(s) in {file}{} ({} remaining layout issue(s))",
+            ids.len(),
+            if apply { " and saved" } else { "" },
+            remaining.len()
+        );
+        for issue in &remaining {
+            println!("  warning: [{}] {}", issue.kind.id(), issue.message);
+        }
     }
     Ok(())
 }

@@ -1,6 +1,8 @@
-// Layout guardrails, automatic placement and deterministic auto-layout.
-// This module mirrors the pure domain logic in `flexuml-domain/src/layout.rs`
-// so the browser mock and canvas interactions behave like the desktop backend.
+// Layout guardrails, smart routing and deterministic auto-layout.
+// This module is the JavaScript mirror of the pure domain logic in
+// `flexuml-domain/src/layout.rs`: the browser mock, the canvas and the
+// interactive guards behave exactly like the desktop backend. Keep both files
+// in step; the parity check compares routes and issues for every sample.
 
 export const BACK_KINDS = new Set([
   "architecture_boundary",
@@ -25,6 +27,7 @@ export const DEFAULT_LAYOUT_OPTIONS = Object.freeze({
   nodeEdge: 16,
   edgeEdge: 12,
   includeIsolated: true,
+  countCrossingsAsErrors: false,
 });
 
 export function normalizeLayoutOptions(options) {
@@ -39,6 +42,7 @@ export function normalizeLayoutOptions(options) {
     nodeEdge: pick("nodeEdge", "node_edge", DEFAULT_LAYOUT_OPTIONS.nodeEdge),
     edgeEdge: pick("edgeEdge", "edge_edge", DEFAULT_LAYOUT_OPTIONS.edgeEdge),
     includeIsolated: value.includeIsolated ?? value.include_isolated ?? true,
+    countCrossingsAsErrors: !!(value.countCrossingsAsErrors ?? value.count_crossings_as_errors ?? false),
   };
 }
 
@@ -49,6 +53,7 @@ export function optionsToDto(options) {
     nodeEdge: resolved.nodeEdge,
     edgeEdge: resolved.edgeEdge,
     includeIsolated: !!resolved.includeIsolated,
+    countCrossingsAsErrors: resolved.countCrossingsAsErrors,
   };
 }
 
@@ -56,13 +61,22 @@ function finite(value) {
   return Number.isFinite(Number(value));
 }
 
+// Mirrors Rect::of: negative sizes are clamped to zero.
 export function rectOf(el) {
-  return { x: Number(el.x) || 0, y: Number(el.y) || 0, w: Number(el.width) || 0, h: Number(el.height) || 0 };
+  return {
+    x: Number(el.x) || 0,
+    y: Number(el.y) || 0,
+    w: Math.max(0, Number(el.width) || 0),
+    h: Math.max(0, Number(el.height) || 0),
+  };
 }
 
 function rectRight(r) { return r.x + r.w; }
 function rectBottom(r) { return r.y + r.h; }
 function rectCenter(r) { return { x: r.x + r.w / 2, y: r.y + r.h / 2 }; }
+function inflateRect(r, margin) {
+  return { x: r.x - margin, y: r.y - margin, w: r.w + margin * 2, h: r.h + margin * 2 };
+}
 
 export function isExemptElement(el) {
   if (!el) return false;
@@ -85,7 +99,7 @@ export function rectRelation(a, b) {
   if (gapX < 0 && gapY < 0) return { overlap: true, distance: 0 };
   const dx = Math.max(gapX, 0);
   const dy = Math.max(gapY, 0);
-  return { overlap: false, distance: Math.hypot(dx, dy) };
+  return { overlap: false, distance: Math.sqrt(dx * dx + dy * dy) };
 }
 
 export function rectFree(candidate, occupied, margin) {
@@ -101,6 +115,8 @@ function boundaryT(hw, hh, dx, dy) {
   return Math.min(tx, ty);
 }
 
+// Boundary anchor of an element toward a target point (rectangles, decisions,
+// merge nodes and actors; the renderer uses the same rules for routing).
 export function anchorPoint(element, target) {
   const rect = rectOf(element);
   const c = rectCenter(rect);
@@ -130,6 +146,22 @@ export function anchorPoint(element, target) {
   }
 }
 
+// Anchor where a route leaves or enters an element. A waypoint level with a
+// side of a plain rectangle projects onto that side, so ports placed on a side
+// keep their exact position and the first leg stays orthogonal.
+function waypointAnchor(element, target) {
+  if (isPlainRect(element)) {
+    const rect = rectOf(element);
+    const withinX = target.x >= rect.x && target.x <= rectRight(rect);
+    const withinY = target.y >= rect.y && target.y <= rectBottom(rect);
+    if (withinY && target.x < rect.x) return { x: rect.x, y: target.y };
+    if (withinY && target.x > rectRight(rect)) return { x: rectRight(rect), y: target.y };
+    if (withinX && target.y < rect.y) return { x: target.x, y: rect.y };
+    if (withinX && target.y > rectBottom(rect)) return { x: target.x, y: rectBottom(rect) };
+  }
+  return anchorPoint(element, target);
+}
+
 export function orthogonalRoute(start, end) {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
@@ -153,6 +185,7 @@ export function elementById(diagram, id) {
   return (diagram.elements || []).find((el) => el.id === id) || null;
 }
 
+// Polyline used to draw a relationship (mirrors `relationship_points`).
 export function relationshipPoints(diagram, rel) {
   const from = elementById(diagram, rel.from);
   const to = elementById(diagram, rel.to);
@@ -171,8 +204,8 @@ export function relationshipPoints(diagram, rel) {
   }
   const waypoints = Array.isArray(rel.waypoints) ? rel.waypoints.filter((p) => p && finite(p.x) && finite(p.y)) : [];
   if (waypoints.length) {
-    const start = anchorPoint(from, waypoints[0]);
-    const end = anchorPoint(to, waypoints[waypoints.length - 1]);
+    const start = waypointAnchor(from, waypoints[0]);
+    const end = waypointAnchor(to, waypoints[waypoints.length - 1]);
     return [start, ...waypoints.map((p) => ({ x: Number(p.x), y: Number(p.y) })), end];
   }
   const cf = rectCenter(rectOf(from));
@@ -183,7 +216,9 @@ export function relationshipPoints(diagram, rel) {
 }
 
 function segmentLength(a, b) {
-  return Math.hypot(b.x - a.x, b.y - a.y);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  return Math.sqrt(dx * dx + dy * dy);
 }
 
 function segmentsOf(points) {
@@ -194,30 +229,71 @@ function segmentsOf(points) {
   return out;
 }
 
-function segmentIntersectsRect(a, b, rect) {
+// Liang-Barsky clipping: parameter interval of segment a-b inside rect.
+function clipInterval(a, b, rect) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   let t0 = 0;
   let t1 = 1;
-  const p = [-dx, dx, -dy, dy];
-  const q = [a.x - rect.x, rect.x + rect.w - a.x, a.y - rect.y, rect.y + rect.h - a.y];
-  for (let i = 0; i < 4; i++) {
-    if (Math.abs(p[i]) < 1e-12) {
-      if (q[i] < 0) return false;
+  const checks = [
+    [-dx, a.x - rect.x],
+    [dx, rectRight(rect) - a.x],
+    [-dy, a.y - rect.y],
+    [dy, rectBottom(rect) - a.y],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-12) {
+      if (q < 0) return null;
     } else {
-      const r = q[i] / p[i];
-      if (p[i] < 0) {
-        if (r > t1) return false;
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return null;
         if (r > t0) t0 = r;
       } else {
-        if (r < t0) return false;
+        if (r < t0) return null;
         if (r < t1) t1 = r;
       }
     }
   }
-  return t0 <= t1;
+  return t0 <= t1 ? [t0, t1] : null;
 }
 
+function segmentIntersectsRect(a, b, rect) {
+  return clipInterval(a, b, rect) !== null;
+}
+
+function lerpPoint(a, b, t) {
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+}
+
+// The parts of segment a-b that lie outside rect.
+function segmentOutsideRect(a, b, rect) {
+  const interval = clipInterval(a, b, rect);
+  if (!interval) return [[a, b]];
+  const [t0, t1] = interval;
+  const pieces = [];
+  if (t0 > 1e-9) pieces.push([a, lerpPoint(a, b, t0)]);
+  if (t1 < 1 - 1e-9) pieces.push([lerpPoint(a, b, t1), b]);
+  return pieces;
+}
+
+function orientation(a, b, c) {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+// True when two segments cross at a point interior to both.
+function segmentsCross(a1, a2, b1, b2) {
+  const EPS = 1e-6;
+  const d1 = orientation(b1, b2, a1);
+  const d2 = orientation(b1, b2, a2);
+  const d3 = orientation(a1, a2, b1);
+  const d4 = orientation(a1, a2, b2);
+  return ((d1 > EPS && d2 < -EPS) || (d1 < -EPS && d2 > EPS))
+    && ((d3 > EPS && d4 < -EPS) || (d3 < -EPS && d4 > EPS));
+}
+
+// Parallel segments overlapping in projection and closer than `margin`.
+// Returns {overlap, distance} or null.
 function parallelSegmentViolation(a1, a2, b1, b2, margin) {
   const la = segmentLength(a1, a2);
   const lb = segmentLength(b1, b2);
@@ -254,6 +330,10 @@ function isAncestorElement(diagram, ancestor, descendant) {
   return false;
 }
 
+function isSameOrAncestor(diagram, ancestor, id) {
+  return id === ancestor || isAncestorElement(diagram, ancestor, id);
+}
+
 function containsOtherElement(diagram, container) {
   const outer = rectOf(container);
   if (outer.w <= 0 || outer.h <= 0) return false;
@@ -263,13 +343,410 @@ function containsOtherElement(diagram, container) {
     const rect = rectOf(other);
     const c = rectCenter(rect);
     const centerInside = c.x >= outer.x && c.x <= rectRight(outer) && c.y >= outer.y && c.y <= rectBottom(outer);
-    const overlaps = !rectRelation(rect, outer).overlap === false;
+    const overlaps = rectRelation(rect, outer).overlap;
     return centerInside || overlaps;
   });
 }
 
 function makeIssue(kind, message, elements = [], relationships = []) {
   return { kind, message, elements, relationships };
+}
+
+// Edge crossings are informational unless countCrossingsAsErrors is set.
+export function isBlockingIssue(issue, options = DEFAULT_LAYOUT_OPTIONS) {
+  if (issue.kind === "edge_crossing") return normalizeLayoutOptions(options).countCrossingsAsErrors;
+  return true;
+}
+
+// Issue kinds that a stored route can cause (the router works on these).
+export function isRouteIssue(kind) {
+  return kind === "edge_through_node" || kind === "edge_near_node" || kind === "edge_overlap" || kind === "edge_too_close";
+}
+
+// ---------------------------------------------------------------------------
+// Text metrics and relationship labels (mirror `text.rs` and the label rules).
+// ---------------------------------------------------------------------------
+
+const CHAR_WIDTH_EM = 0.56;
+const LINE_HEIGHT_EM = 1.2;
+const LABEL_FONT_SIZE = 12;
+const encoder = new TextEncoder();
+
+// Rust `str::len` counts UTF-8 bytes; `chars().count()` counts code points.
+function byteLength(text) {
+  return encoder.encode(text).length;
+}
+
+function charCount(text) {
+  return [...text].length;
+}
+
+export function maxChars(maxWidth, size) {
+  return Math.max(Math.floor(maxWidth / (size * CHAR_WIDTH_EM)), 4);
+}
+
+export function textWidth(text, size) {
+  return charCount(text) * size * CHAR_WIDTH_EM;
+}
+
+export function blockHeight(lines, size) {
+  return lines * size * LINE_HEIGHT_EM;
+}
+
+// Mirrors `text::wrap_lines`.
+export function wrapLines(text, maxWidth, size, maxLines) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return [];
+  const limit = maxChars(maxWidth, size);
+  const lines = [];
+  for (const paragraph of raw.split("\n")) {
+    let current = "";
+    for (const word of paragraph.split(/\s+/).filter((item) => item !== "")) {
+      if (current === "") {
+        current = word;
+      } else if (byteLength(word) <= limit && byteLength(current) + 1 + byteLength(word) <= limit) {
+        current += ` ${word}`;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current !== "") lines.push(current);
+  }
+  if (lines.length > maxLines) {
+    lines.length = maxLines;
+    const last = lines[lines.length - 1];
+    lines[lines.length - 1] = `${[...last].slice(0, limit - 1).join("")}…`;
+  }
+  return lines;
+}
+
+export function wrapsTruncated(text, maxWidth, size, maxLines) {
+  return wrapLines(text, maxWidth, size, Infinity).length > maxLines;
+}
+
+export function lineTruncated(line, maxWidth, size) {
+  return charCount(String(line ?? "").trim()) > maxChars(maxWidth, size);
+}
+
+// Mirrors `text::truncate_chars`.
+export function truncateChars(text, limit) {
+  if (limit < 4 || charCount(text) <= limit) return text;
+  return `${[...text].slice(0, limit - 1).join("")}…`;
+}
+
+// Mirrors `TextBlock` (role, text, size, fit = {wrap: {maxWidth, maxLines}} | {chars: n}).
+export function textBlockLines(block) {
+  if (block.fit.wrap) {
+    return wrapLines(block.text, block.fit.wrap.maxWidth, block.size, block.fit.wrap.maxLines);
+  }
+  if (String(block.text).trim() === "") return [];
+  return [truncateChars(block.text, block.fit.chars.maxChars)];
+}
+
+export function textBlockTruncated(block) {
+  if (block.fit.wrap) {
+    return wrapsTruncated(block.text, block.fit.wrap.maxWidth, block.size, block.fit.wrap.maxLines);
+  }
+  const limit = block.fit.chars.maxChars;
+  return limit >= 4 && charCount(block.text) > limit;
+}
+
+function wrapBlock(role, text, size, maxWidth, maxLines) {
+  return { role, text, size, fit: { wrap: { maxWidth, maxLines } } };
+}
+
+function charsBlock(role, text, size, limit) {
+  return { role, text, size, fit: { chars: { maxChars: limit } } };
+}
+
+function cells(lines) {
+  return (lines || []).map((s) => String(s ?? "").trim()).filter((s) => s !== "");
+}
+
+function perChar(width, px) {
+  return Math.max(Math.floor(width / px), 4);
+}
+
+// Mirrors `text::text_blocks` (same per-kind table).
+export function textBlocks(el, width) {
+  const w = Number(width);
+  const h = Number(el.height);
+  const name = String(el.name ?? "");
+  const kind = el.kind;
+  const out = [];
+  const nameBlock = (size, maxWidth, maxLines) => wrapBlock("name", name, size, maxWidth, maxLines);
+  const stereo = el.stereotype === undefined || el.stereotype === null ? "" : String(el.stereotype);
+  if (kind === "architecture_boundary" || kind === "graph_group") {
+    out.push(nameBlock(14.5, Math.min(w - 32, 420), 2));
+  } else if (kind === "system_boundary") {
+    out.push(nameBlock(15, Math.min(w - 32, 420), 2));
+  } else if (kind === "state_region") {
+    if (name.trim() !== "") out.push(charsBlock("name", name, 10.5, 40));
+  } else if (kind === "fragment") {
+    if (name.trim() !== "" && !el.parent) out.push(charsBlock("name", name, 11, 44));
+    for (const branch of cells(el.attributes)) out.push(charsBlock("branch", branch, 10.5, 48));
+  } else if (kind === "timing_lifeline") {
+    const labelW = Math.min(Math.max(w * 0.26, 84), 140);
+    out.push(nameBlock(12.5, labelW - 24, 2));
+  } else if (kind === "timing_state") {
+    out.push(nameBlock(12, w - 14, 2));
+  } else if (LIFELINE_KINDS.has(kind)) {
+    if (kind === "actor_lifeline") {
+      out.push(nameBlock(12.5, w - 4, 2));
+    } else {
+      const hasStereo = stereo.trim() !== ""
+        || kind === "boundary_lifeline" || kind === "control_lifeline" || kind === "entity_lifeline";
+      if (hasStereo) out.push(nameBlock(12.5, w - 14, 1));
+      else out.push(nameBlock(13, w - 14, 2));
+    }
+  } else if (kind === "note") {
+    out.push(nameBlock(12, w - 22, 4));
+  } else if (kind === "package" || kind === "profile") {
+    out.push(nameBlock(13.5, w - 24, 2));
+  } else if (kind === "actor") {
+    out.push(nameBlock(12.5, w - 4, 2));
+  } else if (kind === "use_case") {
+    out.push(nameBlock(12.5, w * 0.72, 3));
+  } else if (kind === "decision_node" || kind === "merge_node" || kind === "choice_pseudo") {
+    out.push(nameBlock(11, w * 0.55, 2));
+  } else if (kind === "action" || kind === "send_signal" || kind === "accept_event") {
+    out.push(nameBlock(12.5, w - 26, 3));
+  } else if (kind === "object_node") {
+    out.push(nameBlock(12.5, w - 20, 2));
+  } else if (kind === "interaction_use") {
+    out.push(nameBlock(12.5, w - 22, 2));
+  } else if (kind === "dfd_process") {
+    out.push(nameBlock(12.5, w * 0.68, 3));
+  } else if (kind === "dfd_data_store") {
+    out.push(nameBlock(12.5, w - 40, 2));
+  } else if (kind === "dfd_external_entity" || kind === "dag_input" || kind === "dag_node" || kind === "dag_output") {
+    out.push(nameBlock(12.5, w - 20, 2));
+  } else if (kind === "graph_node") {
+    out.push(nameBlock(12.5, w * 0.68, 3));
+  } else if (kind === "state" || kind === "composite_state") {
+    const attrs = cells(el.attributes);
+    if (kind === "composite_state" || attrs.length > 0 || stereo.trim() !== "") {
+      out.push(nameBlock(13, w - 24, 1));
+      const limit = perChar(w - 24, 6.4);
+      for (const attr of attrs) out.push(charsBlock("attribute", attr, 11.5, limit));
+    } else {
+      out.push(nameBlock(13, w - 22, 2));
+    }
+  } else if (CARD_KINDS.has(kind)) {
+    out.push(nameBlock(13.5, w - 22, 1));
+    const limit = perChar(w - 24, 6.6);
+    for (const attr of cells(el.attributes)) out.push(charsBlock("attribute", attr, 12, limit));
+    if (kind !== "enum") {
+      for (const method of cells(el.methods)) out.push(charsBlock("operation", method, 12, limit));
+    }
+  } else if (kind === "node" || kind === "device" || kind === "execution_environment" || kind === "container" || kind === "process") {
+    const d = Math.min(13, w / 6, h / 6);
+    out.push(nameBlock(13.5, w - d - 22, 2));
+  } else if (kind === "component") {
+    out.push(nameBlock(13.5, w - 54, 2));
+  } else if (kind === "provided_interface" || kind === "required_interface") {
+    out.push(nameBlock(11.5, w - 6, 2));
+  } else if (kind === "port") {
+    out.push(nameBlock(11, w - 4, 2));
+  } else {
+    out.push(nameBlock(13, w - 22, 2));
+  }
+  return out;
+}
+
+const CARD_KINDS = new Set([
+  "class", "interface", "abstract_class", "enum", "object", "stereotype", "metaclass",
+  "c4_person", "c4_system", "c4_external_system", "c4_container", "c4_component", "c4_code", "c4_database",
+]);
+
+// Rendered lines of the element name (first "name" block), or empty.
+export function nameLines(el) {
+  const block = textBlocks(el, el.width).find((b) => b.role === "name");
+  return block ? textBlockLines(block) : [];
+}
+
+// Roles of the blocks the renderer cuts with an ellipsis, in order, unique.
+export function truncatedRoles(el, width) {
+  const roles = [];
+  for (const block of textBlocks(el, width)) {
+    if (textBlockTruncated(block) && !roles.includes(block.role)) roles.push(block.role);
+  }
+  return roles;
+}
+
+// Rendered lines of every block with `role`, in drawing order.
+export function blockLines(el, role) {
+  return textBlocks(el, el.width).filter((b) => b.role === role).flatMap(textBlockLines);
+}
+
+const DEFAULT_RELATIONSHIP_LABELS = Object.freeze({
+  usage: "«use»",
+  import: "«import»",
+  access: "«access»",
+  merge: "«merge»",
+  include: "«include»",
+  extend: "«extend»",
+  deployment: "«deploy»",
+  manifest: "«manifest»",
+  extension: "«extension»",
+  exception_handler: "«exception»",
+  interface_provided: "«provided»",
+  interface_required: "«required»",
+});
+
+export function defaultRelationshipLabel(kind) {
+  return Object.prototype.hasOwnProperty.call(DEFAULT_RELATIONSHIP_LABELS, kind)
+    ? DEFAULT_RELATIONSHIP_LABELS[kind]
+    : null;
+}
+
+// Appends the technology, protocol and direction props to `base`.
+export function relationshipLabelWithBase(rel, base) {
+  const props = rel.props || {};
+  const prop = (key) => {
+    const value = props[key];
+    if (value === undefined || value === null) return "";
+    return String(value).trim();
+  };
+  let label = String(base ?? "").trim();
+  const technology = prop("technology");
+  if (technology && rel.kind === "c4_uses") {
+    label = label === "" ? `[${technology}]` : `${label} [${technology}]`;
+  }
+  const protocol = prop("protocol");
+  if (protocol && !label.includes(protocol)) {
+    label = label === "" ? protocol : `${label} [${protocol}]`;
+  }
+  const direction = prop("direction");
+  if (direction === "bidirectional" && !label.toLowerCase().includes("bidirectional")) {
+    label = label === "" ? "bidirectional" : `${label} [bidirectional]`;
+  }
+  return label;
+}
+
+// Text drawn on a relationship: its label (or the kind default) plus the
+// protocol, technology and direction annotations.
+export function relationshipLabel(rel) {
+  const own = rel.label;
+  const base = own !== undefined && own !== null && String(own).trim() !== ""
+    ? String(own)
+    : (defaultRelationshipLabel(rel.kind) ?? "");
+  return relationshipLabelWithBase(rel, base);
+}
+
+const AUTO_SIZE_LIMIT = 900;
+
+// Plain anchor of a relationship label: the midpoint of the polyline, lifted
+// 9 units above the line. Fallback of relationshipLabelAnchors.
+export function relationshipLabelMidpoint(points) {
+  if (!points.length) return { x: 0, y: 0 };
+  const first = points[0];
+  let total = 0;
+  for (let i = 1; i < points.length; i++) total += segmentLength(points[i - 1], points[i]);
+  let remaining = total / 2;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const len = segmentLength(a, b);
+    if (remaining <= len || len === 0) {
+      const t = len > 0 ? Math.min(Math.max(remaining / len, 0), 1) : 0;
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t - 9 };
+    }
+    remaining -= len;
+  }
+  return first;
+}
+
+// Fractions along a segment tried for a label, in order.
+const LABEL_T_STEPS = [0.5, 0.25, 0.75];
+
+// Candidate anchors for one polyline, most preferred first (see label_candidates).
+function labelCandidates(points, w) {
+  const lens = [];
+  for (let i = 0; i + 1 < points.length; i++) lens.push(segmentLength(points[i], points[i + 1]));
+  const total = lens.reduce((sum, len) => sum + len, 0);
+  const order = [];
+  let start = 0;
+  lens.forEach((len, i) => {
+    if (len > 0) order.push([Math.abs(start + len / 2 - total / 2), i]);
+    start += len;
+  });
+  order.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  const side = w / 2 + 8;
+  const out = [];
+  for (const [, i] of order) {
+    const p = points[i];
+    const q = points[i + 1];
+    for (const t of LABEL_T_STEPS) {
+      const m = lerpPoint(p, q, t);
+      for (const [dx, dy] of [[0, -9], [0, 16.2], [side, 4], [-side, 4]]) {
+        out.push({ x: m.x + dx, y: m.y + dy });
+      }
+    }
+  }
+  return out;
+}
+
+// Estimated box of a relationship label drawn at `anchor`.
+export function labelBox(text, anchor) {
+  const size = LABEL_FONT_SIZE;
+  const w = textWidth(text, size);
+  return {
+    x: anchor.x - w / 2 - 2,
+    y: anchor.y - size * 0.9 - 2,
+    w: w + 4,
+    h: blockHeight(1, size) + 4,
+  };
+}
+
+// Deterministic label anchors for every drawn relationship label (Map id -> point).
+export function relationshipLabelAnchors(diagram) {
+  const routed = [];
+  for (const rel of diagram.relationships || []) {
+    if (diagram.kind === "sequence" && isMessage(rel)) continue;
+    const points = relationshipPoints(diagram, rel);
+    if (points.length >= 2) routed.push([rel, points]);
+  }
+  return labelAnchorsFor(diagram, routed);
+}
+
+export function labelAnchorsFor(diagram, routed) {
+  const sorted = [...routed].sort((a, b) => (a[0].id < b[0].id ? -1 : a[0].id > b[0].id ? 1 : 0));
+  const rects = (diagram.elements || [])
+    .filter((el) => !isExemptElement(el) && finite(el.x) && finite(el.y) && finite(el.width) && finite(el.height))
+    .map((el) => ({ el, rect: rectOf(el) }));
+  const placed = [];
+  const anchors = new Map();
+  for (const [rel, points] of sorted) {
+    const text = relationshipLabel(rel);
+    if (text.trim() === "") continue;
+    const blockers = rects
+      .filter(({ el }) => !isAncestorElement(diagram, el.id, rel.from) && !isAncestorElement(diagram, el.id, rel.to))
+      .map(({ rect }) => rect);
+    const free = (anchor) => {
+      const boxed = labelBox(text, anchor);
+      return !blockers.concat(placed).some((other) => rectRelation(boxed, other).overlap);
+    };
+    const anchor = labelCandidates(points, textWidth(text, LABEL_FONT_SIZE)).find(free)
+      ?? relationshipLabelMidpoint(points);
+    placed.push(labelBox(text, anchor));
+    anchors.set(rel.id, anchor);
+  }
+  return anchors;
+}
+
+// Names the kinds of text of `element` that the renderer cuts with an ellipsis.
+function truncationDetail(element) {
+  const roles = truncatedRoles(element, element.width);
+  return roles.length ? roles.join(", ") : null;
+}
+
+// Smallest width (from start, never above AUTO_SIZE_LIMIT) without truncated text.
+export function requiredWidth(element, startWidth) {
+  let width = Math.ceil(Math.max(startWidth, 1));
+  while (width < AUTO_SIZE_LIMIT && truncatedRoles(element, width).length > 0) width += 4;
+  return Math.min(width, AUTO_SIZE_LIMIT);
 }
 
 export function checkLayout(diagram, options = DEFAULT_LAYOUT_OPTIONS) {
@@ -304,19 +781,22 @@ export function checkLayout(diagram, options = DEFAULT_LAYOUT_OPTIONS) {
     if (points.length >= 2) routed.push([rel, points]);
   }
 
+  // Node / edge: crossing an outline is a through-node problem, staying inside
+  // the node_edge clearance is a near-node problem.
   for (const [rel, points] of routed) {
     const segments = segmentsOf(points);
     if (!segments.length) continue;
     for (const element of active) {
       if (element.id === rel.from || element.id === rel.to) continue;
       if (isAncestorElement(diagram, element.id, rel.from) || isAncestorElement(diagram, element.id, rel.to)) continue;
-      const base = rectOf(element);
-      const zone = {
-        x: base.x - opts.nodeEdge,
-        y: base.y - opts.nodeEdge,
-        w: base.w + opts.nodeEdge * 2,
-        h: base.h + opts.nodeEdge * 2,
-      };
+      const outline = rectOf(element);
+      if (segments.some(([a, b]) => segmentIntersectsRect(a, b, outline))) {
+        issues.push(makeIssue("edge_through_node",
+          `relationship \`${rel.id}\` passes through element \`${element.id}\``,
+          [element.id], [rel.id]));
+        continue;
+      }
+      const zone = inflateRect(outline, opts.nodeEdge);
       if (segments.some(([a, b]) => segmentIntersectsRect(a, b, zone))) {
         issues.push(makeIssue("edge_near_node",
           `relationship \`${rel.id}\` is closer than ${opts.nodeEdge.toFixed(1)} to element \`${element.id}\``,
@@ -325,13 +805,56 @@ export function checkLayout(diagram, options = DEFAULT_LAYOUT_OPTIONS) {
     }
   }
 
+  // Text fit: any name, stereotype or compartment line the renderer would cut.
+  for (const element of active) {
+    const detail = truncationDetail(element);
+    if (detail !== null) {
+      issues.push(makeIssue("text_truncated",
+        `element \`${element.id}\` has truncated text (${detail})`,
+        [element.id]));
+    }
+  }
+
+  // Relationship labels: boxes must not collide with each other or with an
+  // unrelated element.
+  const anchors = labelAnchorsFor(diagram, routed);
+  const labels = [];
+  for (const [rel] of routed) {
+    const anchor = anchors.get(rel.id);
+    if (!anchor) continue;
+    labels.push([rel, labelBox(relationshipLabel(rel), anchor)]);
+  }
+  for (let i = 0; i < labels.length; i++) {
+    for (let j = i + 1; j < labels.length; j++) {
+      const [ra, a] = labels[i];
+      const [rb, b] = labels[j];
+      if (rectRelation(a, b).overlap) {
+        issues.push(makeIssue("label_overlap",
+          `labels of relationships \`${ra.id}\` and \`${rb.id}\` overlap`,
+          [], [ra.id, rb.id]));
+      }
+    }
+  }
+  for (const [rel, label] of labels) {
+    for (const element of active) {
+      if (isAncestorElement(diagram, element.id, rel.from) || isAncestorElement(diagram, element.id, rel.to)) continue;
+      if (rectRelation(label, rectOf(element)).overlap) {
+        issues.push(makeIssue("label_over_node",
+          `label of relationship \`${rel.id}\` overlaps element \`${element.id}\``,
+          [element.id], [rel.id]));
+      }
+    }
+  }
+
+  // Edge / edge: overlap, closeness and crossings. Edges sharing an endpoint
+  // are compared too, ignoring the stretch within node_edge of the shared node.
   for (let i = 0; i < routed.length; i++) {
     for (let j = i + 1; j < routed.length; j++) {
       const [ra, pa] = routed[i];
       const [rb, pb] = routed[j];
-      if (ra.from === rb.from || ra.from === rb.to || ra.to === rb.from || ra.to === rb.to) continue;
-      const segA = segmentsOf(pa);
-      const segB = segmentsOf(pb);
+      const zones = sharedEndpointZones(diagram, [ra.from, ra.to], [rb.from, rb.to], opts);
+      const segA = trimmedSegments(pa, zones);
+      const segB = trimmedSegments(pb, zones);
       let reported = false;
       for (const [a1, a2] of segA) {
         for (const [b1, b2] of segB) {
@@ -350,6 +873,17 @@ export function checkLayout(diagram, options = DEFAULT_LAYOUT_OPTIONS) {
             reported = true;
           }
         }
+      }
+      let crossings = 0;
+      for (const [a1, a2] of segA) {
+        for (const [b1, b2] of segB) {
+          if (segmentsCross(a1, a2, b1, b2)) crossings += 1;
+        }
+      }
+      if (crossings > 0) {
+        issues.push(makeIssue("edge_crossing",
+          `relationships \`${ra.id}\` and \`${rb.id}\` cross ${crossings} time(s)`,
+          [], [ra.id, rb.id]));
       }
     }
   }
@@ -375,6 +909,545 @@ export function isolatedElements(diagram) {
     element.kind !== "port" &&
     !containsOtherElement(diagram, element) &&
     !relationships.some((rel) => rel.from === element.id || rel.to === element.id));
+}
+
+// Penalty for each parallel overlap or closeness with an already routed edge.
+const ROUTE_PARALLEL_PENALTY = 400;
+// Penalty for each crossing with an already routed edge.
+const ROUTE_CROSSING_PENALTY = 60;
+// Penalty for each bend of a route.
+const ROUTE_BEND_PENALTY = 12;
+// A route through a hint point wins while it costs at most this factor of the
+// unconstrained best route.
+const ROUTE_HINT_FACTOR = 1.5;
+// Fractions of a side offered as candidate ports, centre first.
+const PORT_FRACTIONS = [0.5, 1 / 3, 2 / 3];
+const ROUTE_EXPANSION_LIMIT = 200000;
+
+const DIR_RIGHT = 0;
+const DIR_DOWN = 1;
+const DIR_LEFT = 2;
+const DIR_UP = 3;
+const SIDES = ["left", "right", "top", "bottom"];
+
+function outwardDir(side) {
+  switch (side) {
+    case "left": return DIR_LEFT;
+    case "right": return DIR_RIGHT;
+    case "top": return DIR_UP;
+    default: return DIR_DOWN;
+  }
+}
+
+// Shapes whose outline is not the bounding rectangle keep midpoint ports.
+function isPlainRect(element) {
+  return !["decision_node", "merge_node", "actor"].includes(element.kind);
+}
+
+function sidePoint(element, side) {
+  const rect = rectOf(element);
+  const center = rectCenter(rect);
+  let anchorY = center.y;
+  const anchorX = center.x;
+  if (element.kind === "actor") {
+    const boxH = Math.min(rect.h, 72);
+    anchorY = rect.y + 12 + boxH / 2;
+  }
+  const farW = Math.max(rect.w, 100) * 10 + 1000;
+  const farH = Math.max(rect.h, 100) * 10 + 1000;
+  switch (side) {
+    case "left": return anchorPoint(element, { x: anchorX - farW, y: anchorY });
+    case "right": return anchorPoint(element, { x: anchorX + farW, y: anchorY });
+    case "top": return anchorPoint(element, { x: anchorX, y: anchorY - farH });
+    default: return anchorPoint(element, { x: anchorX, y: anchorY + farH });
+  }
+}
+
+// Candidate ports of an element. Plain rectangles offer the centre and the
+// thirds of every side so several relationships can leave one node without
+// sharing a single point.
+function elementPorts(element) {
+  if (!isPlainRect(element)) {
+    return SIDES.map((side) => [side, sidePoint(element, side)]);
+  }
+  const rect = rectOf(element);
+  const ports = [];
+  for (const side of SIDES) {
+    for (const fraction of PORT_FRACTIONS) {
+      let point;
+      if (side === "left") point = { x: rect.x, y: rect.y + rect.h * fraction };
+      else if (side === "right") point = { x: rectRight(rect), y: rect.y + rect.h * fraction };
+      else if (side === "top") point = { x: rect.x + rect.w * fraction, y: rect.y };
+      else point = { x: rect.x + rect.w * fraction, y: rectBottom(rect) };
+      ports.push([side, point]);
+    }
+  }
+  return ports;
+}
+
+// One end of a route. `anchors` are [outwardDir, point] candidates: a route
+// leaves an anchor along its outward direction and arrives moving against it.
+// `rect` is the outline the route must not re-enter (null for hint points).
+function terminalOfElement(element) {
+  return {
+    anchors: elementPorts(element).map(([side, point]) => [outwardDir(side), point]),
+    rect: rectOf(element),
+  };
+}
+
+// A fixed point used as a bend of a hint route: entered and left from any
+// direction.
+function terminalOfPoint(point) {
+  return {
+    anchors: [0, 1, 2, 3].map((dir) => [dir, point]),
+    rect: null,
+  };
+}
+
+function stepPoint(point, dir, distance) {
+  switch (dir) {
+    case DIR_RIGHT: return { x: point.x + distance, y: point.y };
+    case DIR_LEFT: return { x: point.x - distance, y: point.y };
+    case DIR_DOWN: return { x: point.x, y: point.y + distance };
+    default: return { x: point.x, y: point.y - distance };
+  }
+}
+
+function shrinkRect(rect) {
+  if (rect.w > 4 && rect.h > 4) {
+    return { x: rect.x + 2, y: rect.y + 2, w: rect.w - 4, h: rect.h - 4 };
+  }
+  return null;
+}
+
+function simplifyPath(points) {
+  const dedup = [];
+  for (const point of points) {
+    const last = dedup[dedup.length - 1];
+    if (last && Math.abs(last.x - point.x) < 0.01 && Math.abs(last.y - point.y) < 0.01) continue;
+    dedup.push(point);
+  }
+  if (dedup.length <= 2) return dedup;
+  const out = [dedup[0]];
+  for (let index = 1; index < dedup.length - 1; index++) {
+    const prev = out[out.length - 1];
+    const current = dedup[index];
+    const next = dedup[index + 1];
+    const collinear = (Math.abs(prev.x - current.x) < 0.01 && Math.abs(current.x - next.x) < 0.01)
+      || (Math.abs(prev.y - current.y) < 0.01 && Math.abs(current.y - next.y) < 0.01);
+    if (!collinear) out.push(current);
+  }
+  out.push(dedup[dedup.length - 1]);
+  return out;
+}
+
+function segmentHitsAny(a, b, obstacles, sourceShrunk, targetShrunk) {
+  if (obstacles.some((rect) => segmentIntersectsRect(a, b, rect))) return true;
+  if (sourceShrunk && segmentIntersectsRect(a, b, sourceShrunk)) return true;
+  if (targetShrunk && segmentIntersectsRect(a, b, targetShrunk)) return true;
+  return false;
+}
+
+// Index of the first grid coordinate within 0.05 of `value`, or -1.
+function coordIndex(coords, value) {
+  return coords.findIndex((candidate) => Math.abs(candidate - value) < 0.05);
+}
+
+function nextCoordIndex(ix, iy, dir, nx, ny) {
+  if (dir === DIR_RIGHT && ix + 1 < nx) return [ix + 1, iy];
+  if (dir === DIR_LEFT && ix > 0) return [ix - 1, iy];
+  if (dir === DIR_DOWN && iy + 1 < ny) return [ix, iy + 1];
+  if (dir === DIR_UP && iy > 0) return [ix, iy - 1];
+  return null;
+}
+
+// Binary min-heap ordered by (cost, state), the same pop order as the Rust
+// router's BinaryHeap with its reversed Ord.
+class RouteHeap {
+  constructor() { this.items = []; }
+
+  static less(a, b) {
+    return a.cost < b.cost || (a.cost === b.cost && a.state < b.state);
+  }
+
+  push(item) {
+    const items = this.items;
+    items.push(item);
+    let index = items.length - 1;
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      if (!RouteHeap.less(items[index], items[parent])) break;
+      [items[index], items[parent]] = [items[parent], items[index]];
+      index = parent;
+    }
+  }
+
+  pop() {
+    const items = this.items;
+    if (!items.length) return undefined;
+    const top = items[0];
+    const last = items.pop();
+    if (items.length) {
+      items[0] = last;
+      let index = 0;
+      for (;;) {
+        const left = index * 2 + 1;
+        const right = left + 1;
+        let best = index;
+        if (left < items.length && RouteHeap.less(items[left], items[best])) best = left;
+        if (right < items.length && RouteHeap.less(items[right], items[best])) best = right;
+        if (best === index) break;
+        [items[index], items[best]] = [items[best], items[index]];
+        index = best;
+      }
+    }
+    return top;
+  }
+
+  get size() { return this.items.length; }
+}
+
+// Penalty for a candidate move against already routed segments.
+function routePenalty(a, b, existing, margin) {
+  let total = 0;
+  for (const [c, d] of existing) {
+    if (parallelSegmentViolation(a, b, c, d, margin)) total += ROUTE_PARALLEL_PENALTY;
+    else if (segmentsCross(a, b, c, d)) total += ROUTE_CROSSING_PENALTY;
+  }
+  return total;
+}
+
+// Dedupe of a sorted coordinate list: a value within 0.05 of the last kept one
+// is dropped (same semantics as Vec::dedup_by in the Rust router).
+function dedupCoords(values) {
+  const out = [];
+  for (const value of values) {
+    if (out.length && Math.abs(value - out[out.length - 1]) < 0.05) continue;
+    out.push(value);
+  }
+  return out;
+}
+
+// Cost-driven orthogonal router on a sparse grid (Dijkstra over cell-and-
+// direction states). Obstacles (inflated by node_edge) are forbidden; parallel
+// closeness and crossings with `existing` segments are penalised.
+function routeTerminals(source, target, obstaclesRaw, existing, options) {
+  const gridMargin = options.nodeEdge + 1;
+  const checkMargin = options.nodeEdge + 0.25;
+  const edgeGridGap = options.edgeEdge + 2;
+  const edgeCheckMargin = options.edgeEdge + 1;
+
+  const obstacles = obstaclesRaw.map((rect) => inflateRect(rect, checkMargin));
+  const inflated = obstaclesRaw.map((rect) => inflateRect(rect, gridMargin));
+  const sourceShrunk = source.rect ? shrinkRect(source.rect) : null;
+  const targetShrunk = target.rect ? shrinkRect(target.rect) : null;
+
+  let xs = [];
+  let ys = [];
+  for (const rect of inflated) {
+    xs.push(rect.x, rectRight(rect));
+    ys.push(rect.y, rectBottom(rect));
+  }
+  for (const terminal of [source, target]) {
+    for (const [dir, point] of terminal.anchors) {
+      xs.push(point.x);
+      ys.push(point.y);
+      const beyond = stepPoint(point, dir, gridMargin);
+      xs.push(beyond.x);
+      ys.push(beyond.y);
+    }
+    if (terminal.rect) {
+      xs.push(terminal.rect.x, rectRight(terminal.rect));
+      ys.push(terminal.rect.y, rectBottom(terminal.rect));
+    }
+  }
+  for (const [a, b] of existing) {
+    xs.push(a.x, b.x);
+    ys.push(a.y, b.y);
+    if (Math.abs(a.y - b.y) < 0.5) {
+      ys.push(a.y - edgeGridGap, a.y + edgeGridGap);
+    } else if (Math.abs(a.x - b.x) < 0.5) {
+      xs.push(a.x - edgeGridGap, a.x + edgeGridGap);
+    }
+  }
+  // Bounds around everything so routing around the outside is always possible.
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return null;
+  }
+  const outer = gridMargin * 2 + edgeGridGap;
+  xs.push(minX - outer, maxX + outer);
+  ys.push(minY - outer, maxY + outer);
+  xs = dedupCoords(xs.sort((a, b) => a - b));
+  ys = dedupCoords(ys.sort((a, b) => a - b));
+  const nx = xs.length;
+  const ny = ys.length;
+  const stateCount = nx * ny * 4;
+  // State index layout: ((ix * ny + iy) * 4 + dir).
+  const stateOf = (ix, iy, dir) => (ix * ny + iy) * 4 + dir;
+
+  // A target is reached when the route arrives at its anchor moving against
+  // the anchor's outward direction.
+  const targetCells = [];
+  target.anchors.forEach(([dir, point], anchor) => {
+    const ix = coordIndex(xs, point.x);
+    const iy = coordIndex(ys, point.y);
+    if (ix < 0 || iy < 0) return;
+    targetCells.push([ix, iy, (dir + 2) % 4, anchor]);
+  });
+
+  const dist = new Array(stateCount).fill(Infinity);
+  const parent = new Array(stateCount).fill(-1);
+  const seedAnchor = new Array(stateCount).fill(-1);
+  const heap = new RouteHeap();
+
+  // Seed moves: leave each source anchor along its outward direction.
+  source.anchors.forEach(([dir, point], anchor) => {
+    const ix = coordIndex(xs, point.x);
+    const iy = coordIndex(ys, point.y);
+    if (ix < 0 || iy < 0) return;
+    const step = nextCoordIndex(ix, iy, dir, nx, ny);
+    if (!step) return;
+    const [nix, niy] = step;
+    const next = { x: xs[nix], y: ys[niy] };
+    if (segmentHitsAny(point, next, obstacles, sourceShrunk, targetShrunk)) return;
+    const cost = segmentLength(point, next) + routePenalty(point, next, existing, edgeCheckMargin);
+    const state = stateOf(nix, niy, dir);
+    if (cost < dist[state]) {
+      dist[state] = cost;
+      parent[state] = -1;
+      seedAnchor[state] = anchor;
+      heap.push({ cost, state });
+    }
+  });
+
+  let bestEnd = null;
+  let expanded = 0;
+  while (heap.size) {
+    const item = heap.pop();
+    if (item.cost > dist[item.state] + 1e-9) continue;
+    expanded += 1;
+    if (expanded > ROUTE_EXPANSION_LIMIT) break;
+    const state = item.state;
+    const dir = state % 4;
+    const cell = Math.floor(state / 4);
+    const ix = Math.floor(cell / ny);
+    const iy = cell % ny;
+    const point = { x: xs[ix], y: ys[iy] };
+    for (const [tix, tiy, tdir, anchor] of targetCells) {
+      const arrives = tix === ix && tiy === iy && tdir === dir;
+      if (arrives && (bestEnd === null || item.cost < bestEnd.cost)) {
+        bestEnd = { cost: item.cost, state, anchor };
+      }
+    }
+    if (bestEnd !== null && item.cost >= bestEnd.cost) break;
+    for (let ndir = 0; ndir < 4; ndir++) {
+      if (ndir === (dir + 2) % 4) continue;
+      const step = nextCoordIndex(ix, iy, ndir, nx, ny);
+      if (!step) continue;
+      const [nix, niy] = step;
+      const next = { x: xs[nix], y: ys[niy] };
+      if (segmentHitsAny(point, next, obstacles, sourceShrunk, targetShrunk)) continue;
+      const length = segmentLength(point, next);
+      if (length < 0.01) continue;
+      const bend = ndir !== dir ? ROUTE_BEND_PENALTY : 0;
+      const cost = item.cost + length + bend + routePenalty(point, next, existing, edgeCheckMargin);
+      const nextState = stateOf(nix, niy, ndir);
+      if (cost < dist[nextState] - 1e-9) {
+        dist[nextState] = cost;
+        parent[nextState] = state;
+        heap.push({ cost, state: nextState });
+      }
+    }
+  }
+
+  if (bestEnd === null) return null;
+  // Reconstruct states from the end back to the seed.
+  const chain = [];
+  let cursor = bestEnd.state;
+  let guard = 0;
+  while (guard < stateCount + 8) {
+    chain.push(cursor);
+    if (parent[cursor] === -1) break;
+    cursor = parent[cursor];
+    guard += 1;
+  }
+  const seedState = chain[chain.length - 1];
+  const startAnchor = seedAnchor[seedState];
+  if (startAnchor < 0 || !source.anchors[startAnchor]) return null;
+  const points = [source.anchors[startAnchor][1]];
+  for (let index = chain.length - 1; index >= 0; index--) {
+    const cell = Math.floor(chain[index] / 4);
+    points.push({ x: xs[Math.floor(cell / ny)], y: ys[cell % ny] });
+  }
+  const endAnchor = target.anchors[bestEnd.anchor];
+  if (!endAnchor) return null;
+  points.push(endAnchor[1]);
+  const simplified = simplifyPath(points);
+  if (simplified.length < 2) return null;
+  return { cost: bestEnd.cost, points: simplified };
+}
+
+// Interior vertices of a full polyline. A straight route keeps one midpoint so
+// it is stored explicitly.
+function interiorWaypoints(points) {
+  if (points.length < 2) return [];
+  const first = points[0];
+  const last = points[points.length - 1];
+  const interior = points.slice(1, -1);
+  if (!interior.length) {
+    interior.push({ x: (first.x + last.x) / 2, y: (first.y + last.y) / 2 });
+  }
+  return interior;
+}
+
+// Element outlines a route must avoid: every non-exempt element except the
+// endpoints and their ancestors.
+function routingObstacles(diagram, rel) {
+  return (diagram.elements || [])
+    .filter((element) => !isExemptElement(element)
+      && finite(element.x) && finite(element.y) && finite(element.width) && finite(element.height))
+    .filter((element) => element.id !== rel.from
+      && element.id !== rel.to
+      && !isAncestorElement(diagram, element.id, rel.from)
+      && !isAncestorElement(diagram, element.id, rel.to))
+    .map(rectOf);
+}
+
+// Inflated outlines of the nodes two relationships share. Segments of the
+// other edge inside these zones are ignored when comparing routes.
+function sharedEndpointZones(diagram, a, b, options) {
+  const ids = [];
+  for (const id of a) {
+    if ((id === b[0] || id === b[1]) && !ids.includes(id)) ids.push(id);
+  }
+  return ids
+    .map((id) => elementById(diagram, id))
+    .filter(Boolean)
+    .map((element) => inflateRect(rectOf(element), options.nodeEdge));
+}
+
+// Segments of a polyline with the parts inside `zones` removed.
+function trimmedSegments(points, zones) {
+  const segments = [];
+  for (const [a, b] of segmentsOf(points)) {
+    let pieces = [[a, b]];
+    for (const zone of zones) {
+      pieces = pieces.flatMap(([p, q]) => segmentOutsideRect(p, q, zone));
+    }
+    for (const [p, q] of pieces) {
+      if (segmentLength(p, q) > 0.5) segments.push([p, q]);
+    }
+  }
+  return segments;
+}
+
+// Segments of every other relationship, as seen from `rel`.
+function existingSegments(diagram, rel, others, options) {
+  const segments = [];
+  for (const prev of others) {
+    const points = relationshipPoints(diagram, prev);
+    if (points.length < 2) continue;
+    const zones = sharedEndpointZones(diagram, [rel.from, rel.to], [prev.from, prev.to], options);
+    segments.push(...trimmedSegments(points, zones));
+  }
+  return segments;
+}
+
+// Routes one relationship against `others`. With a hint, the route through the
+// hint point is used while its cost stays within ROUTE_HINT_FACTOR.
+function computeRoute(diagram, rel, others, hint, options) {
+  const from = elementById(diagram, rel.from);
+  const to = elementById(diagram, rel.to);
+  if (!from || !to) return null;
+  const obstacles = routingObstacles(diagram, rel);
+  const existing = existingSegments(diagram, rel, others, options);
+  const source = terminalOfElement(from);
+  const target = terminalOfElement(to);
+  const direct = routeTerminals(source, target, obstacles, existing, options);
+  if (!direct) return null;
+  let best = direct;
+  if (hint) {
+    const via = terminalOfPoint(hint);
+    const first = routeTerminals(source, via, obstacles, existing, options);
+    const second = first ? routeTerminals(via, target, obstacles, existing, options) : null;
+    if (first && second) {
+      const cost = first.cost + second.cost;
+      if (cost <= best.cost * ROUTE_HINT_FACTOR + 1e-9) {
+        const points = [...first.points, ...second.points.slice(1)];
+        best = { cost, points: simplifyPath(points) };
+      }
+    }
+  }
+  return interiorWaypoints(best.points);
+}
+
+// Computes the stored waypoints of one relationship, routed around every
+// unrelated element and away from every other relationship. `hint` forces a
+// bend through the point when that route costs at most 1.5 times the best
+// route. Returns null when the relationship cannot be routed; self-loops return
+// an empty list, which keeps their default loop shape.
+export function routeRelationship(diagram, relId, hint, options = DEFAULT_LAYOUT_OPTIONS) {
+  if (diagram.kind === "sequence" || diagram.kind === "timing") return null;
+  const relationships = diagram.relationships || [];
+  const index = relationships.findIndex((rel) => rel.id === relId);
+  if (index < 0) return null;
+  const rel = relationships[index];
+  if (rel.from === rel.to) return [];
+  const opts = normalizeLayoutOptions(options);
+  const others = relationships.filter((_, position) => position !== index);
+  return computeRoute(diagram, rel, others, hint ? { x: Number(hint.x), y: Number(hint.y) } : null, opts);
+}
+
+// True when the stored route of a relationship has no through-node, near-node,
+// overlap or too-close issue.
+export function routeIsClean(diagram, relId, options = DEFAULT_LAYOUT_OPTIONS) {
+  return !checkLayout(diagram, options).some((issue) =>
+    isRouteIssue(issue.kind) && issue.relationships.includes(relId));
+}
+
+// Re-routes the given relationships in id order. Each route sees the routes
+// already stored, so edges spread apart. A relationship that cannot be routed
+// keeps its previous waypoints.
+export function rerouteRelationships(diagram, ids, options = DEFAULT_LAYOUT_OPTIONS) {
+  const opts = normalizeLayoutOptions(options);
+  const ordered = [...new Set(ids)].sort();
+  for (const id of ordered) {
+    const points = routeRelationship(diagram, id, null, opts);
+    if (!points) continue;
+    const rel = (diagram.relationships || []).find((item) => item.id === id);
+    if (rel) rel.waypoints = points;
+  }
+}
+
+// Re-routes the relationships attached to moved elements (or their
+// descendants), plus any relationship the move left violating a route rule.
+export function rerouteAttached(diagram, movedIds, options = DEFAULT_LAYOUT_OPTIONS) {
+  const opts = normalizeLayoutOptions(options);
+  const dirty = new Set();
+  for (const issue of checkLayout(diagram, opts)) {
+    if (!isRouteIssue(issue.kind)) continue;
+    for (const id of issue.relationships) dirty.add(id);
+  }
+  const ids = (diagram.relationships || [])
+    .filter((rel) => dirty.has(rel.id)
+      || movedIds.some((moved) => isSameOrAncestor(diagram, moved, rel.from) || isSameOrAncestor(diagram, moved, rel.to)))
+    .map((rel) => rel.id);
+  rerouteRelationships(diagram, ids, opts);
+}
+
+// Routes every structural relationship in order (used by auto-layout).
+function routeStructuralRelationships(diagram, options) {
+  const relationships = diagram.relationships || [];
+  for (let index = 0; index < relationships.length; index++) {
+    const rel = relationships[index];
+    if (rel.from === rel.to) continue;
+    const routed = computeRoute(diagram, rel, relationships.slice(0, index), null, options);
+    rel.waypoints = routed || [];
+  }
 }
 
 export function findFreePosition(diagram, width, height, preferredX, preferredY, options = DEFAULT_LAYOUT_OPTIONS) {
@@ -455,8 +1528,8 @@ function layoutSequence(diagram, options) {
       if (rectFree(candidate, occupied, opts.nodeNode)) break;
       x += 40;
     }
-    el.x = Math.round(x);
-    el.y = Math.round(rowY);
+    el.x = rround(x);
+    el.y = rround(rowY);
     occupied.push(rectOf(el));
     cursor = el.x + el.width + gap;
   }
@@ -465,8 +1538,8 @@ function layoutSequence(diagram, options) {
     if (el.kind === "activation" && el.parent) {
       const lifeline = elementById(diagram, el.parent);
       if (lifeline && !el.locked) {
-        el.x = Math.round(lifeline.x + lifeline.width / 2 - el.width / 2);
-        el.y = Math.round(el.y + dy);
+        el.x = rround(lifeline.x + lifeline.width / 2 - el.width / 2);
+        el.y = rround(el.y + dy);
       }
     }
   }
@@ -476,15 +1549,16 @@ function layoutSequence(diagram, options) {
     const maxX = Math.max(...lifelineRects.map((r) => rectRight(r)));
     for (const el of diagram.elements || []) {
       if (el.kind === "fragment" && !el.parent && !el.locked) {
-        el.x = Math.round(minX - 32);
+        el.x = rround(minX - 32);
         el.width = Math.max(maxX - minX + 64, el.width);
-        el.y = Math.round(el.y + dy);
+        el.y = rround(el.y + dy);
       }
     }
     for (const el of diagram.elements || []) {
-      if (el.kind === "fragment" && el.parent && !el.locked) el.y = Math.round(el.y + dy);
+      if (el.kind === "fragment" && el.parent && !el.locked) el.y = rround(el.y + dy);
     }
   }
+  placeSequenceTimeline(diagram, rowY);
   for (const el of diagram.elements || []) {
     if (el.kind !== "fragment" || !el.parent) continue;
     const parent = elementById(diagram, el.parent);
@@ -495,6 +1569,104 @@ function layoutSequence(diagram, options) {
     el.width = Math.min(el.width, Math.max(rectRight(pr) - 12 - el.x, 80));
     el.height = Math.min(el.height, Math.max(rectBottom(pr) - 12 - el.y, 60));
   }
+}
+
+const SEQUENCE_MESSAGE_KINDS = new Set([
+  "message_sync",
+  "message_async",
+  "message_reply",
+  "message_create",
+  "message_destroy",
+]);
+
+// Mirrors `place_sequence_timeline` in layout.rs: fragments span their message
+// rows, and notes and lifelines are sized to the message timeline.
+function placeSequenceTimeline(diagram, rowY) {
+  const FIRST_ROW = 122;
+  const ROW_GAP = 58;
+  const elements = diagram.elements || [];
+  const lifelineRects = elements.filter((el) => isLifelineKind(el.kind)).map(rectOf);
+  if (!lifelineRects.length) return;
+  const minX = Math.min(...lifelineRects.map((r) => r.x));
+  const maxX = Math.max(...lifelineRects.map((r) => rectRight(r)));
+  const messages = (diagram.relationships || [])
+    .map((rel, index) => ({ rel, index }))
+    .sort((a, b) => {
+      const oa = a.rel.order == null ? Infinity : Number(a.rel.order);
+      const ob = b.rel.order == null ? Infinity : Number(b.rel.order);
+      if (oa !== ob) return oa < ob ? -1 : 1;
+      const ia = String(a.rel.id);
+      const ib = String(b.rel.id);
+      if (ia !== ib) return ia < ib ? -1 : 1;
+      return a.index - b.index;
+    })
+    .map(({ rel }) => rel)
+    .filter((rel) => SEQUENCE_MESSAGE_KINDS.has(rel.kind));
+  const rows = messages.map((rel) => (rel.props && rel.props.fragment != null ? String(rel.props.fragment) : null));
+  if (!rows.length) return;
+  const row = (index) => rowY + FIRST_ROW + index * ROW_GAP;
+
+  for (const fragment of elements.filter((el) => el.kind === "fragment").map((el) => el.id)) {
+    const indices = [];
+    rows.forEach((owner, index) => {
+      if (owner !== null && isWithinFragment(diagram, owner, fragment)) indices.push(index);
+    });
+    if (!indices.length) continue;
+    const first = indices[0];
+    const last = indices[indices.length - 1];
+    const depth = fragmentDepth(diagram, fragment);
+    const inset = 14 * depth;
+    const top = row(first) - 44;
+    const bottom = row(last) + 30;
+    const el = elementById(diagram, fragment);
+    if (el && !el.locked) {
+      el.x = rround(minX - 32 + inset);
+      el.width = rround(Math.max(maxX - minX + 64 - 2 * inset, 120));
+      el.y = rround(top);
+      el.height = rround(bottom - top);
+    }
+  }
+
+  const noteY = row(rows.length) - 20;
+  const lifelineBottom = row(rows.length) + 40;
+  for (const el of elements) {
+    if (el.locked) continue;
+    if (el.kind === "note" && !el.parent) {
+      el.x = rround(maxX + 64);
+      el.y = rround(noteY);
+    } else if (isLifelineKind(el.kind)) {
+      el.height = rround(Math.max(el.height, lifelineBottom - rowY));
+    }
+  }
+}
+
+// True when `owner` is `fragment` or one of its descendants.
+function isWithinFragment(diagram, owner, fragment) {
+  let cursor = owner;
+  let steps = 0;
+  while (cursor != null) {
+    if (cursor === fragment) return true;
+    steps += 1;
+    if (steps > (diagram.elements || []).length) return false;
+    const el = elementById(diagram, cursor);
+    cursor = el && el.parent ? el.parent : null;
+  }
+  return false;
+}
+
+// Number of fragment ancestors of a fragment (0 for top-level fragments).
+function fragmentDepth(diagram, fragment) {
+  let depth = 0;
+  const el = elementById(diagram, fragment);
+  let cursor = el && el.parent ? el.parent : null;
+  while (cursor != null) {
+    if (depth > (diagram.elements || []).length) break;
+    const parent = elementById(diagram, cursor);
+    if (!parent || parent.kind !== "fragment") break;
+    depth += 1;
+    cursor = parent.parent ? parent.parent : null;
+  }
+  return depth;
 }
 
 function layoutTiming(diagram, options) {
@@ -509,8 +1681,8 @@ function layoutTiming(diagram, options) {
   for (const lane of lanes) {
     const oldX = lane.x;
     const oldY = lane.y;
-    const newX = lane.locked ? oldX : Math.round(left);
-    const newY = lane.locked ? oldY : Math.round(yCursor);
+    const newX = lane.locked ? oldX : rround(left);
+    const newY = lane.locked ? oldY : rround(yCursor);
     lane.x = newX;
     lane.y = newY;
     yCursor = newY + lane.height + gap;
@@ -537,8 +1709,8 @@ function layoutTiming(diagram, options) {
         if (rectFree(candidate, occupied, Math.min(opts.nodeNode, 12))) break;
         x += 24;
       }
-      state.x = Math.round(x);
-      state.y = Math.round(y);
+      state.x = rround(x);
+      state.y = rround(y);
       occupied.push(rectOf(state));
       cursorX = state.x + state.width + stateGap;
       maxRight = Math.max(maxRight, state.x + state.width);
@@ -547,23 +1719,80 @@ function layoutTiming(diagram, options) {
   }
 }
 
+// Rust-compatible code-unit string order (`str::cmp`).
+function byStr(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// Mirrors `auto_size` with default options (grow only, never below the current width).
+export function autoSize(diagram, ids) {
+  const targets = [...new Set(ids)].sort(byStr);
+  const changed = [];
+  for (const id of targets) {
+    const el = elementById(diagram, id);
+    if (!el || !finite(el.width) || el.width <= 0) continue;
+    const current = el.width;
+    const needed = requiredWidth(el, Math.max(current, 24));
+    const target = Math.ceil(Math.max(needed, current));
+    if (Math.abs(target - current) > 0.01) {
+      el.width = target;
+      changed.push(id);
+    }
+  }
+  return changed;
+}
+
+// Mirrors `barycenter_sweeps`. `lanes` is an array of [column, ids].
+function barycenterSweeps(lanes, rels, sweeps) {
+  const neighbours = new Map();
+  const push = (key, value) => {
+    if (!neighbours.has(key)) neighbours.set(key, []);
+    neighbours.get(key).push(value);
+  };
+  for (const rel of rels) {
+    push(rel.from, rel.to);
+    push(rel.to, rel.from);
+  }
+  const count = lanes.length;
+  for (let sweep = 0; sweep < sweeps; sweep++) {
+    const downward = sweep % 2 === 0;
+    const order = [];
+    for (let i = 0; i < count; i++) order.push(downward ? i : count - 1 - i);
+    for (const li of order) {
+      let ri = null;
+      if (downward) { if (li > 0) ri = li - 1; }
+      else if (li + 1 < count) ri = li + 1;
+      if (ri === null) continue;
+      const pos = new Map();
+      lanes[ri][1].forEach((id, i) => pos.set(id, i));
+      const keyed = lanes[li][1].map((id, i) => {
+        const refs = (neighbours.get(id) || []).filter((n) => pos.has(n)).map((n) => pos.get(n));
+        const key = refs.length === 0 ? i : refs.reduce((a, b) => a + b, 0) / refs.length;
+        return [key, i, id];
+      });
+      keyed.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+      lanes[li][1] = keyed.map((k) => k[2]);
+    }
+  }
+}
+
 function layoutStructural(diagram, options, direction) {
   const opts = normalizeLayoutOptions(options);
   const elements = diagram.elements || [];
-  const nodes = elements
-    .map((el, index) => ({ el, index }))
-    .filter(({ el }) => !isExemptElement(el))
-    .map(({ el }) => el.id);
+  const nodes = elements.filter((el) => !isExemptElement(el)).map((el) => el.id);
   if (!nodes.length) return;
   const nodeIds = new Set(nodes);
   const lr = direction !== "top-to-bottom";
+
+  // Size elements to their text before placement so spacing uses real widths.
+  autoSize(diagram, elements.filter((el) => !isExemptElement(el) && !el.locked).map((el) => el.id));
 
   const indegree = new Map(nodes.map((id) => [id, 0]));
   const adjacency = new Map(nodes.map((id) => [id, []]));
   const rels = (diagram.relationships || [])
     .filter((rel) => rel.from !== rel.to && nodeIds.has(rel.from) && nodeIds.has(rel.to))
     .slice()
-    .sort((a, b) => a.id.localeCompare(b.id));
+    .sort((a, b) => byStr(a.id, b.id));
   for (const rel of rels) {
     const list = adjacency.get(rel.from);
     if (list && !list.includes(rel.to)) {
@@ -571,56 +1800,90 @@ function layoutStructural(diagram, options, direction) {
       indegree.set(rel.to, (indegree.get(rel.to) || 0) + 1);
     }
   }
-  const ready = nodes.filter((id) => indegree.get(id) === 0).sort();
+  const ready = nodes.filter((id) => indegree.get(id) === 0).sort(byStr);
   const layer = new Map(nodes.map((id) => [id, 0]));
   const processed = new Set();
   while (ready.length) {
     const id = ready.shift();
     processed.add(id);
     const current = layer.get(id) || 0;
-    const targets = (adjacency.get(id) || []).slice().sort();
+    const targets = (adjacency.get(id) || []).slice().sort(byStr);
     for (const target of targets) {
       layer.set(target, Math.max(layer.get(target) || 0, current + 1));
-      const degree = (indegree.get(target) || 0) - 1;
-      indegree.set(target, Math.max(0, degree));
-      if (degree === 0 && !ready.includes(target) && !processed.has(target)) {
+      const degree = indegree.get(target) || 0;
+      if (degree > 0) indegree.set(target, degree - 1);
+      if ((indegree.get(target) || 0) === 0 && !ready.includes(target)) {
         ready.push(target);
-        ready.sort();
+        ready.sort(byStr);
       }
     }
   }
   if (processed.size < nodes.length) {
     const base = Math.max(0, ...layer.values()) + 1;
-    const leftovers = nodes.filter((id) => !processed.has(id)).sort();
+    const leftovers = nodes.filter((id) => !processed.has(id)).sort(byStr);
     leftovers.forEach((id, offset) => layer.set(id, base + Math.floor(offset / 3)));
   }
 
   const columns = new Map();
   for (const id of nodes) {
-    const el = elementById(diagram, id);
     const col = layer.get(id) || 0;
     if (!columns.has(col)) columns.set(col, []);
-    columns.get(col).push({ el, id });
+    columns.get(col).push({ y: Number(elementById(diagram, id).y), id });
   }
   for (const entries of columns.values()) {
-    entries.sort((a, b) => (a.el.y - b.el.y) || a.id.localeCompare(b.id));
+    entries.sort((a, b) => (a.y - b.y) || byStr(a.id, b.id));
   }
 
   const margin = Math.max(opts.nodeNode, 24);
   const sweepGap = Math.max(opts.nodeNode + 48, 72);
   const activeEls = elements.filter((el) => !isExemptElement(el));
-  const originX = activeEls.length ? Math.min(...activeEls.map((el) => Number(el.x) || 0)) : 60;
-  const originY = activeEls.length ? Math.min(...activeEls.map((el) => Number(el.y) || 0)) : 60;
+  const originX = activeEls.length ? Math.min(...activeEls.map((el) => Number(el.x))) : 60;
+  const originY = activeEls.length ? Math.min(...activeEls.map((el) => Number(el.y))) : 60;
+  const finiteOrigin = (v, fallback) => (Number.isFinite(v) ? v : fallback);
+  const ox = finiteOrigin(originX, 60);
+  const oy = finiteOrigin(originY, 60);
   const original = new Map(elements.map((el) => [el.id, rectOf(el)]));
   const occupied = elements.filter((el) => !isExemptElement(el) && el.locked).map(rectOf);
-  const gap = Math.max(opts.nodeNode + 36, 60);
-  let cursorPrimary = lr ? originX : originY;
-  const lanes = Array.from(columns.entries()).sort((a, b) => a[0] - b[0]);
+  const gap0 = Math.max(opts.nodeNode + 36, 60);
+  let cursorPrimary = lr ? ox : oy;
+  const lanes = Array.from(columns.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([col, entries]) => [col, entries.map((e) => e.id)]);
+  const laneRels = rels;
+  barycenterSweeps(lanes, laneRels, 4);
 
-  for (const [, entries] of lanes) {
-    const maxPrimary = Math.max(0, ...entries.map(({ el }) => (lr ? el.width : el.height)));
-    let cursorSecondary = lr ? originY : originX;
-    for (const { id } of entries) {
+  // Room for relationship labels.
+  const laneOf = new Map();
+  lanes.forEach(([, ids], li) => ids.forEach((id) => laneOf.set(id, li)));
+  const labelExtent = (rel) => {
+    const text = relationshipLabel(rel);
+    if (text.trim() === "") return 0;
+    return lr ? textWidth(text, LABEL_FONT_SIZE) : blockHeight(1, LABEL_FONT_SIZE);
+  };
+  const laneExtra = new Array(lanes.length).fill(0);
+  for (const rel of rels) {
+    if (laneOf.has(rel.from) && laneOf.has(rel.to)) {
+      const a = laneOf.get(rel.from);
+      const b = laneOf.get(rel.to);
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      for (let s = lo; s < hi; s++) laneExtra[s] = Math.max(laneExtra[s], labelExtent(rel));
+    }
+  }
+  const secondaryLabel = lr
+    ? blockHeight(1, LABEL_FONT_SIZE)
+    : rels.map((rel) => textWidth(relationshipLabel(rel), LABEL_FONT_SIZE)).reduce((m, v) => Math.max(m, v), 0);
+  const gap = Math.max(gap0, secondaryLabel + margin);
+  const sweepGapFinal = sweepGap;
+
+  lanes.forEach(([, ids], laneIndex) => {
+    const maxPrimary = ids
+      .map((id) => elementById(diagram, id))
+      .filter(Boolean)
+      .map((el) => (lr ? el.width : el.height))
+      .reduce((m, v) => Math.max(m, v), 0);
+    let cursorSecondary = lr ? oy : ox;
+    for (const id of ids) {
       const el = elementById(diagram, id);
       if (!el) continue;
       if (el.locked) {
@@ -628,23 +1891,24 @@ function layoutStructural(diagram, options, direction) {
         cursorSecondary = Math.max(cursorSecondary, secondaryEnd + gap);
         continue;
       }
-      let x;
-      let y;
-      if (lr) { x = cursorPrimary; y = cursorSecondary; }
-      else { x = cursorSecondary; y = cursorPrimary; }
+      let x = lr ? cursorPrimary : cursorSecondary;
+      let y = lr ? cursorSecondary : cursorPrimary;
       let attempts = 0;
       while (!rectFree({ x, y, w: el.width, h: el.height }, occupied, margin) && attempts < 400) {
         if (lr) y += Math.max(opts.nodeNode + 24, 48);
         else x += Math.max(opts.nodeNode + 24, 48);
         attempts += 1;
       }
-      el.x = Math.round(x);
-      el.y = Math.round(y);
+      el.x = rround(x);
+      el.y = rround(y);
       occupied.push(rectOf(el));
       cursorSecondary = lr ? el.y + el.height + gap : el.x + el.width + gap;
     }
-    cursorPrimary += maxPrimary + sweepGap;
-  }
+    const laneGap = laneExtra[laneIndex] > 0
+      ? Math.max(sweepGapFinal, laneExtra[laneIndex] + margin)
+      : sweepGapFinal;
+    cursorPrimary += maxPrimary + laneGap;
+  });
 
   const movedNodes = new Set(nodes.filter((id) => {
     const before = original.get(id);
@@ -688,7 +1952,7 @@ function layoutStructural(diagram, options, direction) {
         if (!rect) continue;
         if (rectRelation(portRect, rect).overlap) {
           const area = rect.w * rect.h;
-          if (area < bestArea || (area === bestArea && (!owner || id < owner))) {
+          if (area < bestArea || (area === bestArea && (owner === null || byStr(id, owner) < 0))) {
             bestArea = area;
             owner = id;
           }
@@ -701,86 +1965,61 @@ function layoutStructural(diagram, options, direction) {
     }
   }
   for (const [el, dx, dy] of translations) {
-    el.x = Math.round(el.x + dx);
-    el.y = Math.round(el.y + dy);
+    el.x = rround(el.x + dx);
+    el.y = rround(el.y + dy);
   }
 }
 
-function segmentHitsRect(a, b, rect) {
-  return segmentIntersectsRect(a, b, {
-    x: rect.x - 4, y: rect.y - 4, w: rect.w + 8, h: rect.h + 8,
-  });
+// Mirrors `place_new_elements`: sizes the new elements to their text, puts each
+// one near the barycenter of its placed neighbours in the nearest free spot,
+// then reroutes the attached relationships. Existing elements never move.
+export function placeNewElements(diagram, newIds, options = DEFAULT_LAYOUT_OPTIONS) {
+  const opts = normalizeLayoutOptions(options);
+  let pending = [...new Set(newIds)].filter((id) => elementById(diagram, id)).sort(byStr);
+  if (!pending.length) return;
+  autoSize(diagram, pending);
+  const margin = Math.max(opts.nodeNode, 24);
+  for (const id of pending.slice()) {
+    const current = elementById(diagram, id);
+    if (!current) continue;
+    const el = { ...current };
+    const remaining = new Set(pending);
+    const centers = [];
+    for (const rel of diagram.relationships || []) {
+      let other;
+      if (rel.from === id) other = rel.to;
+      else if (rel.to === id) other = rel.from;
+      else continue;
+      if (other === id || remaining.has(other)) continue;
+      const otherEl = elementById(diagram, other);
+      if (otherEl) centers.push(rectCenter(rectOf(otherEl)));
+    }
+    let preferredX;
+    let preferredY;
+    if (!centers.length) {
+      const others = (diagram.elements || []).filter((o) => !remaining.has(o.id) && !isExemptElement(o));
+      const right = others.map((o) => o.x + o.width).reduce((m, v) => Math.max(m, v), -Infinity);
+      const top = others.map((o) => o.y).reduce((m, v) => Math.min(m, v), Infinity);
+      preferredX = Number.isFinite(right) ? right + margin * 2 : 0;
+      preferredY = Number.isFinite(top) ? top : 0;
+    } else {
+      const cx = centers.reduce((s, p) => s + p.x, 0) / centers.length;
+      const cy = centers.reduce((s, p) => s + p.y, 0) / centers.length;
+      preferredX = cx - el.width / 2;
+      preferredY = cy - el.height / 2;
+    }
+    const temp = { ...diagram, elements: (diagram.elements || []).filter((o) => !remaining.has(o.id)) };
+    const spot = findFreePosition(temp, el.width, el.height, preferredX, preferredY, opts);
+    current.x = rround(spot.x);
+    current.y = rround(spot.y);
+    pending = pending.filter((other) => other !== id);
+  }
+  rerouteAttached(diagram, newIds, opts);
 }
 
-// Simple orthogonal obstacle-avoiding router used to create editable waypoints
-// after auto-layout on structural diagrams. Falls back to the direct route.
-function obstacleRoute(diagram, rel) {
-  const from = elementById(diagram, rel.from);
-  const to = elementById(diagram, rel.to);
-  if (!from || !to || rel.from === rel.to) return [];
-  const obstacles = (diagram.elements || [])
-    .filter((el) => !isExemptElement(el))
-    .filter((el) => el.id !== from.id && el.id !== to.id)
-    .filter((el) => !isAncestorElement(diagram, el.id, from.id) && !isAncestorElement(diagram, el.id, to.id))
-    .map(rectOf);
-  if (!obstacles.length) return [];
-  const start = anchorPoint(from, rectCenter(rectOf(to)));
-  const end = anchorPoint(to, rectCenter(rectOf(from)));
-  const base = orthogonalRoute(start, end);
-  const blocked = base.some((p, i) => i > 0 && obstacles.some((rect) => segmentHitsRect(base[i - 1], p, rect)));
-  if (!blocked) return [];
-  const candidates = [];
-  const fromR = rectOf(from);
-  const toR = rectOf(to);
-  const mr = rectCenter(fromR);
-  const mt = rectCenter(toR);
-  // Candidate horizontal/vertical detours around the bounding box.
-  const ys = [
-    Math.min(fromR.y, toR.y) - 48,
-    Math.max(rectBottom(fromR), rectBottom(toR)) + 48,
-    (fromR.y + fromR.h / 2 + toR.y + toR.h / 2) / 2,
-  ];
-  const xs = [
-    Math.min(fromR.x, toR.x) - 48,
-    Math.max(rectRight(fromR), rectRight(toR)) + 48,
-    (fromR.x + fromR.w / 2 + toR.x + toR.w / 2) / 2,
-  ];
-  for (const y of ys) {
-    candidates.push([{ x: mr.x, y }, { x: mt.x, y }]);
-  }
-  for (const x of xs) {
-    candidates.push([{ x, y: mr.y }, { x, y: mt.y }]);
-  }
-  const existing = [];
-  for (const prev of diagram.relationships || []) {
-    if (prev.id === rel.id) continue;
-    if (prev.from === rel.from || prev.from === rel.to || prev.to === rel.from || prev.to === rel.to) continue;
-    for (const seg of segmentsOf(relationshipPoints(diagram, prev))) existing.push(seg);
-  }
-  let best = null;
-  let bestPenalty = Infinity;
-  for (const middle of candidates) {
-    const points = [start, ...middle, end];
-    let ok = true;
-    let penalty = 0;
-    for (const [a, b] of segmentsOf(points)) {
-      for (const rect of obstacles) {
-        if (segmentHitsRect(a, b, rect)) { ok = false; break; }
-      }
-      if (!ok) break;
-      for (const [c, d] of existing) {
-        const violation = parallelSegmentViolation(a, b, c, d, 12);
-        if (violation) { penalty += 10 + violation.distance; }
-      }
-      penalty += segmentLength(a, b) * 0.01;
-    }
-    if (!ok) continue;
-    if (penalty < bestPenalty) {
-      bestPenalty = penalty;
-      best = middle;
-    }
-  }
-  return best || [];
+// Rust `f64::round` (half away from zero).
+export function rround(value) {
+  return Math.sign(value) * Math.round(Math.abs(value));
 }
 
 export function autoLayout(diagram, options = DEFAULT_LAYOUT_OPTIONS, direction = "left-to-right") {
@@ -794,11 +2033,7 @@ export function autoLayout(diagram, options = DEFAULT_LAYOUT_OPTIONS, direction 
   else if (next.kind === "timing") layoutTiming(next, opts);
   else {
     layoutStructural(next, opts, dir);
-    for (const rel of next.relationships) {
-      if (rel.from === rel.to) continue;
-      const waypoints = obstacleRoute(next, rel);
-      if (waypoints.length) rel.waypoints = waypoints;
-    }
+    routeStructuralRelationships(next, opts);
   }
   return next;
 }
