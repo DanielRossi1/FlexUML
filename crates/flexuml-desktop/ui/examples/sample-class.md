@@ -90,6 +90,11 @@ relationships:
   label: places
   source_multiplicity: '1'
   target_multiplicity: 0..*
+  waypoints:
+  - x: 404.0
+    y: 160.0
+  - x: 404.0
+    y: 165.0
 - id: r2
   kind: composition
   from: order
@@ -97,18 +102,38 @@ relationships:
   label: contains
   source_multiplicity: '1'
   target_multiplicity: 1..*
+  waypoints:
+  - x: 756.0
+    y: 165.0
+  - x: 756.0
+    y: 160.0
 - id: r3
   kind: realization
   from: card
   to: payable
+  waypoints:
+  - x: 650.0
+    y: 440.0
+  - x: 650.0
+    y: 433.3333333333333
 - id: r4
   kind: dependency
   from: order
   to: payable
   label: uses
+  waypoints:
+  - x: 496.66666666666663
+    y: 376.0
+  - x: 493.3333333333333
+    y: 376.0
 - id: r5
   kind: dependency
   from: order
   to: status
   label: status
+  waypoints:
+  - x: 297.0
+    y: 190.0
+  - x: 297.0
+    y: 436.6666666666667
 ```

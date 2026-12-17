@@ -72,30 +72,55 @@ relationships:
   kind: control_flow
   from: start
   to: browse
+  waypoints:
+  - x: 77.66666666666666
+    y: 131.66666666666666
 - id: f2
   kind: control_flow
   from: browse
   to: cart
+  waypoints:
+  - x: 420.0
+    y: 98.33333333333333
 - id: f3
   kind: control_flow
   from: cart
   to: decision
+  waypoints:
+  - x: 570.0
+    y: 192.5
 - id: f4
   kind: control_flow
   from: decision
   to: pay
   label: '[yes]'
+  waypoints:
+  - x: 570.0
+    y: 325.0
 - id: f5
   kind: control_flow
   from: decision
   to: notify
   label: '[no]'
+  waypoints:
+  - x: 367.0
+    y: 255.0
+  - x: 367.0
+    y: 393.3333333333333
 - id: f6
   kind: control_flow
   from: pay
   to: end_ok
+  waypoints:
+  - x: 570.0
+    y: 485.0
 - id: f7
   kind: control_flow
   from: notify
   to: end_ko
+  waypoints:
+  - x: 255.0
+    y: 493.0
+  - x: 253.33333333333334
+    y: 493.0
 ```

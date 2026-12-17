@@ -111,35 +111,73 @@ relationships:
   from: web
   to: api
   label: HTTPS
+  waypoints:
+  - x: 310.0
+    y: 156.66666666666666
 - id: r2
   kind: dependency
   from: api
   to: orders
   label: REST
+  waypoints:
+  - x: 604.0
+    y: 156.66666666666666
+  - x: 604.0
+    y: 150.0
 - id: r3
   kind: interface_provided
   from: orders
   to: iface
+  waypoints:
+  - x: 871.6666666666666
+    y: 166.66666666666666
 - id: r4
   kind: interface_required
   from: api
   to: req
+  waypoints:
+  - x: 646.6666666666666
+    y: 213.33333333333331
 - id: r5
   kind: dependency
   from: inventory
   to: orders
   label: events
+  waypoints:
+  - x: 313.0
+    y: 433.3333333333333
+  - x: 313.0
+    y: 170.66666666666666
+  - x: 594.0
+    y: 170.66666666666666
+  - x: 594.0
+    y: 166.66666666666666
 - id: r6
   kind: interface_required
   from: inventory
   to: req
+  waypoints:
+  - x: 299.0
+    y: 433.3333333333333
+  - x: 299.0
+    y: 299.0
 - id: r7
   kind: dependency
   from: orders
   to: db
   label: SQL
+  waypoints:
+  - x: 593.0
+    y: 166.66666666666666
+  - x: 593.0
+    y: 500.0
 - id: r8
   kind: dependency
   from: schema
   to: db
+  waypoints:
+  - x: 590.0
+    y: 533.3333333333334
+  - x: 590.0
+    y: 530.0
 ```

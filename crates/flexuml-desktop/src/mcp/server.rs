@@ -13,8 +13,9 @@ use axum::Router;
 use base64::Engine as _;
 use flexuml_application::ExportFormat;
 use flexuml_domain::{
-    element_allowed, find_element, find_relationship, relationship_allowed, Diagram, DiagramKind,
-    Element, LayoutDirection, LayoutOptions, Point, DIAGRAM_SPECS,
+    element_allowed, find_element, find_relationship, relationship_allowed, reroute_attached,
+    route_relationship, Diagram, DiagramKind, Element, LayoutDirection, LayoutOptions, Point,
+    DIAGRAM_SPECS,
 };
 use flexuml_samples::sample_diagram;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -90,8 +91,13 @@ open in the editor live through the frontend bridge.
 
 ## Layout guardrails
 - Minimum default margins: 24 units between nodes, 16 units between nodes and
-  unrelated edges, 12 units between parallel edges. Edge crossings are allowed;
-  collinear overlap or near-parallel routes closer than the margin are not.
+  unrelated edges, 12 units between parallel edges. Edges may not pass through
+  unrelated elements; crossings are reported as warnings, not errors, and
+  collinear overlap or near-parallel routes closer than the margin are errors.
+- Relationships are auto-routed. `add_relationship` without `waypoints` computes
+  a route around elements and away from other relationships. Moving or resizing
+  an element re-routes its relationships unless you pass `override: true`.
+  Explicit `waypoints` are used as given when the relationship is created.
 - Background layers (`system_boundary`, `architecture_boundary`, `partition`,
   `fragment`, `graph_group`, `state_region`), child elements with a `parent`
   and `port` elements are exempt from node spacing checks.
@@ -197,6 +203,8 @@ pub struct LayoutOptionsInput {
     pub edge_edge: Option<f64>,
     #[schemars(description = "Include isolated elements in the report (default true)")]
     pub include_isolated: Option<bool>,
+    #[schemars(description = "Treat edge crossings as blocking issues (default false)")]
+    pub count_crossings_as_errors: Option<bool>,
 }
 
 impl LayoutOptionsInput {
@@ -207,6 +215,9 @@ impl LayoutOptionsInput {
             node_edge: self.node_edge.unwrap_or(base.node_edge).max(0.0),
             edge_edge: self.edge_edge.unwrap_or(base.edge_edge).max(0.0),
             include_isolated: self.include_isolated.unwrap_or(base.include_isolated),
+            count_crossings_as_errors: self
+                .count_crossings_as_errors
+                .unwrap_or(base.count_crossings_as_errors),
         }
     }
 }
@@ -972,6 +983,13 @@ impl FlexUmlServer {
         let mut trial = diagram.clone();
         trial.elements[index] = next;
         check_semantics(&trial)?;
+        if changes_geometry && !override_flag {
+            reroute_attached(
+                &mut trial,
+                std::slice::from_ref(&request.id),
+                &LayoutOptions::default(),
+            );
+        }
         if (changes_geometry || changes_parent) && !override_flag {
             let options = LayoutOptions::default();
             let issues = geometry_issues_for(&trial, Some(&request.id), None, &options);
@@ -1071,6 +1089,10 @@ impl FlexUmlServer {
         } else {
             request.order
         };
+        let auto_route = request
+            .waypoints
+            .as_ref()
+            .is_none_or(|points| points.is_empty());
         let waypoints = request
             .waypoints
             .unwrap_or_default()
@@ -1094,6 +1116,13 @@ impl FlexUmlServer {
         trial.relationships.push(relationship);
         check_semantics(&trial)?;
         let options = LayoutOptions::default();
+        if auto_route {
+            if let Some(points) = route_relationship(&trial, &id, None, &options) {
+                if let Some(rel) = trial.relationships.iter_mut().find(|rel| rel.id == id) {
+                    rel.waypoints = points;
+                }
+            }
+        }
         let issues = geometry_issues_for(&trial, None, Some(&id), &options);
         if !issues.is_empty() && !request.r#override.unwrap_or(false) {
             return Err(format_geometry_issues(&issues));

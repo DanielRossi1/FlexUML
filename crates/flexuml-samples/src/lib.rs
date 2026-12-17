@@ -1,7 +1,10 @@
 //! Curated sample diagrams for all 14 UML 2.5 diagram kinds.
 //! Used by the welcome screen ("Open example"), the CLI and tests.
 
-use flexuml_domain::{Diagram, DiagramKind, Element, Relationship};
+use flexuml_domain::{
+    auto_layout, auto_size, check_layout, reroute_relationships, AutoSizeOptions, Diagram,
+    DiagramKind, Element, LayoutDirection, LayoutOptions, Relationship,
+};
 
 fn el(id: &str, kind: &str, name: &str, x: f64, y: f64) -> Element {
     Element::with_catalog_size(id, kind, name, x, y)
@@ -19,7 +22,50 @@ pub fn sample_id(kind: DiagramKind) -> String {
     format!("sample-{}", kind.id())
 }
 
+/// Sample diagram with every relationship routed around the elements, so the
+/// exported examples carry the same waypoints the editor would store.
 pub fn sample_diagram(kind: DiagramKind) -> Diagram {
+    let mut diagram = build_sample(kind);
+    let options = LayoutOptions::default();
+    let element_ids: Vec<String> = diagram.elements.iter().map(|el| el.id.clone()).collect();
+    auto_size(&mut diagram, &element_ids, &AutoSizeOptions::default());
+    let ids: Vec<String> = diagram
+        .relationships
+        .iter()
+        .map(|rel| rel.id.clone())
+        .collect();
+    reroute_relationships(&mut diagram, &ids, &options);
+    // Hand-placed samples whose relationship labels collide with elements or
+    // each other fall back to the automatic layout, which reserves label room.
+    let blocking = check_layout(&diagram, &options)
+        .iter()
+        .any(|issue| issue.kind.is_geometric() && issue.kind.is_blocking(&options));
+    let has_label_issue = check_layout(&diagram, &options).iter().any(|issue| {
+        matches!(
+            issue.kind,
+            flexuml_domain::LayoutIssueKind::LabelOverlap
+                | flexuml_domain::LayoutIssueKind::LabelOverNode
+                | flexuml_domain::LayoutIssueKind::TextTruncated
+        )
+    });
+    if blocking || has_label_issue {
+        let laid = auto_layout(&diagram, &options, LayoutDirection::LeftToRight);
+        if check_layout(&laid, &options)
+            .iter()
+            .filter(|issue| issue.kind.is_blocking(&options))
+            .count()
+            < check_layout(&diagram, &options)
+                .iter()
+                .filter(|issue| issue.kind.is_blocking(&options))
+                .count()
+        {
+            diagram = laid;
+        }
+    }
+    diagram
+}
+
+fn build_sample(kind: DiagramKind) -> Diagram {
     match kind {
         DiagramKind::Class => class_sample(),
         DiagramKind::Object => object_sample(),
@@ -1002,6 +1048,7 @@ mod tests {
                 let issues: Vec<_> = check_layout(&laid, &LayoutOptions::default())
                     .into_iter()
                     .filter(|issue| issue.kind.is_geometric())
+                    .filter(|issue| issue.kind.is_blocking(&LayoutOptions::default()))
                     .collect();
                 assert!(
                     issues.is_empty(),
@@ -1010,6 +1057,43 @@ mod tests {
                     direction
                 );
             }
+        }
+    }
+
+    #[test]
+    fn samples_have_no_truncated_text_or_label_conflicts() {
+        use flexuml_domain::{
+            auto_layout, check_layout, LayoutDirection, LayoutIssueKind, LayoutOptions,
+        };
+
+        for diagram in all_samples() {
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::TopToBottom] {
+                let laid = auto_layout(&diagram, &LayoutOptions::default(), direction);
+                let issues: Vec<_> = check_layout(&laid, &LayoutOptions::default())
+                    .into_iter()
+                    .filter(|issue| {
+                        matches!(
+                            issue.kind,
+                            LayoutIssueKind::TextTruncated
+                                | LayoutIssueKind::LabelOverlap
+                                | LayoutIssueKind::LabelOverNode
+                        )
+                    })
+                    .collect();
+                assert!(
+                    issues.is_empty(),
+                    "{:?} ({direction:?}): {issues:?}",
+                    diagram.kind
+                );
+            }
+            let plain = check_layout(&diagram, &LayoutOptions::default());
+            assert!(
+                !plain
+                    .iter()
+                    .any(|i| i.kind == LayoutIssueKind::TextTruncated),
+                "{:?} sample has truncated text",
+                diagram.kind
+            );
         }
     }
 }

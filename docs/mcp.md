@@ -91,9 +91,9 @@ All tools return structured JSON. Errors are returned as tool errors with an exp
 | `save_document` | Save the current or supplied diagram to a FlexUML Markdown file |
 | `apply_markdown` | Parse and apply a full FlexUML Markdown document to the live editor |
 | `add_element` | Add an element to the live diagram. Omitting x/y auto-places it; invalid explicit positions are rejected unless override is true |
-| `update_element` | Update an element by id. Geometry changes to locked elements and guardrail violations require override:true |
+| `update_element` | Update an element by id. Geometry changes to locked elements and guardrail violations require override:true; a move or resize re-routes the attached relationships unless override is true |
 | `remove_element` | Remove an element by id together with its relationships |
-| `add_relationship` | Add a relationship between two elements, with optional label, multiplicities, order, waypoints and props |
+| `add_relationship` | Add a relationship between two elements, with optional label, multiplicities, order, waypoints and props. Without waypoints the route is computed automatically |
 | `update_relationship` | Update a relationship by id, including endpoints, label, order, waypoints and props |
 | `remove_relationship` | Remove a relationship by id |
 | `validate_diagram` | Validate semantic rules and layout guardrails; returns errors, warnings and isolated elements |
@@ -105,7 +105,7 @@ Common parameters:
 - `add_element`: `kind` (required), `id`, `name`, `x`, `y`, `width`, `height`, `stereotype`, `attributes`, `methods`, `color`, `parent`, `locked`, `props`, `override`.
 - `update_element`: `id` (required), any of the element fields, and `override`. An empty `stereotype`, `color` or `parent` clears the field; a provided `props` replaces the whole map.
 - `remove_element`: `id` (required); `override: true` is needed to delete a locked element.
-- `add_relationship`: `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints` (list of `{x, y}`), `props`.
+- `add_relationship`: `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints` (list of `{x, y}`), `props`. Omitting `waypoints` auto-routes the relationship around elements and other relationships.
 - `update_relationship`: `id` (required) and any relationship field. A provided `waypoints` list replaces the route; `[]` returns to automatic routing.
 - `layout_diagram`: `direction` (`left-to-right`, the default, or `top-to-bottom`) and optional `options` with `nodeNode`, `nodeEdge`, `edgeEdge` and `includeIsolated`.
 - `validate_diagram`: optional `options` with the same margin fields.
@@ -118,7 +118,8 @@ Common parameters:
 
 Agents should follow the same rules as the editor (see [uml-support.md](uml-support.md) for the exempt layers):
 
-- Default margins are 24 units between nodes, 16 units between a node and an unrelated edge, and 12 units between parallel edges. Edge crossings are allowed.
+- Default margins are 24 units between nodes, 16 units between a node and an unrelated edge, and 12 units between parallel edges. Edges may not pass through unrelated elements. Crossings are reported as `edge_crossing` warnings and do not block edits or `--strict` checks unless `countCrossingsAsErrors` is set.
+- Relationships are auto-routed. `add_relationship` without `waypoints` picks a route that avoids elements and other edges. Moving or resizing an element re-routes its relationships; `override: true` keeps the current routes. Explicit `waypoints` are used as given when the relationship is created.
 - Background layers (`system_boundary`, `architecture_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`), elements with a `parent`, and `port` elements are exempt from the node spacing checks.
 - Omit `x` and `y` on `add_element` to let FlexUML place the element in a free spot. Explicit positions that break the guardrails are rejected unless you pass `override: true`.
 - Elements with `locked: true` cannot be moved, resized, reparented or deleted unless you pass `override: true`. Auto-layout never moves locked elements.

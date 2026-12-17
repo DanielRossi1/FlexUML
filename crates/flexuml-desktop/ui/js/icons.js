@@ -17,6 +17,7 @@ const ICONS = {
   refresh: `<path ${STROKE} d="M20 11a8 8 0 0 0-14.9-3.5L4 9"/><path ${STROKE} d="M4 4v5h5"/><path ${STROKE} d="M4 13a8 8 0 0 0 14.9 3.5L20 15"/><path ${STROKE} d="M20 20v-5h-5"/>`,
   copy: `<rect ${STROKE} x="9" y="9" width="12" height="12" rx="2"/><path ${STROKE} d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`,
   trash: `<path ${STROKE} d="M4 7h16M9 7V4h6v3M6 7l1 13a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-13"/><path ${STROKE} d="M10 11v6M14 11v6"/>`,
+  sliders: `<path ${STROKE} d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>`,
   close: `<path ${STROKE} d="M6 6l12 12M18 6 6 18"/>`,
   sparkles: `<path ${STROKE} d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path ${STROKE} d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>`,
   download: `<path ${STROKE} d="M12 3v12"/><path ${STROKE} d="m7 10 5 5 5-5"/><path ${STROKE} d="M4 19h16"/>`,

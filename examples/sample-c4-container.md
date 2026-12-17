@@ -15,7 +15,7 @@ elements:
   kind: c4_person
   name: Customer
   x: 40.0
-  y: 150.0
+  y: 110.0
   width: 200.0
   height: 120.0
   attributes:
@@ -30,7 +30,7 @@ elements:
 - id: web
   kind: c4_container
   name: Web Application
-  x: 330.0
+  x: 345.0
   y: 110.0
   width: 240.0
   height: 130.0
@@ -40,7 +40,7 @@ elements:
 - id: api
   kind: c4_container
   name: API Application
-  x: 660.0
+  x: 730.0
   y: 110.0
   width: 250.0
   height: 130.0
@@ -50,8 +50,8 @@ elements:
 - id: db
   kind: c4_database
   name: Orders Database
-  x: 660.0
-  y: 330.0
+  x: 1151.0
+  y: 290.0
   width: 240.0
   height: 120.0
   attributes:
@@ -59,7 +59,7 @@ elements:
 - id: payment
   kind: c4_external_system
   name: Payment Provider
-  x: 1080.0
+  x: 1151.0
   y: 110.0
   width: 240.0
   height: 120.0
@@ -71,6 +71,11 @@ relationships:
   from: person
   to: web
   label: Uses
+  waypoints:
+  - x: 328.0
+    y: 150.0
+  - x: 328.0
+    y: 153.33333333333331
   props:
     technology: HTTPS
 - id: u2
@@ -78,6 +83,9 @@ relationships:
   from: web
   to: api
   label: Calls
+  waypoints:
+  - x: 657.5
+    y: 153.33333333333331
   props:
     technology: JSON/HTTPS
 - id: u3
@@ -85,6 +93,11 @@ relationships:
   from: api
   to: db
   label: Reads/writes
+  waypoints:
+  - x: 1134.0
+    y: 196.66666666666666
+  - x: 1134.0
+    y: 330.0
   props:
     technology: SQL/TCP
 - id: u4
@@ -92,6 +105,11 @@ relationships:
   from: api
   to: payment
   label: Authorizes
+  waypoints:
+  - x: 1148.0
+    y: 153.33333333333331
+  - x: 1148.0
+    y: 150.0
   props:
     technology: HTTPS
 ```

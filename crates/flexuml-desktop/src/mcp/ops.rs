@@ -78,6 +78,7 @@ pub fn geometry_issues_for(
     check_layout(diagram, options)
         .into_iter()
         .filter(|issue| issue.kind != LayoutIssueKind::IsolatedElement)
+        .filter(|issue| issue.kind.is_blocking(options))
         .filter(|issue| {
             let touches_element = element_id
                 .map(|id| issue.elements.iter().any(|entry| entry == id))

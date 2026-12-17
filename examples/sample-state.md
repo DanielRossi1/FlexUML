@@ -94,43 +94,76 @@ relationships:
   kind: transition
   from: start
   to: draft
+  waypoints:
+  - x: 118.5
+    y: 151.0
 - id: t2
   kind: transition
   from: draft
   to: confirmed
   label: confirm [lines > 0]
+  waypoints:
+  - x: 489.0
+    y: 151.0
+  - x: 489.0
+    y: 155.66666666666666
 - id: t3
   kind: transition
   from: confirmed
   to: shipped
   label: ship()
+  waypoints:
+  - x: 770.0
+    y: 155.66666666666666
 - id: t4
   kind: transition
   from: shipped
   to: delivered
   label: deliver()
+  waypoints:
+  - x: 901.6666666666666
+    y: 268.5
 - id: t5
   kind: transition
   from: delivered
   to: end_ok
   label: signed
+  waypoints:
+  - x: 935.0
+    y: 441.0
 - id: t6
   kind: transition
   from: draft
   to: cancelled
   label: cancel
+  waypoints:
+  - x: 216.66666666666666
+    y: 258.5
 - id: t7
   kind: transition
   from: confirmed
   to: cancelled
   label: cancel [unpaid]
+  waypoints:
+  - x: 367.0
+    y: 186.33333333333331
+  - x: 367.0
+    y: 350.6666666666667
 - id: t8
   kind: transition
   from: cancelled
   to: end_ko
+  waypoints:
+  - x: 250.0
+    y: 441.0
 - id: t9
   kind: exception_handler
   from: shipped
   to: cancelled
   label: delivery failed
+  waypoints:
+  - x: 503.0
+    y: 186.33333333333331
+  - x: 503.0
+    y: 350.6666666666667
 ```

@@ -15,7 +15,8 @@ FlexUML is a cross-platform desktop application (Linux, Windows, macOS) for draw
 - **Complete catalog**: 72 elements and 38 relationships, with shapes, defaults, palette entries, and validation generated from a single source of truth in the domain.
 - **Interactive canvas**: drag from the palette or onto the canvas, move and resize elements, connect via ports or click-click, pan and zoom, fit to view, contextual inspector, undo/redo, duplicate, and delete.
 - **Editable routes**: relationships can be re-routed by hand. Drag the small handle at a segment midpoint to add a bend, drag a bend to move it, and double-click a bend to remove it. **Reset route** returns the connector to automatic routing.
-- **Layout guardrails**: nodes keep at least 24 units from each other, relationships keep 16 units from unrelated nodes and 12 units from other relationships (crossings are allowed). Containers, background layers, children, and ports are exempt. New elements are placed in a free spot, and an **auto-layout** arranges the diagram left-to-right or top-to-bottom. Hold `Alt` while dragging to bypass the guardrails.
+- **Layout guardrails**: nodes keep at least 24 units from each other, relationships are routed automatically around unrelated nodes and away from other relationships, keep 16 units from unrelated nodes and 12 units from other relationships, and may cross each other (crossings are reported as warnings). Containers, background layers, children, and ports are exempt. New elements are placed in a free spot, and an **auto-layout** arranges the diagram left-to-right or top-to-bottom. Hold `Alt` while dragging to bypass the guardrails.
+- **Smart routing**: with the layout constraints setting on (the default), arrows are re-routed when you move or resize a node, when you drop a bend, and when you create a relationship, so they avoid unrelated elements and do not run along each other. Crossings and near-misses are listed in the warnings panel. Turn the setting off to keep every bend exactly where you put it.
 - **Locks**: an element can be **locked** to protect its position from moves, resizes, deletion, and auto-layout.
 - **Layout warnings**: the toolbar's warnings button opens a panel listing the current layout issues, with a count badge.
 - **Two-way Markdown**: YAML front matter, a free-form Markdown description, and a ```` ```flexuml ```` block containing the full model (elements, relationships, positions, styles, locks, waypoints, and properties). Edit the file by hand or in the inspector's **Markdown** tab.
@@ -104,6 +105,15 @@ Because the snap uses strict confinement, it can read and write files in your ho
 | AI / MCP server | **AI / MCP** button in the toolbar: enable or disable the server, change the port, copy or regenerate the token, copy the client config, and copy the agent guide |
 | Pan the canvas | Drag the empty background, use `Space` + drag, or use the middle mouse button |
 | Zoom | `Ctrl` + wheel, `−` / `+` buttons, or `Ctrl+0` to fit the view |
+
+### Settings
+
+The gear button in the toolbar opens the settings. They are saved on this device.
+
+| Setting | Default | Effect |
+|---|---|---|
+| Layout constraints & smart routing | On | Nodes must keep their spacing and arrows are routed around elements and away from each other whenever you move a node, drop a bend, or create a relationship. **Reset route** asks the router for a fresh route. When off, there are no guardrails and no re-routing: bends stay exactly where you put them. |
+| Treat arrow crossings as errors | Off | Crossings are always listed as information. Turning this on counts them in the warning badge and in `validate --strict`. |
 
 ### Keyboard Shortcuts
 
@@ -197,9 +207,10 @@ After `cargo build --release -p flexuml-cli` the binary is `target/release/flexu
 | `help` | Print the usage text. |
 | `catalog [--out <file>]` | Export the UML and C4/DAG/DFD/graph catalog as JSON. |
 | `new <kind> [--title <title>] [-o <file>] [--sample] [--force]` | Create a new diagram (default file name `<kind>.md`), or a complete example with `--sample`. Refuses to overwrite an existing file unless `--force` is given. |
-| `validate <file.md> [--strict] [--json] [--no-isolated]` | Check semantic rules and layout guardrails. Exits with an error on semantic errors; with `--strict` it also fails on layout warnings. `--json` prints a machine-readable report. `--no-isolated` (alias `--ignore-isolated`) does not report elements without relationships. |
-| `check <file.md> [--strict] [--json] [--no-isolated]` | Same checks as `validate`, intended for scripts and CI. |
+| `validate <file.md> [--strict] [--json] [--no-isolated] [--count-crossings]` | Check semantic rules and layout guardrails. Exits with an error on semantic errors; with `--strict` it also fails on layout warnings. `--json` prints a machine-readable report. `--no-isolated` (alias `--ignore-isolated`) does not report elements without relationships. Edge crossings are warnings and only fail `--strict` when `--count-crossings` is passed. |
+| `check <file.md> [--strict] [--json] [--no-isolated] [--count-crossings]` | Same checks as `validate`, intended for scripts and CI. |
 | `layout <file.md> [--apply] [--direction <lr\|tb>] [--json]` | Run the deterministic auto-layout (`lr` by default) and print the resulting Markdown; `--apply` writes it back to the file and lists any remaining layout issues. `--json` prints a report instead. |
+| `route <file.md> [--apply] [--json]` | Re-route every relationship around unrelated elements and away from the other relationships, keeping element positions. `--apply` writes the result back and lists any remaining layout issues. |
 | `export <file.md> --format <mermaid\|plantuml\|svg\|png> [-o <file>]` | Export to stdout (Mermaid, PlantUML, SVG), or to a file with `-o`. PNG is binary and needs `-o`. Mermaid is the default format. |
 | `examples <directory> [--force]` | Write the 21 built-in examples as Markdown files. Refuses to overwrite existing example files unless `--force` is given. |
 

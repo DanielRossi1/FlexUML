@@ -31,7 +31,7 @@ The dependency rule is strict: **compile-time arrows always point inward** (doma
 
 | Crate | Role | Dependencies | Contents |
 | --- | --- | --- | --- |
-| `flexuml-domain` | **Core** | none | `DiagramKind` (21 kinds), catalog (`ELEMENT_SPECS` 72 elements, `RELATIONSHIP_SPECS` 38 relationships, `DIAGRAM_SPECS`), `Diagram`/`Element`/`Relationship` model with builders, `validate()`, and `layout.rs` (layout guardrails, orthogonal routing, deterministic `auto_layout`, `find_free_position`). |
+| `flexuml-domain` | **Core** | none | `DiagramKind` (21 kinds), catalog (`ELEMENT_SPECS` 72 elements, `RELATIONSHIP_SPECS` 38 relationships, `DIAGRAM_SPECS`), `Diagram`/`Element`/`Relationship` model with builders, `validate()`, and `layout.rs` (layout guardrails, obstacle-aware orthogonal routing, deterministic `auto_layout`, `find_free_position`). |
 | `flexuml-application` | **Application** | `flexuml-domain` | Ports (`DiagramUseCases`, `MarkdownCodec`, `DocumentStore`, `DiagramExporter`), errors (`AppError`), `ExportFormat` (`Mermaid`, `PlantUml`, `Svg`, `Png`), `DiagramService`. |
 | `flexuml-markdown` | Driven adapter | `flexuml-application`, `flexuml-domain`, `serde`, `serde_yaml` | Canonical FlexUML Markdown codec (`FlexMarkdownCodec`), tolerant decoder, lossless round-trip of `locked`, `waypoints` and `props`. |
 | `flexuml-storage` | Driven adapter | `flexuml-application` | `FileDocumentStore`: filesystem read/write (text and binary) and parent directory creation. |

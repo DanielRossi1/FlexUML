@@ -71,11 +71,19 @@ relationships:
   from: idea
   to: draft
   label: creates
+  waypoints:
+  - x: 293.0
+    y: 253.33333333333331
+  - x: 293.0
+    y: 150.0
 - id: g2
   kind: graph_edge
   from: draft
   to: review
   label: review
+  waypoints:
+  - x: 370.0
+    y: 250.0
   props:
     style: dashed
 - id: g3
@@ -83,14 +91,27 @@ relationships:
   from: review
   to: archive
   label: publish
+  waypoints:
+  - x: 583.0
+    y: 363.3333333333333
+  - x: 583.0
+    y: 360.0
 - id: g4
   kind: graph_link
   from: draft
   to: publish
   label: shares
+  waypoints:
+  - x: 545.0
+    y: 120.0
 - id: g5
   kind: graph_link
   from: publish
   to: archive
   label: syncs
+  waypoints:
+  - x: 663.3333333333334
+    y: 320.0
+  - x: 660.0
+    y: 320.0
 ```

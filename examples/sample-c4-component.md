@@ -30,7 +30,7 @@ elements:
 - id: service
   kind: c4_component
   name: Order Service
-  x: 420.0
+  x: 478.0
   y: 120.0
   width: 230.0
   height: 120.0
@@ -39,7 +39,7 @@ elements:
 - id: repo
   kind: c4_component
   name: Order Repository
-  x: 750.0
+  x: 894.0
   y: 120.0
   width: 230.0
   height: 120.0
@@ -48,8 +48,8 @@ elements:
 - id: payment
   kind: c4_external_system
   name: Payment Provider
-  x: 90.0
-  y: 380.0
+  x: 894.0
+  y: 300.0
   width: 230.0
   height: 120.0
   attributes:
@@ -57,8 +57,8 @@ elements:
 - id: db
   kind: c4_database
   name: Orders Database
-  x: 420.0
-  y: 380.0
+  x: 1269.0
+  y: 120.0
   width: 230.0
   height: 120.0
   attributes:
@@ -69,6 +69,9 @@ relationships:
   from: controller
   to: service
   label: Invokes
+  waypoints:
+  - x: 399.0
+    y: 160.0
   props:
     technology: in-process
 - id: u2
@@ -76,6 +79,9 @@ relationships:
   from: service
   to: repo
   label: Persists via
+  waypoints:
+  - x: 801.0
+    y: 160.0
   props:
     technology: interface
 - id: u3
@@ -83,6 +89,9 @@ relationships:
   from: repo
   to: db
   label: Reads/writes
+  waypoints:
+  - x: 1196.5
+    y: 160.0
   props:
     technology: SQL
 - id: u4
@@ -90,6 +99,11 @@ relationships:
   from: service
   to: payment
   label: Authorizes
+  waypoints:
+  - x: 877.0
+    y: 200.0
+  - x: 877.0
+    y: 340.0
   props:
     technology: REST
 ```

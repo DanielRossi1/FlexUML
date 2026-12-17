@@ -71,18 +71,36 @@ relationships:
   from: orders
   to: service
   label: Delegates
+  waypoints:
+  - x: 343.0
+    y: 240.0
+  - x: 343.0
+    y: 363.3333333333333
 - id: u2
   kind: dependency
   from: service
   to: order
   label: creates
+  waypoints:
+  - x: 436.66666666666663
+    y: 270.0
 - id: u3
   kind: realization
   from: service
   to: repo
+  waypoints:
+  - x: 683.0
+    y: 363.3333333333333
+  - x: 683.0
+    y: 170.0
 - id: u4
   kind: association
   from: order
   to: status
   label: has
+  waypoints:
+  - x: 669.0
+    y: 176.66666666666666
+  - x: 669.0
+    y: 380.0
 ```
