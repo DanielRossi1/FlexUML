@@ -36,10 +36,14 @@ jobs:
           name: snap-amd64
           path: dist
 
+      - name: Locate snap file
+        id: locate
+        run: echo "snap=$(ls dist/flexuml_*_amd64.snap | head -n1)" >> "$GITHUB_OUTPUT"
+
       - name: Publish to Snap Store (edge)
         uses: snapcore/action-publish@v1
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         with:
-          snap: dist/flexuml_*_amd64.snap
+          snap: ${{ steps.locate.outputs.snap }}
           release: edge
