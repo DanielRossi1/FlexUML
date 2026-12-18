@@ -1,6 +1,7 @@
 name: flexuml
 adopt-info: flexuml
 title: FlexUML
+icon: snap/local/flexuml.png
 summary: UML 2.5 and architecture diagrams in Markdown
 description: |
   FlexUML is a cross-platform desktop editor for 21 diagram types: the 14 UML 2.5

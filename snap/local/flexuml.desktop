@@ -4,6 +4,6 @@ Name=FlexUML
 GenericName=UML Editor
 Comment=UML 2.5 and architecture diagrams in Markdown
 Exec=flexuml-desktop
-Icon=flexuml
+Icon=${SNAP}/share/icons/hicolor/256x256/apps/flexuml.png
 Terminal=false
 Categories=Development;Graphics;
