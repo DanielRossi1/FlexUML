@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use flexuml_domain::{
-    find_element, find_relationship, Diagram, DiagramKind, Element, LayoutIssue, LayoutOptions,
-    Point, Relationship, DIAGRAM_SPECS,
+    find_element, find_relationship, Diagram, DiagramKind, DiagramMeta, Element, LayoutIssue,
+    LayoutOptions, Point, Relationship, DIAGRAM_SPECS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,11 @@ pub struct ElementDto {
     pub id: String,
     pub kind: String,
     pub name: String,
+    /// Multi-line note body (empty: the name is shown).
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub is_abstract: bool,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -64,6 +69,11 @@ pub struct RelationshipDto {
     #[serde(default)]
     pub waypoints: Vec<PointDto>,
     #[serde(default)]
+    pub color: Option<String>,
+    /// `thin`, `normal` or `bold`; absent means automatic (thin inside one container).
+    #[serde(default)]
+    pub line_weight: Option<String>,
+    #[serde(default)]
     pub props: BTreeMap<String, String>,
 }
 
@@ -76,9 +86,67 @@ pub struct DiagramDto {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub meta: MetaDto,
+    #[serde(default)]
     pub elements: Vec<ElementDto>,
     #[serde(default)]
     pub relationships: Vec<RelationshipDto>,
+}
+
+/// Front matter metadata and export decoration switches.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MetaDto {
+    pub subtitle: String,
+    pub project: String,
+    pub author: String,
+    pub organization: String,
+    pub version: String,
+    pub status: String,
+    pub date: String,
+    pub frame: bool,
+    pub show_title: bool,
+    pub title_block: bool,
+}
+
+impl Default for MetaDto {
+    fn default() -> Self {
+        DiagramMeta::default().into()
+    }
+}
+
+impl From<DiagramMeta> for MetaDto {
+    fn from(meta: DiagramMeta) -> Self {
+        Self {
+            subtitle: meta.subtitle,
+            project: meta.project,
+            author: meta.author,
+            organization: meta.organization,
+            version: meta.version,
+            status: meta.status,
+            date: meta.date,
+            frame: meta.frame,
+            show_title: meta.show_title,
+            title_block: meta.title_block,
+        }
+    }
+}
+
+impl From<MetaDto> for DiagramMeta {
+    fn from(meta: MetaDto) -> Self {
+        Self {
+            subtitle: meta.subtitle,
+            project: meta.project,
+            author: meta.author,
+            organization: meta.organization,
+            version: meta.version,
+            status: meta.status,
+            date: meta.date,
+            frame: meta.frame,
+            show_title: meta.show_title,
+            title_block: meta.title_block,
+        }
+    }
 }
 
 impl DiagramDto {
@@ -90,6 +158,7 @@ impl DiagramDto {
             title: self.title,
             kind,
             description: self.description,
+            meta: self.meta.into(),
             elements: self
                 .elements
                 .into_iter()
@@ -97,6 +166,8 @@ impl DiagramDto {
                     id: element.id,
                     kind: element.kind.as_str().into(),
                     name: element.name,
+                    text: element.text,
+                    is_abstract: element.is_abstract,
                     x: element.x,
                     y: element.y,
                     width: element.width,
@@ -113,7 +184,19 @@ impl DiagramDto {
             relationships: self
                 .relationships
                 .into_iter()
-                .map(|relationship| Relationship {
+                .map(|relationship| {
+                    let line_weight = match relationship.line_weight.as_deref() {
+                        None | Some("") => None,
+                        Some(text) => Some(flexuml_domain::LineWeight::parse(text).ok_or_else(
+                            || {
+                                format!(
+                                    "unknown lineWeight `{text}` on relationship `{}` (use thin, normal or bold)",
+                                    relationship.id
+                                )
+                            },
+                        )?),
+                    };
+                    Ok(Relationship {
                     id: relationship.id,
                     kind: relationship.kind.as_str().into(),
                     from: relationship.from,
@@ -128,9 +211,12 @@ impl DiagramDto {
                         .into_iter()
                         .map(|point| Point::new(point.x, point.y))
                         .collect(),
+                    color: relationship.color,
+                    line_weight,
                     props: relationship.props,
+                    })
                 })
-                .collect(),
+                .collect::<Result<Vec<_>, String>>()?,
         })
     }
 }
@@ -142,6 +228,7 @@ impl From<&Diagram> for DiagramDto {
             title: diagram.title.clone(),
             kind: diagram.kind.id().to_owned(),
             description: diagram.description.clone(),
+            meta: diagram.meta.clone().into(),
             elements: diagram
                 .elements
                 .iter()
@@ -149,6 +236,8 @@ impl From<&Diagram> for DiagramDto {
                     id: element.id.clone(),
                     kind: element.kind.as_str().to_owned(),
                     name: element.name.clone(),
+                    text: element.text.clone(),
+                    is_abstract: element.is_abstract,
                     x: element.x,
                     y: element.y,
                     width: element.width,
@@ -183,6 +272,8 @@ impl From<&Diagram> for DiagramDto {
                             y: point.y,
                         })
                         .collect(),
+                    color: relationship.color.clone(),
+                    line_weight: relationship.line_weight.map(|w| w.as_str().to_owned()),
                     props: relationship.props.clone(),
                 })
                 .collect(),
@@ -200,6 +291,7 @@ pub struct ElementSpecDto {
     pub height: f64,
     pub compartments: bool,
     pub back_layer: bool,
+    pub has_text: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,11 +316,45 @@ pub struct DiagramCatalogDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PaletteDto {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub colors: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CatalogDto {
     pub format: u32,
     pub diagrams: Vec<DiagramCatalogDto>,
+    pub palettes: Vec<PaletteDto>,
     pub element_count: usize,
     pub relationship_count: usize,
+}
+
+pub fn palette_dtos() -> Vec<PaletteDto> {
+    flexuml_domain::PALETTES
+        .iter()
+        .map(|palette| PaletteDto {
+            id: palette.id,
+            label: palette.label,
+            colors: palette.colors.to_vec(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteAssignmentDto {
+    pub element_id: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaletteResultDto {
+    pub diagram: DiagramDto,
+    pub assignments: Vec<PaletteAssignmentDto>,
 }
 
 pub fn build_catalog() -> CatalogDto {
@@ -251,6 +377,7 @@ pub fn build_catalog() -> CatalogDto {
                     height: element.height,
                     compartments: element.compartments,
                     back_layer: element.back_layer,
+                    has_text: element.has_text,
                 })
                 .collect(),
             relationships: spec
@@ -269,6 +396,7 @@ pub fn build_catalog() -> CatalogDto {
     CatalogDto {
         format: 1,
         diagrams,
+        palettes: palette_dtos(),
         element_count: flexuml_domain::all_elements().len(),
         relationship_count: flexuml_domain::all_relationships().len(),
     }
@@ -305,9 +433,9 @@ fn default_true() -> bool {
 impl Default for LayoutOptionsDto {
     fn default() -> Self {
         Self {
-            node_node: 24.0,
-            node_edge: 16.0,
-            edge_edge: 12.0,
+            node_node: flexuml_domain::layout::DEFAULT_NODE_NODE,
+            node_edge: flexuml_domain::layout::DEFAULT_NODE_EDGE,
+            edge_edge: flexuml_domain::layout::DEFAULT_EDGE_EDGE,
             include_isolated: true,
             count_crossings_as_errors: false,
         }

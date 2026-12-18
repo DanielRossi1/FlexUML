@@ -1,12 +1,16 @@
 //! Driven adapter: exports diagrams to Mermaid and PlantUML.
 
+mod decor;
 mod mermaid;
 mod plantuml;
 mod svg;
 mod util;
 
-use flexuml_application::{AppError, DiagramExporter, ExportFormat};
+use flexuml_application::{AppError, DiagramExporter, ExportFormat, ExportOptions};
+
+pub use decor::{export_options, frame_abbreviation, iso_from_unix, today_iso, DecorSwitches};
 use flexuml_domain::Diagram;
+pub(crate) use svg::{esc as svg_esc, num as svg_num};
 
 /// Composite exporter adapter implementing the [`DiagramExporter`] port.
 #[derive(Debug, Default, Clone, Copy)]
@@ -29,8 +33,22 @@ impl CompositeExporter {
         svg::export(diagram)
     }
 
+    /// SVG with the frame, title and title block resolved from `options`.
+    pub fn export_svg_with(&self, diagram: &Diagram, options: &ExportOptions) -> String {
+        svg::export_with(diagram, options)
+    }
+
     pub fn export_png(&self, diagram: &Diagram, scale: f32) -> Result<Vec<u8>, String> {
-        svg::render_png(diagram, scale)
+        svg::render_png(diagram, scale, &ExportOptions::default())
+    }
+
+    pub fn export_png_with(
+        &self,
+        diagram: &Diagram,
+        scale: f32,
+        options: &ExportOptions,
+    ) -> Result<Vec<u8>, String> {
+        svg::render_png(diagram, scale, options)
     }
 }
 
@@ -46,6 +64,25 @@ impl DiagramExporter for CompositeExporter {
                 ))
             }
         })
+    }
+
+    fn export_bytes_with(
+        &self,
+        diagram: &Diagram,
+        format: ExportFormat,
+        options: &ExportOptions,
+    ) -> Result<Vec<u8>, AppError> {
+        match format {
+            ExportFormat::Svg => Ok(self.export_svg_with(diagram, options).into_bytes()),
+            ExportFormat::Png => self
+                .export_png_with(
+                    diagram,
+                    options.scale.unwrap_or(2.0).clamp(0.5, 8.0),
+                    options,
+                )
+                .map_err(|message| AppError::Export(format!("PNG export failed: {message}"))),
+            other => self.export(diagram, other).map(String::into_bytes),
+        }
     }
 
     fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {

@@ -72,9 +72,9 @@ relationships:
   to: draft
   label: creates
   waypoints:
-  - x: 293.0
+  - x: 285.0
     y: 253.33333333333331
-  - x: 293.0
+  - x: 285.0
     y: 150.0
 - id: g2
   kind: graph_edge
@@ -92,10 +92,8 @@ relationships:
   to: archive
   label: publish
   waypoints:
-  - x: 583.0
-    y: 363.3333333333333
-  - x: 583.0
-    y: 360.0
+  - x: 545.0
+    y: 349.0
 - id: g4
   kind: graph_link
   from: draft
@@ -103,15 +101,13 @@ relationships:
   label: shares
   waypoints:
   - x: 545.0
-    y: 120.0
+    y: 109.0
 - id: g5
   kind: graph_link
   from: publish
   to: archive
   label: syncs
   waypoints:
-  - x: 663.3333333333334
-    y: 320.0
-  - x: 660.0
-    y: 320.0
+  - x: 664.0
+    y: 255.0
 ```

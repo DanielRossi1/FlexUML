@@ -6,9 +6,11 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
-use flexuml_application::{DiagramUseCases, ExportFormat, ImportFormat};
+use flexuml_application::{DiagramUseCases, ExportFormat, ExportOptions, ImportFormat};
 use flexuml_domain::{check_layout, DiagramKind, LayoutDirection, LayoutOptions};
+use flexuml_export::DecorSwitches;
 use flexuml_samples::sample_diagram;
+use flexuml_storage::AppSettings;
 use serde_json::Value;
 use tauri::State;
 
@@ -19,10 +21,50 @@ use crate::dto::{
 };
 use crate::mcp::ops::{run_auto_layout, validation_report};
 use crate::mcp::{BridgeResponse, McpManager, McpStatusDto};
+use crate::settings::SettingsState;
 
 pub struct AppState {
     pub service: Arc<dyn DiagramUseCases>,
     pub mcp: Arc<McpManager>,
+    pub settings: Arc<SettingsState>,
+}
+
+/// Per-export decoration choices sent by the UI.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExportOptionsDto {
+    pub frame: Option<bool>,
+    pub show_title: Option<bool>,
+    pub title_block: Option<bool>,
+    /// Path of the open document (only its file name and date are used).
+    pub source_path: Option<String>,
+    /// PNG scale factor.
+    pub scale: Option<f32>,
+}
+
+fn resolve_options(state: &AppState, options: Option<ExportOptionsDto>) -> ExportOptions {
+    let options = options.unwrap_or_default();
+    let mut resolved = state.settings.export_options(
+        options.source_path.as_deref(),
+        DecorSwitches {
+            frame: options.frame,
+            title: options.show_title,
+            title_block: options.title_block,
+        },
+    );
+    resolved.scale = options.scale;
+    resolved
+}
+
+#[tauri::command]
+pub fn settings_get(state: State<'_, AppState>) -> AppSettings {
+    state.settings.get()
+}
+
+#[tauri::command]
+pub fn settings_save(state: State<'_, AppState>, settings: Value) -> Result<AppSettings, String> {
+    let incoming = AppSettings::from_json(&settings.to_string());
+    state.settings.save_from_ui(incoming)
 }
 
 fn modified_ms(path: &str) -> Option<u64> {
@@ -187,14 +229,17 @@ pub fn export_diagram(
     state: State<'_, AppState>,
     diagram: DiagramDto,
     format: String,
+    options: Option<ExportOptionsDto>,
 ) -> Result<String, String> {
     let diagram = diagram.into_domain()?;
     let format = ExportFormat::from_id(&format)
         .ok_or_else(|| format!("unknown export format `{format}`"))?;
-    state
+    let options = resolve_options(&state, options);
+    let bytes = state
         .service
-        .export(&diagram, format)
-        .map_err(|error| error.to_string())
+        .export_bytes_with(&diagram, format, &options)
+        .map_err(|error| error.to_string())?;
+    String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -202,13 +247,15 @@ pub fn export_diagram_bytes(
     state: State<'_, AppState>,
     diagram: DiagramDto,
     format: String,
+    options: Option<ExportOptionsDto>,
 ) -> Result<ExportedBytesDto, String> {
     let diagram = diagram.into_domain()?;
     let format = ExportFormat::from_id(&format)
         .ok_or_else(|| format!("unknown export format `{format}`"))?;
+    let options = resolve_options(&state, options);
     let bytes = state
         .service
-        .export_bytes(&diagram, format)
+        .export_bytes_with(&diagram, format, &options)
         .map_err(|error| error.to_string())?;
     let mime_type = match format {
         ExportFormat::Png => "image/png",
@@ -229,23 +276,16 @@ pub fn save_export_file(
     path: String,
     diagram: DiagramDto,
     format: String,
+    options: Option<ExportOptionsDto>,
 ) -> Result<String, String> {
     let diagram = diagram.into_domain()?;
     let format = ExportFormat::from_id(&format)
         .ok_or_else(|| format!("unknown export format `{format}`"))?;
-    let saved = if format.is_binary() {
-        state
-            .service
-            .save_export_bytes(&path, &diagram, format)
-            .map_err(|error| error.to_string())?
-    } else {
-        state
-            .service
-            .save_export(&path, &diagram, format)
-            .map_err(|error| error.to_string())?
-            .location
-    };
-    Ok(saved)
+    let options = resolve_options(&state, options);
+    state
+        .service
+        .save_export_with(&path, &diagram, format, &options)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -275,6 +315,26 @@ pub fn validate_diagram(
         .map(|value| LayoutOptions::from(&value))
         .unwrap_or_default();
     Ok(validation_report(&diagram, &resolved))
+}
+
+#[tauri::command]
+pub fn apply_palette_command(
+    diagram: DiagramDto,
+    palette: String,
+    overwrite: Option<bool>,
+) -> Result<crate::dto::PaletteResultDto, String> {
+    let mut diagram = diagram.into_domain()?;
+    let plan = flexuml_domain::apply_palette(&mut diagram, &palette, overwrite.unwrap_or(false))?;
+    Ok(crate::dto::PaletteResultDto {
+        diagram: DiagramDto::from(&diagram),
+        assignments: plan
+            .into_iter()
+            .map(|a| crate::dto::PaletteAssignmentDto {
+                element_id: a.element_id,
+                color: a.color,
+            })
+            .collect(),
+    })
 }
 
 #[tauri::command]

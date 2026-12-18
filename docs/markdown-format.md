@@ -63,7 +63,17 @@ Delimited by two `---` lines at the beginning of the file (after an optional BOM
 | `type` | yes | Diagram type: one of the 21 ids listed in [uml-support.md](uml-support.md#summary) (for example `class`, `sequence`, `c4-context`, `dag`, `dfd`, `graph`). |
 | `title` | yes | Diagram title (string, may be empty in the file; the domain requires it to be non-empty). |
 
-Additional front matter fields are ignored, so you can annotate the document with your own metadata.
+Optional metadata and export switches (all omitted from the file when empty or at their default):
+
+| Field | Description |
+| --- | --- |
+| `subtitle` | Second line under the centred title in SVG/PNG exports. |
+| `project`, `author`, `organization`, `version`, `status`, `date` | Rows of the title block. Plain scalars need no quotes (`version: 1.2`, `date: 2026-01-31`). Empty rows are not drawn. |
+| `frame` | `false` hides the UML 2.5 frame and its name tag (`cmp Name`, `class Name`, `sd Name`, ...). Default `true`. |
+| `showTitle` | `false` hides the centred title. Default `true`. |
+| `titleBlock` | `false` hides the title block at the bottom right. Default `true`. |
+
+The title block also shows the file name, the file modification date (or the date of export) when `date` is empty, and the FlexUML version. Author, organization and project fall back to the profile saved in the app settings when the diagram leaves them empty; the profile is never written into the file. Other unknown front matter fields are ignored, so you can annotate the document with your own metadata.
 
 ### 2. Markdown Body
 
@@ -90,15 +100,32 @@ It is a fenced code block whose language starts with `flexuml` (```` ```flexuml 
 | `id` | yes | string | Unique identifier within the diagram. |
 | `kind` | yes | string | UML element type (e.g. `class`, `state`, `lifeline`). Must be allowed by the diagram type. |
 | `name` | yes | string | Displayed text. May be `""` for textless nodes (pseudostates, fork/join). |
+| `text` | no | string | Multi-line body of a `note` (a YAML block scalar, wrapped at word boundaries when drawn). When empty the note shows its `name` (old files keep working). The note is sized from the wrapped text, at most 280 units wide. |
 | `x`, `y` | yes | number | Position in world coordinates (top-left corner). |
 | `width`, `height` | yes | number | Dimensions (minimum 8). |
 | `stereotype` | no | string | Stereotype displayed as `«...»`. |
-| `attributes` | no | list of strings | Attributes / enum values / object slots / internal notes, one item per line. |
+| `abstract` | no | boolean | `true` marks an abstract classifier: its name is drawn in italic. Default `false`. The kind `abstract_class`, the stereotype `abstract` and the older `props: {abstract: 'true'}` have the same effect. |
+| `attributes` | no | list of strings | Attributes / enum values / object slots / internal notes, one item per line. On `component` and `c4_component` elements they form a details compartment under the name (see below). |
 | `methods` | no | list of strings | Methods / operations. |
-| `color` | no | string | Hex color (e.g. `#6366f1`). |
+| `color` | no | string | Hex color (e.g. `#6366f1`). Children (`parent`) without a color inherit it when rendered (not written to the file). |
 | `parent` | no | string | `id` of a container element (boundary, partition, composite state, fragment, timing lane, C4 boundary, graph group). |
 | `locked` | no | boolean | `true` protects the element from moves, resizes, reparenting, deletion and auto-layout. Default `false`. |
 | `props` | no | string→string map | Element-specific properties (e.g. `operator: alt` for a `fragment`). See [Element-Specific Properties](#element-specific-properties-props). |
+
+**Component details.** A `component` (and `c4_component`) with `attributes` shows a details compartment: the name moves to the top of the body, a separator line follows, then one line per attribute (for example a source path or an owner). Without `attributes` the component is drawn as before. Each attribute line is cut with `…` when it does not fit the element width. The height must hold the lines: the minimum is 79 units for one attribute and grows by 15 per extra line (plus 12 when a `stereotype` is set). Provided and required interfaces print their `name` as a label under the circle, wrapped to at most 3 lines.
+
+```yaml
+- id: billing
+  kind: component
+  name: Billing service
+  x: 120.0
+  y: 80.0
+  width: 230.0
+  height: 140.0
+  attributes:
+  - src/billing/invoice.rs
+  - owner: payments
+```
 
 #### Relationships
 
@@ -114,7 +141,15 @@ It is a fenced code block whose language starts with `flexuml` (```` ```flexuml 
 | `stereotype` | no | string | Relationship stereotype. |
 | `order` | no | integer ≥ 0 | Sequential order for messages (sequence, communication) and flows. |
 | `waypoints` | no | list of `{x, y}` | User-edited route points for the connector. Empty means automatic routing. |
+| `line_weight` | no | string | `thin`, `normal` or `bold`: stroke width of the line (arrowheads scale with it). Written only when set; unset means automatic: `thin` when both ends sit in the same top-level container, `normal` otherwise. The JSON/MCP field is `lineWeight`. |
+| `color` | no | string | Hex line color (e.g. `#d97706`): line, arrowhead and label. Without it the relationship uses the effective color of its source element when rendered; nothing is written to the file. |
 | `props` | no | string→string map | Additional properties (e.g. `protocol`, `direction`, `guard`, `branch`). |
+
+#### Colours and abstraction notation
+
+Colour inheritance is a render-time rule (SVG export and canvas): an element without `color` uses the colour of its nearest ancestor (`parent` chain) that has one, and a relationship without `color` uses the effective colour of its source element. Colours set explicitly always win. `flexuml palette <file.md> --name <default|pastel|vivid|colorblind> [--overwrite] [--apply]` (and the GUI palette picker, and the MCP `apply_palette` tool) writes `color` on the top-level containers and on packages nested inside other elements (a lighter or darker shade of the parent's colour, still at least 3:1 on both canvases); every palette colour keeps at least 3:1 contrast on both the light and the dark canvas. Palettes have 8 base colours; with more top-level containers the palette generates further distinct colours (same base hues, shifted hue and lightness, deterministic), so 20 containers get 20 different colours.
+
+UML 2.5 abstraction: an interface is a rectangle with the keyword «interface» (kind `interface`, allowed in class, component, package and C4 code diagrams); an abstract classifier shows an italic name (kind `abstract_class`, stereotype `abstract`, the `abstract: true` field, or `props: {abstract: 'true'}`). Realization is drawn dashed with a hollow triangle, dependency and usage dashed with an open arrow.
 
 ## Lenient Reading
 
@@ -147,7 +182,7 @@ After decoding, the application service always validates the diagram with the do
 - `parent`, `from`, and `to` refer to existing elements; an element cannot be its own child;
 - self-connections are allowed only for relationships that support them (`allowSelf` in the catalog).
 
-Layout guardrails are checked separately and never block a file from loading: `flexuml validate` and `flexuml check` report geometric problems (nodes closer than 24 units, edges passing through or closer than 16 units to unrelated nodes, 12 units to other edges, overlapping collinear segments) and isolated elements as warnings. Edge crossings are reported as `edge_crossing` warnings that do not fail `--strict` unless `--count-crossings` is passed. Background layers, children with `parent` and `port` elements are exempt. Text and label checks are blocking: `text_truncated` (a name, stereotype, attribute or operation line would be cut with an ellipsis), `label_overlap` (two relationship labels collide) and `label_over_node` (a relationship label covers an unrelated element). Text widths use the shared estimate in `flexuml_domain::text`, the same one the SVG exporter uses. See [uml-support.md](uml-support.md) for the exemption list and [mcp.md](mcp.md) for how the editor and AI agents use them.
+Layout guardrails are checked separately and never block a file from loading: `flexuml validate` and `flexuml check` report geometric problems (nodes closer than 24 units, edges passing through or closer than 24 units to unrelated nodes, 16 units to other edges, overlapping collinear segments) and isolated elements as warnings. Edge crossings are reported as `edge_crossing` warnings that do not fail `--strict` unless `--count-crossings` is passed. Background layers, children with `parent` and `port` elements are exempt. Text and label checks are blocking: `text_truncated` (a name, stereotype, attribute or operation line would be cut with an ellipsis), `label_overlap` (two relationship labels or multiplicity texts collide), `label_over_node` (a relationship text covers an unrelated element), `label_over_own_endpoint` (a text covers the box of its own source or target), `label_over_title` (a text covers the title band of a container) and `container_too_small` (a child, nested container, internal route or internal label lies outside the container, closer to its border than the padding, or inside its title band). Two warnings never fail `--strict`: `edge_over_text` (another relationship's line runs over a label, multiplicity or element name) and `container_too_loose` (a container is much larger than its content needs). Auto-layout lays out containers recursively, bottom-up, sizing each one to its children, internal routes and labels plus padding and a title band, and places every label where it covers no element, title or other text and, when possible, no other line. Text widths use the shared estimate in `flexuml_domain::text`, the same one the SVG exporter uses. See [uml-support.md](uml-support.md) for the exemption list and [mcp.md](mcp.md) for how the editor and AI agents use them.
 
 ## Minimal Hand-Written Example
 

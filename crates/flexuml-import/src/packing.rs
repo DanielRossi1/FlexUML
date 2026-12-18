@@ -5,13 +5,15 @@
 
 use std::collections::BTreeMap;
 
-use flexuml_domain::{Diagram, Element};
+use flexuml_domain::{
+    auto_layout, Diagram, DiagramKind, Element, LayoutDirection, LayoutOptions, Relationship,
+};
 
 const PADDING: f64 = 24.0;
 const HEADER: f64 = 40.0;
 const GAP: f64 = 20.0;
 
-pub(crate) fn pack_containers(diagram: &mut Diagram) {
+pub(crate) fn pack_containers(diagram: &mut Diagram, direction: LayoutDirection) {
     let index: BTreeMap<String, usize> = diagram
         .elements
         .iter()
@@ -38,21 +40,126 @@ pub(crate) fn pack_containers(diagram: &mut Diagram) {
             continue;
         };
         let child_positions = children.get(&container).cloned().unwrap_or_default();
-        let mut y = HEADER;
+        let placed = arrange(diagram, &container, &child_positions, direction);
         let mut width: f64 = 0.0;
-        for position in child_positions {
+        let mut bottom: f64 = HEADER;
+        for (position, x, y, w) in placed {
             let child: &mut Element = &mut diagram.elements[position];
-            child.x = PADDING;
+            child.x = x;
             child.y = y;
-            y += child.height + GAP;
-            width = width.max(child.width);
+            child.width = w;
+            width = width.max(x + w - PADDING);
+            bottom = bottom.max(y + child.height);
         }
         let parent = &mut diagram.elements[parent_position];
         parent.width = (width + 2.0 * PADDING)
             .max(parent.width.min(220.0))
             .max(160.0);
-        parent.height = (y - GAP + PADDING).max(parent.height).max(120.0);
+        parent.height = (bottom + PADDING).max(parent.height).max(120.0);
     }
+}
+
+/// Positions of a container's direct children as `(index, x, y, width)`,
+/// relative to the container. Children linked to each other are arranged with
+/// the domain auto-layout on a stand-in diagram (nested containers appear as
+/// fixed-size boxes); unlinked children are stacked in source order.
+fn arrange(
+    diagram: &Diagram,
+    container: &str,
+    children: &[usize],
+    direction: LayoutDirection,
+) -> Vec<(usize, f64, f64, f64)> {
+    let mut links: Vec<(String, String)> = Vec::new();
+    for rel in &diagram.relationships {
+        let (Some(from), Some(to)) = (
+            direct_child(diagram, &rel.from, container),
+            direct_child(diagram, &rel.to, container),
+        ) else {
+            continue;
+        };
+        let pair = (from, to);
+        if pair.0 != pair.1 && !links.contains(&pair) {
+            links.push(pair);
+        }
+    }
+    if links.is_empty() {
+        return stack(diagram, children);
+    }
+    let mut probe = Diagram::new(diagram.kind, "probe");
+    for &position in children {
+        let mut stand_in = diagram.elements[position].clone();
+        stand_in.parent = None;
+        if is_container(diagram, &stand_in.id) {
+            stand_in.kind = "note".into();
+            stand_in.name = String::new();
+        }
+        probe.elements.push(stand_in);
+    }
+    for (number, (from, to)) in links.iter().enumerate() {
+        let kind = match diagram.kind {
+            DiagramKind::Sequence | DiagramKind::Timing => continue,
+            _ => diagram.kind.spec().default_relationship,
+        };
+        probe.relationships.push(Relationship::new(
+            format!("link-{number}"),
+            kind,
+            from.clone(),
+            to.clone(),
+        ));
+    }
+    let laid = auto_layout(&probe, &LayoutOptions::default(), direction);
+    let min_x = laid.elements.iter().map(|el| el.x).fold(f64::MAX, f64::min);
+    let min_y = laid.elements.iter().map(|el| el.y).fold(f64::MAX, f64::min);
+    children
+        .iter()
+        .filter_map(|&position| {
+            let el = laid.element(&diagram.elements[position].id)?;
+            let width = if is_container(diagram, &el.id) {
+                diagram.elements[position].width
+            } else {
+                el.width
+            };
+            Some((
+                position,
+                PADDING + el.x - min_x,
+                HEADER + el.y - min_y,
+                width,
+            ))
+        })
+        .collect()
+}
+
+fn stack(diagram: &Diagram, children: &[usize]) -> Vec<(usize, f64, f64, f64)> {
+    let mut y = HEADER;
+    children
+        .iter()
+        .map(|&position| {
+            let child = &diagram.elements[position];
+            let placed = (position, PADDING, y, child.width);
+            y += child.height + GAP;
+            placed
+        })
+        .collect()
+}
+
+fn is_container(diagram: &Diagram, id: &str) -> bool {
+    diagram
+        .elements
+        .iter()
+        .any(|el| el.parent.as_deref() == Some(id))
+}
+
+/// The direct child of `container` that holds `id` (or is `id`).
+fn direct_child(diagram: &Diagram, id: &str, container: &str) -> Option<String> {
+    let mut current = id.to_owned();
+    for _ in 0..=diagram.elements.len() {
+        let parent = diagram.element(&current)?.parent.clone()?;
+        if parent == container {
+            return Some(current);
+        }
+        current = parent;
+    }
+    None
 }
 
 fn depth(diagram: &Diagram, id: &str) -> usize {

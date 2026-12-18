@@ -15,15 +15,16 @@ use flexuml_application::ExportFormat;
 use flexuml_domain::{
     check_layout, element_allowed, find_element, find_relationship, place_new_elements,
     relationship_allowed, reroute_attached, reroute_relationships, route_relationship, Diagram,
-    DiagramKind, LayoutDirection, LayoutOptions, Point, DIAGRAM_SPECS,
+    DiagramKind, LayoutDirection, LayoutIssue, LayoutOptions, Point, DIAGRAM_SPECS,
 };
 use flexuml_samples::sample_diagram;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ListResourceTemplatesResult, ListResourcesResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
-    Resource, ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig,
+    CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse, Implementation,
+    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -33,20 +34,35 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::history::Step;
 use super::ops::{
-    element_default_name, element_from_fields, format_geometry_issues, geometry_issues_for,
-    next_element_id, next_message_order, next_relationship_id, non_empty, place_and_route,
-    relationship_from_fields, run_auto_layout, validation_report, validation_report_from,
-    ElementFields, RelationshipFields,
+    checked_color, checked_line_weight, element_default_name, element_from_fields,
+    format_geometry_issues, geometry_issues_for, next_element_id, next_message_order,
+    next_relationship_id, non_empty, place_and_route, relationship_from_fields, run_auto_layout,
+    take_legacy_abstract, validation_report, validation_report_from, ElementFields,
+    RelationshipFields,
 };
+use super::prompts;
 use super::schema::sanitize_tool;
 use super::{LiveDocument, McpManager};
-use crate::dto::{build_catalog, DiagramDto, LayoutOptionsDto, ValidationReportDto};
+use crate::dto::{build_catalog, DiagramDto, ValidationReportDto};
+use flexuml_domain::text::note_size;
+
+mod inspect;
+mod reply;
+mod search;
+mod undo;
+
+use inspect::{DiffRequest, RenderRequest};
+use reply::{diagram_changed, document_view, reply, reply_validated, validation_value};
+use search::{ListElementsRequest, ListRelationshipsRequest};
 
 pub const TOOL_NAMES: &[&str] = &[
     "get_catalog",
     "get_example",
     "get_document",
+    "list_elements",
+    "list_relationships",
     "create_diagram",
     "import_mermaid",
     "open_document",
@@ -62,6 +78,13 @@ pub const TOOL_NAMES: &[&str] = &[
     "layout_diagram",
     "export_diagram",
     "apply_batch",
+    "render_diagram",
+    "preview_batch",
+    "diff_document",
+    "apply_palette",
+    "update_document",
+    "undo",
+    "redo",
 ];
 
 pub const RESOURCE_NAMES: &[&str] = &[
@@ -81,7 +104,7 @@ open in the editor live through the frontend bridge.
 
 ## Recommended workflow
 1. Call `get_document` to inspect the current diagram, its validation report
-   and layout warnings.
+   and layout warnings (use `summary: true` for counts and a validation summary on large diagrams).
 2. Create or open a document with `create_diagram` / `open_document`, use
    `import_mermaid` to migrate Mermaid sources, or use `apply_markdown` for
    hand-authored Markdown.
@@ -97,23 +120,48 @@ open in the editor live through the frontend bridge.
 5. Call `layout_diagram` to run the deterministic auto-layout when a diagram
    has grown (locks are respected), or `validate_diagram` to inspect guardrail
    issues without changing anything.
-6. Use `export_diagram` to generate Mermaid, PlantUML, SVG or PNG output.
+6. Use `export_diagram` to generate Mermaid, PlantUML, SVG or PNG output. Pass
+   `path` to write a file: the reply is then compact (path, size, width/height);
+   without `path` the content is inline and capped at 32 KB. Use
+   `update_document` to change title, subtitle, project, author, version,
+   status, date, frame/title switches or the description without re-sending
+   the diagram.
+7. Use `render_diagram` to look at the result as an image, `preview_batch` to
+   dry-run a batch (validation plus a change summary, nothing committed),
+   `diff_document` to list what changed since the last save or an earlier
+   edit, and `undo` / `redo` to revert or reapply edits made through MCP tools
+   (not edits made on the canvas).
 
 ## Layout guardrails
-- Minimum default margins: 24 units between nodes, 16 units between nodes and
-  unrelated edges, 12 units between parallel edges. Edges may not pass through
+- Minimum default margins: 24 units between nodes, 24 units between nodes and
+  unrelated edges, 16 units between parallel edges. Edges may not pass through
   unrelated elements; crossings are reported as warnings, not errors, and
   collinear overlap or near-parallel routes closer than the margin are errors.
 - Relationships are auto-routed. `add_relationship` without `waypoints` computes
   a route around elements and away from other relationships. Moving or resizing
-  an element re-routes its relationships unless you pass `override: true`.
-  Explicit `waypoints` are used as given when the relationship is created.
+  an element always re-routes its attached relationships (once, at the end of
+  an `apply_batch`); `override: true` only waives guardrail rejections and
+  never suppresses re-routing. Relationships given explicit `waypoints` (on
+  creation, or in the same batch) keep them.
+- Responses are compact by default: mutating tools return `ok`, `changed`,
+  affected ids, `counts`, a validation summary (error count, warning counts by
+  kind, first 10 issues) and `synced` (false, with `syncReason`, when the live
+  canvas was not updated). Pass `includeDocument: true` for the full document
+  and full validation report; `get_document` returns the full document
+  (`summary: true` for counts and the validation summary only).
 - Background layers (`system_boundary`, `architecture_boundary`, `partition`,
   `fragment`, `graph_group`, `state_region`), child elements with a `parent`
   and `port` elements are exempt from node spacing checks.
 - When you omit `x`/`y` on `add_element`, FlexUML places the element in a
   deterministic free spot. Explicit coordinates that violate the guardrails
   are rejected unless you pass `override: true`.
+- `apply_batch` and `preview_batch` run the guardrails after FlexUML placed and
+  routed everything. Layout issues (overlap, too close, crossing, near node...)
+  that involve an element without coordinates or a relationship without
+  waypoints do not reject the batch: they come back as `layoutWarnings` (count,
+  kinds, examples) with a hint to run `layout_diagram`. Semantic errors and
+  issues on explicit coordinates or waypoints still reject the batch unless you
+  pass `override: true`.
 - Elements with `locked: true` cannot be moved, resized, reparented or deleted
   unless you pass `override: true`. Auto-layout never moves locked elements.
 - Always prefer omitting coordinates and letting FlexUML auto-place elements,
@@ -134,11 +182,64 @@ C4Container, C4Component, C4Code), DAG, DFD and Generic Graph. Use
 - Coordinates and sizes are in world units; the canvas origin is top-left.
 - IDs are short kebab-case identifiers. If omitted on creation they are
   generated deterministically (`class-1`, `msg-1`, ...).
+  A generated id is one above the highest number already used with that
+  prefix: gaps are not refilled, but removing the highest-numbered element frees its number.
+- `list_elements` and `list_relationships` search the document (read only)
+  and return compact rows; use them instead of `get_document` to find ids.
+- A `note` shows its `text` (multi-line, wrapped at word boundaries); the name
+  stays the identifier and is shown only when `text` is empty. Without
+  width/height the note is sized from the text (max width 280).
 - `props` carry adapter metadata such as sequence fragment `operator`, branch
   labels, guard conditions, C4 `technology`, activity `orientation`, styles
   (`shape`, `style`, `color`) and message `activate`/`deactivate`.
 - Tool results are structured JSON. Errors are returned as tool errors with an
   explanation and a suggested fix.
+
+## Naming and modelling
+- An element's `name` is only its identifier (e.g. `OrderService`). Put file
+  paths, modules and short details in the element's `attributes` compartment
+  (components and classes support it), e.g. `{file = src/orders/service.py}`,
+  or in `props`; put behaviour remarks in a connected note.
+- Model one concept per element: do not merge several classes or errors into
+  one box; relate them with generalization, realization or dependency.
+- Keep relationship labels short verbs (`creates`, `reads`, `notifies`).
+
+## Export decorations
+- SVG/PNG exports draw a UML frame with its name tag (`cmp Name`), a centred
+  title and a title block. They follow the diagram front matter (`frame`,
+  `showTitle`, `titleBlock`, `subtitle`, `project`, `author`, `organization`,
+  `version`, `status`, `date`); `export_diagram` and `render_diagram` accept
+  `frame`, `showTitle` and `titleBlock` booleans to hide them for one call.
+
+## Colours
+- Relationships take `lineWeight` (`thin`, `normal`, `bold`; empty string on
+  update returns to automatic). Automatic is thin inside one top-level
+  container and normal across containers.
+- `color` (hex such as `#d97706`) is accepted on elements and relationships;
+  an empty string clears it on update. Invalid values are rejected.
+- Inheritance happens at render time and is never written to the file: an
+  element without a color uses the color of its nearest container (`parent`)
+  that has one; a relationship without a color uses the color of its source
+  element. Colour a container and everything inside it and leaving it follows.
+- `apply_palette` {palette, overwrite?} assigns a named palette (list in
+  `get_catalog` `palettes`: default, pastel, vivid, colorblind) to the
+  top-level containers in document order, skipping colors already set unless
+  `overwrite` is true. Colors chosen explicitly always win.
+  Nested packages (a package inside a package) get their own shade of the
+  parent colour, alternating lighter and darker per nesting level; elements
+  and relationships keep inheriting from their nearest coloured container.
+
+## Abstraction notation (UML 2.5)
+- Interfaces are rectangles with the keyword «interface»: use element kind
+  `interface` (class, component, package and C4 code diagrams). In component
+  diagrams the lollipop kinds `provided_interface` / `required_interface`
+  remain available for ball-and-socket notation.
+- Abstract classifiers show an italic name: use kind `abstract_class`, or set
+  the boolean `isAbstract: true` on `add_element` / `update_element` / batch
+  operations (also accepted: stereotype `abstract`, or the legacy props
+  `abstract` / `isAbstract` = "true", which are converted to the field).
+- `realization` is a dashed line with a hollow triangle; `dependency` and
+  `usage` are dashed lines with an open arrow.
 "#;
 
 pub const MARKDOWN_FORMAT: &str = r#"# FlexUML Markdown format
@@ -198,6 +299,9 @@ relationships:
 - The body heading and paragraphs are the diagram description.
 - `elements` and `relationships` are YAML lists. Optional fields are omitted
   when empty.
+- `text` is the multi-line body of a `note` (YAML block scalar); when empty the
+  note shows its `name`. `abstract: true` marks an abstract classifier (italic
+  name).
 - `parent` expresses containment (parts, nested fragments, regions, lanes,
   activation bars) and unlocks background/layout exemptions.
 - `waypoints` store user-edited orthogonal route points. Empty waypoints mean
@@ -248,6 +352,24 @@ pub struct KindRequest {
     pub kind: String,
 }
 
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetDocumentRequest {
+    #[schemars(
+        description = "Return only counts, title, kind and the validation summary instead of the full document (default false)"
+    )]
+    pub summary: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRequest {
+    #[schemars(
+        description = "Return the full document instead of the compact summary (default false)"
+    )]
+    pub include_document: Option<bool>,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportMermaidRequest {
@@ -268,8 +390,33 @@ pub struct CreateDiagramRequest {
     pub title: Option<String>,
     #[schemars(description = "Optional Markdown description")]
     pub description: Option<String>,
+    #[schemars(description = "Optional subtitle")]
+    pub subtitle: Option<String>,
+    #[schemars(description = "Optional project name (title block)")]
+    pub project: Option<String>,
+    #[schemars(description = "Optional author (title block)")]
+    pub author: Option<String>,
+    #[schemars(description = "Optional organization (title block)")]
+    pub organization: Option<String>,
+    #[schemars(description = "Optional document version (title block)")]
+    pub version: Option<String>,
+    #[schemars(description = "Optional status, e.g. draft (title block)")]
+    pub status: Option<String>,
+    #[schemars(description = "Optional date, normally YYYY-MM-DD (title block)")]
+    pub date: Option<String>,
+    #[schemars(description = "Draw the UML frame in SVG/PNG exports (default true)")]
+    pub frame: Option<bool>,
+    #[schemars(description = "Draw the centred title in SVG/PNG exports (default true)")]
+    pub show_title: Option<bool>,
+    #[schemars(description = "Draw the title block in SVG/PNG exports (default true)")]
+    pub title_block: Option<bool>,
     #[schemars(description = "Mirror the new document in the live editor (default true)")]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -279,6 +426,11 @@ pub struct OpenDocumentRequest {
     pub path: String,
     #[schemars(description = "Load the document in the live editor (default true)")]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -289,8 +441,15 @@ pub struct SaveDocumentRequest {
     #[schemars(description = "Optional diagram object to save instead of the live document")]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
-    #[schemars(description = "Mirror the saved document in the live editor (default true)")]
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -300,6 +459,11 @@ pub struct ApplyMarkdownRequest {
     pub markdown: String,
     #[schemars(description = "Mirror the applied document in the live editor (default true)")]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -311,6 +475,10 @@ pub struct AddElementRequest {
     pub id: Option<String>,
     #[schemars(description = "Element name; defaults to the catalog default name")]
     pub name: Option<String>,
+    #[schemars(
+        description = "Multi-line body of a note (kind note); the name stays the identifier. Empty falls back to the name. Without width/height the note is sized from the wrapped text (max width 280)"
+    )]
+    pub text: Option<String>,
     #[schemars(description = "Top-left X; omit x and y for automatic placement")]
     pub x: Option<f64>,
     #[schemars(description = "Top-left Y; omit x and y for automatic placement")]
@@ -318,6 +486,8 @@ pub struct AddElementRequest {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub stereotype: Option<String>,
+    #[schemars(description = "Abstract classifier: the name is drawn in italic (default false)")]
+    pub is_abstract: Option<bool>,
     pub attributes: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
     pub color: Option<String>,
@@ -333,8 +503,15 @@ pub struct AddElementRequest {
     #[schemars(description = "Optional full diagram object; defaults to the live document")]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
-    #[schemars(description = "Mirror the edit in the live editor (default true)")]
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -342,12 +519,18 @@ pub struct AddElementRequest {
 pub struct UpdateElementRequest {
     pub id: String,
     pub name: Option<String>,
+    #[schemars(
+        description = "New note body; empty string clears it (the name is shown again). Resizes the note when width/height are omitted"
+    )]
+    pub text: Option<String>,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
     pub height: Option<f64>,
     #[schemars(description = "New stereotype; empty string clears it")]
     pub stereotype: Option<String>,
+    #[schemars(description = "Abstract classifier flag (italic name)")]
+    pub is_abstract: Option<bool>,
     pub attributes: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
     #[schemars(description = "New accent color; empty string clears it")]
@@ -361,7 +544,15 @@ pub struct UpdateElementRequest {
     pub r#override: Option<bool>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -373,7 +564,15 @@ pub struct RemoveElementRequest {
     pub r#override: Option<bool>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -391,12 +590,28 @@ pub struct AddRelationshipRequest {
     pub order: Option<u32>,
     #[schemars(description = "Optional user-edited orthogonal route points")]
     pub waypoints: Option<Vec<PointInput>>,
+    #[schemars(
+        description = "Line color as hex (e.g. #d97706); omit to inherit the source element's color"
+    )]
+    pub color: Option<String>,
+    #[schemars(
+        description = "Line weight: thin, normal or bold. Omit for automatic (thin inside one top-level container, normal across containers)"
+    )]
+    pub line_weight: Option<String>,
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -416,13 +631,27 @@ pub struct UpdateRelationshipRequest {
     pub order: Option<u32>,
     #[schemars(description = "Replaces the waypoints list when provided; [] clears it")]
     pub waypoints: Option<Vec<PointInput>>,
+    #[schemars(description = "New line color as hex; empty string clears it (back to inheriting)")]
+    pub color: Option<String>,
+    #[schemars(
+        description = "Line weight: thin, normal or bold; empty string returns to automatic (thin inside one top-level container, normal across)"
+    )]
+    pub line_weight: Option<String>,
     #[schemars(description = "Replaces the props map when provided")]
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -431,7 +660,15 @@ pub struct RemoveRelationshipRequest {
     pub id: String,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -443,9 +680,19 @@ pub struct ApplyBatchRequest {
     pub operations: Vec<BatchOperation>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
     #[serde(rename = "override")]
-    #[schemars(description = "Commit even when layout guardrails report issues (default false)")]
+    #[schemars(
+        description = "Commit even when layout guardrails report issues on explicit coordinates or waypoints (default false). Issues on automatically placed or routed items never reject: they are returned as layoutWarnings"
+    )]
     pub r#override: Option<bool>,
 }
 
@@ -463,14 +710,22 @@ pub struct BatchOperation {
     #[schemars(description = "Element kind (add_element)")]
     pub kind: Option<String>,
     pub name: Option<String>,
+    #[schemars(description = "Note body, multi-line (add_element/update_element)")]
+    pub text: Option<String>,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub stereotype: Option<String>,
+    #[schemars(description = "Abstract classifier flag (add_element/update_element)")]
+    pub is_abstract: Option<bool>,
     pub attributes: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
     pub color: Option<String>,
+    #[schemars(
+        description = "Line weight: thin, normal or bold; empty string returns to automatic (thin inside one top-level container, normal across)"
+    )]
+    pub line_weight: Option<String>,
     pub parent: Option<String>,
     pub locked: Option<bool>,
     pub props: Option<BTreeMap<String, String>>,
@@ -485,6 +740,120 @@ pub struct BatchOperation {
     pub target_multiplicity: Option<String>,
     pub order: Option<u32>,
     pub waypoints: Option<Vec<PointInput>>,
+}
+
+/// Partial update of the front matter metadata (`None` keeps the field, an
+/// empty string clears it).
+#[derive(Default)]
+struct MetaPatch {
+    subtitle: Option<String>,
+    project: Option<String>,
+    author: Option<String>,
+    organization: Option<String>,
+    version: Option<String>,
+    status: Option<String>,
+    date: Option<String>,
+    frame: Option<bool>,
+    show_title: Option<bool>,
+    title_block: Option<bool>,
+}
+
+impl MetaPatch {
+    fn apply(self, meta: &mut flexuml_domain::DiagramMeta) {
+        let set = |target: &mut String, value: Option<String>| {
+            if let Some(value) = value {
+                *target = value.trim().to_owned();
+            }
+        };
+        set(&mut meta.subtitle, self.subtitle);
+        set(&mut meta.project, self.project);
+        set(&mut meta.author, self.author);
+        set(&mut meta.organization, self.organization);
+        set(&mut meta.version, self.version);
+        set(&mut meta.status, self.status);
+        set(&mut meta.date, self.date);
+        if let Some(value) = self.frame {
+            meta.frame = value;
+        }
+        if let Some(value) = self.show_title {
+            meta.show_title = value;
+        }
+        if let Some(value) = self.title_block {
+            meta.title_block = value;
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDocumentRequest {
+    #[schemars(
+        description = "New diagram title (shown centred above the diagram and in the frame)"
+    )]
+    pub title: Option<String>,
+    #[schemars(description = "Subtitle shown under the title. Empty string clears it")]
+    pub subtitle: Option<String>,
+    #[schemars(description = "Project name (title block). Empty string clears it")]
+    pub project: Option<String>,
+    #[schemars(description = "Author (title block). Empty string clears it")]
+    pub author: Option<String>,
+    #[schemars(description = "Organization (title block). Empty string clears it")]
+    pub organization: Option<String>,
+    #[schemars(description = "Document version, free text (title block). Empty string clears it")]
+    pub version: Option<String>,
+    #[schemars(
+        description = "Status such as draft or approved (title block). Empty string clears it"
+    )]
+    pub status: Option<String>,
+    #[schemars(
+        description = "Date, free text, normally YYYY-MM-DD (title block). Empty string clears it"
+    )]
+    pub date: Option<String>,
+    #[schemars(description = "Draw the UML frame with its name tag in SVG/PNG exports")]
+    pub frame: Option<bool>,
+    #[schemars(description = "Draw the centred title above the diagram in SVG/PNG exports")]
+    pub show_title: Option<bool>,
+    #[schemars(description = "Draw the title block at the bottom right in SVG/PNG exports")]
+    pub title_block: Option<bool>,
+    #[schemars(
+        description = "Markdown description body of the document (free text below the front matter). Replaces the current one; empty string clears it"
+    )]
+    pub description: Option<String>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
+    pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
+    pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyPaletteRequest {
+    #[schemars(
+        description = "Palette id from get_catalog `palettes`: default, pastel, vivid or colorblind"
+    )]
+    pub palette: String,
+    #[schemars(
+        description = "Also replace colors already set on the target elements (default false: colors set by the user are kept)"
+    )]
+    pub overwrite: Option<bool>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
+    pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
+    pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -503,7 +872,15 @@ pub struct LayoutRequest {
     pub options: Option<LayoutOptionsInput>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
     pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -515,6 +892,44 @@ pub struct ExportRequest {
     pub diagram: Option<Value>,
     #[schemars(description = "Optional file path where the export is saved")]
     pub path: Option<String>,
+    #[schemars(
+        description = "SVG/PNG only: false hides the UML frame with its name tag (default: follows the diagram, normally true)"
+    )]
+    pub frame: Option<bool>,
+    #[schemars(
+        description = "SVG/PNG only: false hides the centred title above the diagram (default: follows the diagram, normally true)"
+    )]
+    pub show_title: Option<bool>,
+    #[schemars(
+        description = "SVG/PNG only: false hides the title block at the bottom right (default: follows the diagram, normally true)"
+    )]
+    pub title_block: Option<bool>,
+}
+
+/// Largest export returned inline; bigger ones must go to a file (`path`).
+const EXPORT_INLINE_LIMIT: usize = 32 * 1024;
+
+/// Pixel size of a PNG (IHDR) or the root `width`/`height` of an SVG.
+fn export_dimensions(format: ExportFormat, bytes: &[u8]) -> Option<(u32, u32)> {
+    match format {
+        ExportFormat::Png if bytes.len() >= 24 => Some((
+            u32::from_be_bytes(bytes[16..20].try_into().ok()?),
+            u32::from_be_bytes(bytes[20..24].try_into().ok()?),
+        )),
+        ExportFormat::Svg => {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).into_owned();
+            let root = &head[head.find("<svg")?..];
+            let root = &root[..root.find('>')?];
+            let attr = |name: &str| -> Option<u32> {
+                let key = format!(" {name}=\"");
+                let rest = &root[root.find(&key)? + key.len()..];
+                let number = rest[..rest.find('"')?].trim_end_matches("px");
+                number.parse::<f64>().ok().map(|value| value.round() as u32)
+            };
+            Some((attr("width")?, attr("height")?))
+        }
+        _ => None,
+    }
 }
 
 fn parse_diagram(value: &Option<Value>) -> Result<Option<DiagramDto>, String> {
@@ -552,36 +967,30 @@ fn document_json(document: &LiveDocument) -> Value {
     })
 }
 
-/// Extra tool-result fields reporting that an attached editor did not confirm
-/// the update (see `McpManager::commit_document`).
-fn sync_fields(warning: Option<String>) -> serde_json::Map<String, Value> {
-    let mut fields = serde_json::Map::new();
-    if let Some(warning) = warning {
-        fields.insert("editorSynced".to_owned(), Value::Bool(false));
-        fields.insert("syncWarning".to_owned(), Value::String(warning));
-    }
-    fields
+/// Default for `sync`: mirror to the live editor unless the caller supplied its
+/// own `diagram` (a scratch copy that must not overwrite the canvas).
+pub(crate) fn effective_sync(sync: Option<bool>, diagram_supplied: bool) -> bool {
+    sync.unwrap_or(!diagram_supplied)
 }
 
-fn with_validation(
-    manager: &McpManager,
-    document: &LiveDocument,
-    extra: serde_json::Map<String, Value>,
-) -> Result<Value, String> {
-    let domain = document.domain()?;
-    let options = LayoutOptionsDto::default();
-    let options = LayoutOptions::from(&options);
-    let report = validation_report(&domain, &options);
-    let mut value = document_json(document);
-    if let Some(object) = value.as_object_mut() {
-        object.extend(extra);
-        object.insert(
-            "validation".to_owned(),
-            serde_json::to_value(&report).map_err(|error| error.to_string())?,
-        );
+/// What a mutating tool needs to commit an edit and shape its result.
+struct EditContext {
+    label: &'static str,
+    before: LiveDocument,
+    sync: bool,
+    include: bool,
+}
+
+impl EditContext {
+    /// Captures the document as it was before the edit (the undo snapshot).
+    fn new(label: &'static str, before: &LiveDocument, sync: bool, include: bool) -> Self {
+        Self {
+            label,
+            before: before.clone(),
+            sync,
+            include,
+        }
     }
-    let _ = manager;
-    Ok(value)
 }
 
 fn point_input_to_point(point: PointInput) -> Point {
@@ -594,6 +1003,8 @@ struct AddedElement {
     x: f64,
     y: f64,
     auto_placed: bool,
+    /// True when the caller gave no coordinates (placed by FlexUML).
+    implicit_position: bool,
 }
 
 /// Adds an element to `diagram`. The diagram is only changed when every check passes.
@@ -617,8 +1028,15 @@ fn add_element_on(
         }
     }
     let id = next_element_id(diagram, &kind, explicit_id);
-    let width = request.width.unwrap_or(spec.width);
-    let height = request.height.unwrap_or(spec.height);
+    let text = request.text.unwrap_or_default();
+    // A note with a body is sized from its wrapped text unless the caller sized it.
+    let (default_width, default_height) = if kind == "note" && !text.trim().is_empty() {
+        note_size(&text)
+    } else {
+        (spec.width, spec.height)
+    };
+    let width = request.width.unwrap_or(default_width);
+    let height = request.height.unwrap_or(default_height);
     if !width.is_finite() || width < 8.0 || width > 20000.0 {
         return Err("invalid width (minimum 8, maximum 20000)".to_owned());
     }
@@ -671,21 +1089,25 @@ fn add_element_on(
         (preferred_x, preferred_y)
     };
     let auto_placed = !explicit_position && parent.is_none();
+    let mut props = request.props.unwrap_or_default();
+    let legacy_abstract = take_legacy_abstract(&mut props);
     let element = element_from_fields(ElementFields {
         id: id.clone(),
         kind: kind.clone(),
         name,
+        text,
         x,
         y,
         width,
         height,
         stereotype: request.stereotype,
+        is_abstract: request.is_abstract.or(legacy_abstract).unwrap_or(false),
         attributes: request.attributes.unwrap_or_default(),
         methods: request.methods.unwrap_or_default(),
-        color: request.color,
+        color: checked_color(request.color)?,
         parent,
         locked: request.locked.unwrap_or(false),
-        props: request.props.unwrap_or_default(),
+        props,
     });
     let mut trial = diagram.clone();
     trial.elements.push(element);
@@ -713,6 +1135,7 @@ fn add_element_on(
         x,
         y,
         auto_placed,
+        implicit_position: !explicit_position,
     })
 }
 
@@ -744,11 +1167,18 @@ fn update_element_on(
     if let Some(name) = request.name {
         next.name = name;
     }
+    let text_changed = request.text.is_some();
+    if let Some(text) = request.text {
+        next.text = text.trim_end().to_owned();
+    }
+    if let Some(is_abstract) = request.is_abstract {
+        next.is_abstract = is_abstract;
+    }
     if let Some(stereotype) = request.stereotype {
         next.stereotype = non_empty(Some(stereotype));
     }
     if let Some(color) = request.color {
-        next.color = non_empty(Some(color));
+        next.color = checked_color(Some(color))?;
     }
     if let Some(attributes) = request.attributes {
         next.attributes = attributes;
@@ -756,8 +1186,15 @@ fn update_element_on(
     if let Some(methods) = request.methods {
         next.methods = methods;
     }
-    if let Some(props) = request.props {
+    if let Some(mut props) = request.props {
+        if let Some(legacy) = take_legacy_abstract(&mut props) {
+            next.is_abstract = request.is_abstract.unwrap_or(legacy);
+        }
         next.props = props;
+    }
+    if request.is_abstract.is_some() {
+        // The explicit flag replaces the older props spelling.
+        take_legacy_abstract(&mut next.props);
     }
     if let Some(locked) = request.locked {
         next.locked = locked;
@@ -798,12 +1235,22 @@ fn update_element_on(
         }
         next.height = height;
     }
+    // New note text without an explicit size: fit the note to the wrapped text.
+    let sized_by_caller = request.width.is_some() || request.height.is_some();
+    // Refitting a note is FlexUML's own resize: its edges are re-routed, but it
+    // is never rejected like an explicit move.
+    let mut refitted = false;
+    if text_changed && next.kind.as_str() == "note" && !sized_by_caller && !current.locked {
+        (next.width, next.height) = note_size(next.display_text());
+        refitted = next.width != current.width || next.height != current.height;
+    }
     let mut trial = diagram.clone();
     trial.elements[index] = next;
     if !deferred {
         check_semantics(&trial)?;
     }
-    if changes_geometry && !override_flag && !deferred {
+    // Rerouting is not a guardrail: `override` only waives the rejection below.
+    if (changes_geometry || changes_parent || refitted) && !deferred {
         reroute_attached(
             &mut trial,
             std::slice::from_ref(&request.id),
@@ -903,6 +1350,8 @@ fn add_relationship_on(
         stereotype: request.stereotype,
         order,
         waypoints,
+        color: checked_color(request.color)?,
+        line_weight: checked_line_weight(request.line_weight)?,
         props: request.props.unwrap_or_default(),
     });
     let auto_route = relationship.waypoints.is_empty();
@@ -962,6 +1411,12 @@ fn update_relationship_on(
     }
     if let Some(order) = request.order {
         next.order = Some(order);
+    }
+    if let Some(color) = request.color {
+        next.color = checked_color(Some(color))?;
+    }
+    if request.line_weight.is_some() {
+        next.line_weight = checked_line_weight(request.line_weight)?;
     }
     if let Some(props) = request.props {
         next.props = props;
@@ -1053,10 +1508,25 @@ fn apply_batch_operation(
             if added.auto_placed {
                 outcome.elements_auto_placed.push(added.id.clone());
             }
+            if added.implicit_position {
+                outcome.elements_implicit.push(added.id.clone());
+            }
             outcome.elements_added.push(added.id);
         }
         "update_element" => {
-            let id = update_element_on(diagram, batch_request(&operation)?, deferred)?;
+            let request: UpdateElementRequest = batch_request(&operation)?;
+            let moves = request.x.is_some()
+                || request.y.is_some()
+                || request.width.is_some()
+                || request.height.is_some()
+                || request.parent.is_some();
+            let target = request.id.clone();
+            let size_before = diagram.element(&target).map(|el| (el.width, el.height));
+            let id = update_element_on(diagram, request, deferred)?;
+            let resized = size_before != diagram.element(&target).map(|el| (el.width, el.height));
+            if moves || resized {
+                outcome.elements_moved.push(id.clone());
+            }
             outcome.elements_updated.push(id);
         }
         "remove_element" => {
@@ -1072,11 +1542,21 @@ fn apply_batch_operation(
             let id = add_relationship_on(diagram, request, deferred)?;
             if auto_route {
                 outcome.relationships_auto_routed.push(id.clone());
+            } else {
+                outcome.relationships_pinned.push(id.clone());
             }
             outcome.relationships_added.push(id);
         }
         "update_relationship" => {
-            let id = update_relationship_on(diagram, batch_request(&operation)?, deferred)?;
+            let request: UpdateRelationshipRequest = batch_request(&operation)?;
+            let pinned = request
+                .waypoints
+                .as_ref()
+                .is_some_and(|points| !points.is_empty());
+            let id = update_relationship_on(diagram, request, deferred)?;
+            if pinned {
+                outcome.relationships_pinned.push(id.clone());
+            }
             outcome.relationships_updated.push(id);
         }
         "remove_relationship" => {
@@ -1097,11 +1577,18 @@ fn apply_batch_operation(
 #[derive(Default)]
 struct BatchOutcome {
     elements_added: Vec<String>,
+    /// Added elements the caller gave no coordinates for (any container).
+    elements_implicit: Vec<String>,
     /// Added elements without coordinates, placed by the domain after the batch.
     elements_auto_placed: Vec<String>,
     /// Added relationships without waypoints, routed by the domain after the batch.
     relationships_auto_routed: Vec<String>,
     elements_updated: Vec<String>,
+    /// Updated elements whose geometry or parent changed; their relationships
+    /// are re-routed once after the batch.
+    elements_moved: Vec<String>,
+    /// Relationships given explicit waypoints by the batch; never re-routed.
+    relationships_pinned: Vec<String>,
     elements_removed: Vec<String>,
     relationships_added: Vec<String>,
     relationships_updated: Vec<String>,
@@ -1138,6 +1625,206 @@ impl BatchOutcome {
     }
 }
 
+/// Re-routes, once, the relationships attached to elements the batch moved or
+/// resized (also under `override`, which only waives guardrail rejections).
+/// Relationships the batch gave explicit waypoints keep them.
+fn reroute_moved(diagram: &mut Diagram, outcome: &BatchOutcome, options: &LayoutOptions) {
+    if outcome.elements_moved.is_empty() {
+        return;
+    }
+    let pinned: Vec<(String, Vec<Point>)> = outcome
+        .relationships_pinned
+        .iter()
+        .filter_map(|id| diagram.relationship(id))
+        .map(|rel| (rel.id.clone(), rel.waypoints.clone()))
+        .collect();
+    reroute_attached(diagram, &outcome.elements_moved, options);
+    for (id, waypoints) in pinned {
+        if let Some(rel) = diagram.relationships.iter_mut().find(|rel| rel.id == id) {
+            rel.waypoints = waypoints;
+        }
+    }
+}
+
+/// A batch applied to a copy of the diagram, ready to be committed or only
+/// reported (see `preview_batch`).
+pub(super) struct BatchPlan {
+    pub(super) diagram: Diagram,
+    issues: Vec<LayoutIssue>,
+    /// Layout issues on elements/relationships FlexUML placed itself: reported
+    /// as warnings (with a hint) instead of rejecting the batch.
+    deferred: Vec<LayoutIssue>,
+    outcome: BatchOutcome,
+    operation_count: usize,
+}
+
+impl BatchPlan {
+    /// `applied`, `createdIds`, `updatedIds` and `removedIds` fields of the
+    /// batch result, plus the validation report of the resulting diagram.
+    pub(super) fn result_parts(&self) -> (serde_json::Map<String, Value>, ValidationReportDto) {
+        let report = validation_report_from(&self.diagram, &LayoutOptions::default(), &self.issues);
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "applied".to_owned(),
+            self.outcome.counts(self.operation_count),
+        );
+        fields.insert(
+            "createdIds".to_owned(),
+            json!({
+                "elements": self.outcome.elements_added,
+                "relationships": self.outcome.relationships_added,
+            }),
+        );
+        fields.insert(
+            "updatedIds".to_owned(),
+            json!({
+                "elements": self.outcome.elements_updated,
+                "relationships": self.outcome.relationships_updated,
+            }),
+        );
+        fields.insert(
+            "removedIds".to_owned(),
+            json!({
+                "elements": self.outcome.elements_removed,
+                "relationships": self.outcome.relationships_removed,
+            }),
+        );
+        if !self.deferred.is_empty() {
+            fields.insert("layoutWarnings".to_owned(), layout_warnings(&self.deferred));
+        }
+        (fields, report)
+    }
+}
+
+/// `layoutWarnings` reply field: counts per issue kind and the fix.
+fn layout_warnings(issues: &[LayoutIssue]) -> Value {
+    let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
+    for issue in issues {
+        *by_kind.entry(issue.kind.id()).or_default() += 1;
+    }
+    json!({
+        "count": issues.len(),
+        "byKind": by_kind,
+        "hint": "these issues involve elements or relationships placed and routed automatically; run layout_diagram to resolve them, or validate_diagram to list them",
+        "examples": issues.iter().take(5).map(|issue| format!("[{}] {}", issue.kind.id(), issue.message)).collect::<Vec<_>>(),
+    })
+}
+
+/// Runs the batch on `diagram` (an owned copy). The shared core of
+/// `apply_batch` and `preview_batch`: it never touches the editor or cache.
+pub(super) fn plan_batch(
+    mut diagram: Diagram,
+    operations: Vec<BatchOperation>,
+    batch_override: bool,
+) -> Result<BatchPlan, String> {
+    if operations.is_empty() {
+        return Err("operations must contain at least one entry".to_owned());
+    }
+    let operation_count = operations.len();
+    let mut outcome = BatchOutcome::default();
+    for (index, operation) in operations.into_iter().enumerate() {
+        let label = operation.op.trim().to_owned();
+        apply_batch_operation(&mut diagram, operation, batch_override, true, &mut outcome)
+            .map_err(|error| {
+                format!("batch not applied; operation {index} ({label}) failed: {error}")
+            })?;
+    }
+    check_semantics(&diagram).map_err(|error| format!("batch not applied; {error}"))?;
+    let options = LayoutOptions::default();
+    let touched_elements = outcome.touched_elements();
+    let touched_relationships = outcome.touched_relationships();
+    // Placement, sizing and routing are FlexUML's job: place the new elements
+    // without coordinates, route the new relationships without waypoints and
+    // re-route the edges of moved elements before the guardrails are checked.
+    place_new_elements(&mut diagram, &outcome.elements_auto_placed, &options);
+    // `place_new_elements` already routes the relationships of the new
+    // elements, so only the remaining auto-routed relationships are left.
+    let placed: BTreeSet<&String> = outcome.elements_auto_placed.iter().collect();
+    let remaining_routes: Vec<String> = outcome
+        .relationships_auto_routed
+        .iter()
+        .filter(|id| {
+            diagram
+                .relationship(id)
+                .is_some_and(|rel| !placed.contains(&rel.from) && !placed.contains(&rel.to))
+        })
+        .cloned()
+        .collect();
+    reroute_relationships(&mut diagram, &remaining_routes, &options);
+    reroute_moved(&mut diagram, &outcome, &options);
+    let mut issues = check_layout(&diagram, &options);
+    let scope = BatchScope::of(&outcome);
+    let mut relevant =
+        place_and_route(&issues, &touched_elements, &touched_relationships, &options);
+    if !relevant.is_empty() && !batch_override {
+        // Automatic routing is FlexUML's job: re-run the auto-layout (locked
+        // elements stay put). Only issues on explicit geometry can still fail
+        // the batch; the rest is reported as a warning.
+        let (laid_out, _, _) = run_auto_layout(&diagram, LayoutDirection::LeftToRight, &options);
+        let laid_out_issues = check_layout(&laid_out, &options);
+        let laid_out_relevant = place_and_route(
+            &laid_out_issues,
+            &touched_elements,
+            &touched_relationships,
+            &options,
+        );
+        let explicit = |list: &[LayoutIssue]| -> Vec<LayoutIssue> {
+            list.iter()
+                .filter(|issue| !scope.defers(issue))
+                .cloned()
+                .collect()
+        };
+        let was_explicit = !explicit(&relevant).is_empty();
+        let still_explicit = explicit(&laid_out_relevant);
+        if was_explicit && !still_explicit.is_empty() {
+            return Err(format!(
+                "batch not applied; {}",
+                format_geometry_issues(&still_explicit)
+            ));
+        }
+        if still_explicit.is_empty() && (was_explicit || laid_out_relevant.len() <= relevant.len())
+        {
+            diagram = laid_out;
+            issues = laid_out_issues;
+            relevant = laid_out_relevant;
+        }
+    }
+    Ok(BatchPlan {
+        diagram,
+        issues,
+        deferred: relevant,
+        outcome,
+        operation_count,
+    })
+}
+
+/// Which touched items had their geometry left to FlexUML in a batch.
+pub(super) struct BatchScope {
+    pub(super) elements: BTreeSet<String>,
+    pub(super) relationships: BTreeSet<String>,
+}
+
+impl BatchScope {
+    fn of(outcome: &BatchOutcome) -> Self {
+        Self {
+            elements: outcome.elements_implicit.iter().cloned().collect(),
+            relationships: outcome.relationships_auto_routed.iter().cloned().collect(),
+        }
+    }
+
+    /// A layout issue that involves an element without coordinates or a
+    /// relationship without waypoints is reported as a warning: the checks ran
+    /// against placement FlexUML chose itself, and `layout_diagram` fixes it.
+    /// Issues that only involve explicit geometry stay errors.
+    pub(super) fn defers(&self, issue: &LayoutIssue) -> bool {
+        issue.elements.iter().any(|id| self.elements.contains(id))
+            || issue
+                .relationships
+                .iter()
+                .any(|id| self.relationships.contains(id))
+    }
+}
+
 #[derive(Clone)]
 pub struct FlexUmlServer {
     manager: Arc<McpManager>,
@@ -1166,7 +1853,8 @@ impl FlexUmlServer {
 #[tool_router]
 impl FlexUmlServer {
     #[tool(
-        description = "Return the FlexUML catalog: 21 diagram kinds with allowed element and relationship kinds"
+        description = "Return the FlexUML catalog: 21 diagram kinds with allowed element and relationship kinds",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_catalog(&self) -> CallToolResult {
         match serde_json::to_value(build_catalog()) {
@@ -1176,21 +1864,54 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Return a complete example diagram of the requested kind as Markdown and JSON"
+        description = "Return a complete example diagram of the requested kind as Markdown and JSON",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_example(&self, Parameters(request): Parameters<KindRequest>) -> CallToolResult {
         into_result(self.get_example_impl(request).await)
     }
 
     #[tool(
-        description = "Read the document currently open in the live FlexUML editor, with validation and layout report"
+        description = "Read the document currently open in the live FlexUML editor, with validation and layout report",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn get_document(&self) -> CallToolResult {
-        into_result(self.get_document_impl().await)
+    async fn get_document(
+        &self,
+        Parameters(request): Parameters<GetDocumentRequest>,
+    ) -> CallToolResult {
+        into_result(self.get_document_impl(request).await)
     }
 
     #[tool(
-        description = "Create a new empty diagram of the requested kind and load it in the live editor"
+        description = "Search the open document's elements: optional filters kind, name (case-insensitive substring), parent (container id) and stereotype. Returns compact rows (id, kind, name, parent, stereotype) with count and truncated; use it to find ids instead of reading the whole document",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_elements(
+        &self,
+        Parameters(request): Parameters<ListElementsRequest>,
+    ) -> CallToolResult {
+        into_result(self.list_elements_impl(request).await)
+    }
+
+    #[tool(
+        description = "Search the open document's relationships: optional filters kind, label (case-insensitive substring), from and to (element ids). Returns compact rows (id, kind, label, from, to, stereotype) with count and truncated",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_relationships(
+        &self,
+        Parameters(request): Parameters<ListRelationshipsRequest>,
+    ) -> CallToolResult {
+        into_result(self.list_relationships_impl(request).await)
+    }
+
+    #[tool(
+        description = "Create a new empty diagram of the requested kind and load it in the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn create_diagram(
         &self,
@@ -1200,7 +1921,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with Mermaid blocks into FlexUML Markdown; optionally load the first result in the live editor"
+        description = "Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with Mermaid blocks into FlexUML Markdown; optionally load the first result in the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn import_mermaid(
         &self,
@@ -1209,7 +1936,15 @@ impl FlexUmlServer {
         into_result(self.import_mermaid_impl(request).await)
     }
 
-    #[tool(description = "Open a FlexUML Markdown file from disk and load it in the live editor")]
+    #[tool(
+        description = "Open a FlexUML Markdown file from disk and load it in the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn open_document(
         &self,
         Parameters(request): Parameters<OpenDocumentRequest>,
@@ -1217,7 +1952,15 @@ impl FlexUmlServer {
         into_result(self.open_document_impl(request).await)
     }
 
-    #[tool(description = "Save the current or supplied diagram to a FlexUML Markdown file")]
+    #[tool(
+        description = "Save the current or supplied diagram to a FlexUML Markdown file",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn save_document(
         &self,
         Parameters(request): Parameters<SaveDocumentRequest>,
@@ -1225,7 +1968,15 @@ impl FlexUmlServer {
         into_result(self.save_document_impl(request).await)
     }
 
-    #[tool(description = "Parse and apply a full FlexUML Markdown document to the live editor")]
+    #[tool(
+        description = "Parse and apply a full FlexUML Markdown document to the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn apply_markdown(
         &self,
         Parameters(request): Parameters<ApplyMarkdownRequest>,
@@ -1234,7 +1985,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Describe semantics only (kind, name, parent): omit x/y, width and height and FlexUML places and sizes the element. Explicit positions that violate layout guardrails are rejected unless override is true"
+        description = "Describe semantics only (kind, name, parent): omit x/y, width and height and FlexUML places and sizes the element. The name is only an identifier (e.g. OrderService); put paths and details in attributes or props, one concept per element. Explicit positions that violate layout guardrails are rejected unless override is true. A note takes its visible, multi-line body from text (name stays the identifier) and is sized from it; isAbstract: true draws an abstract classifier with an italic name",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn add_element(
         &self,
@@ -1244,7 +2001,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Update an element by id (name, stereotype, attributes, methods, props, parent). Explicit geometry changes to locked elements or guardrail violations require override:true"
+        description = "Update an element by id (name, text for a note body, isAbstract, stereotype, attributes, methods, props, parent). Explicit geometry changes to locked elements or guardrail violations require override:true",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn update_element(
         &self,
@@ -1253,7 +2016,15 @@ impl FlexUmlServer {
         into_result(self.update_element_impl(request).await)
     }
 
-    #[tool(description = "Remove an element by id together with its relationships")]
+    #[tool(
+        description = "Remove an element by id together with its relationships",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn remove_element(
         &self,
         Parameters(request): Parameters<RemoveElementRequest>,
@@ -1262,7 +2033,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Add a relationship between two elements with optional label, multiplicities, order and props. Omit waypoints: FlexUML routes the arrow automatically"
+        description = "Add a relationship between two elements with optional label, multiplicities, order and props. Omit waypoints: FlexUML routes the arrow automatically",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn add_relationship(
         &self,
@@ -1272,7 +2049,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Update a relationship by id, including endpoints, label, order, waypoints and props"
+        description = "Update a relationship by id, including endpoints, label, order, waypoints, color, lineWeight and props",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn update_relationship(
         &self,
@@ -1281,7 +2064,15 @@ impl FlexUmlServer {
         into_result(self.update_relationship_impl(request).await)
     }
 
-    #[tool(description = "Remove a relationship by id")]
+    #[tool(
+        description = "Remove a relationship by id",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn remove_relationship(
         &self,
         Parameters(request): Parameters<RemoveRelationshipRequest>,
@@ -1290,7 +2081,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. Operations run in order on one copy; if any operation, semantic check or layout check fails, nothing is changed. Omit x/y, width/height and waypoints: FlexUML places, sizes and routes them. Use this for more than a few changes"
+        description = "Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. Operations run in order on one copy; if any operation, semantic check or layout check fails, nothing is changed. Omit x/y, width/height and waypoints: FlexUML places, sizes and routes them, and layout issues on that automatic geometry come back as layoutWarnings (run layout_diagram) instead of rejecting the batch; semantic errors and violations on explicit coordinates or waypoints still reject it unless override is true. Elements accept text (note body) and isAbstract. Names are only identifiers (e.g. OrderService): put paths and details in attributes or props, one concept per element, short verb labels on relationships. Use this for more than a few changes",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn apply_batch(
         &self,
@@ -1300,7 +2097,70 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Validate semantic rules and layout guardrails; returns errors, warnings and isolated elements"
+        description = "Render the open (or supplied) diagram to an image: PNG (default, returned as image content, bounded by scale and maxDimension) or SVG (returned as text). Use it to check the result visually",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn render_diagram(
+        &self,
+        Parameters(request): Parameters<RenderRequest>,
+    ) -> CallToolResult {
+        self.render_diagram_impl(request).await
+    }
+
+    #[tool(
+        description = "Dry run of apply_batch: same input, applied to a copy, nothing is committed. Returns the resulting validation report, created ids and a compact change summary (added, updated, removed, moved elements and relationships). The sync field is ignored",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn preview_batch(
+        &self,
+        Parameters(request): Parameters<ApplyBatchRequest>,
+    ) -> CallToolResult {
+        into_result(self.preview_batch_impl(request).await)
+    }
+
+    #[tool(
+        description = "Compact list of what changed in the open document compared with the last saved version on disk, or with a history snapshot (snapshotId: the state before an MCP edit)",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn diff_document(&self, Parameters(request): Parameters<DiffRequest>) -> CallToolResult {
+        into_result(self.diff_document_impl(request).await)
+    }
+
+    #[tool(
+        description = "Undo the last edit made through MCP tools (bounded server-side history, not the canvas undo of the editor). The previous document is restored through the normal commit path; redo reverses it",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn undo(&self, Parameters(request): Parameters<HistoryRequest>) -> CallToolResult {
+        into_result(
+            self.history_step_impl(Step::Undo, request.include_document)
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Reapply the edit reverted by the last undo. Any new MCP edit drops the redo history",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn redo(&self, Parameters(request): Parameters<HistoryRequest>) -> CallToolResult {
+        into_result(
+            self.history_step_impl(Step::Redo, request.include_document)
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Validate semantic rules and layout guardrails; returns errors, warnings and isolated elements",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_diagram(
         &self,
@@ -1310,7 +2170,13 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Run the deterministic auto-layout (respects locked elements) and mirror the result in the live editor"
+        description = "Run the deterministic auto-layout (respects locked elements) and mirror the result in the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn layout_diagram(
         &self,
@@ -1320,7 +2186,45 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Export the diagram to Mermaid, PlantUML, SVG or PNG; optionally save it to a file"
+        description = "Assign the colors of a named palette (see get_catalog `palettes`) to the top-level containers (or, without containers, the top-level elements) in document order. Contained elements and relationships inherit the color at render time (element from its container, relationship from its source). Colors already set are kept unless overwrite is true",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn apply_palette(
+        &self,
+        Parameters(request): Parameters<ApplyPaletteRequest>,
+    ) -> CallToolResult {
+        into_result(self.apply_palette_impl(request).await)
+    }
+
+    #[tool(
+        description = "Update the document metadata without re-sending the diagram: title, subtitle, project, author, organization, version, status, date (title block), the export switches frame/showTitle/titleBlock, and the Markdown description body. Partial: only the fields you pass change; an empty string clears a text field. Recorded in the undo history and mirrored in the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn update_document(
+        &self,
+        Parameters(request): Parameters<UpdateDocumentRequest>,
+    ) -> CallToolResult {
+        into_result(self.update_document_impl(request).await)
+    }
+
+    #[tool(
+        description = "Export the diagram to Mermaid, PlantUML, SVG or PNG. With `path` the file is written and the reply is compact (path, format, byte length, width/height); without `path` the content is returned inline, up to 32 KB (larger exports are refused: pass `path`)",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn export_diagram(
         &self,
@@ -1348,12 +2252,13 @@ impl FlexUmlServer {
         }))
     }
 
-    async fn get_document_impl(&self) -> Result<Value, String> {
+    async fn get_document_impl(&self, request: GetDocumentRequest) -> Result<Value, String> {
         let document = self.manager.load_document(None).await?;
-        with_validation(&self.manager, &document, serde_json::Map::new())
+        document_view(&document, request.summary.unwrap_or(false))
     }
 
     async fn create_diagram_impl(&self, request: CreateDiagramRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let kind = DiagramKind::from_id(request.kind.trim())
             .ok_or_else(|| format!("unknown diagram kind `{}`", request.kind))?;
         let mut diagram = self
@@ -1364,6 +2269,19 @@ impl FlexUmlServer {
         if let Some(description) = request.description {
             diagram.description = description;
         }
+        MetaPatch {
+            subtitle: request.subtitle,
+            project: request.project,
+            author: request.author,
+            organization: request.organization,
+            version: request.version,
+            status: request.status,
+            date: request.date,
+            frame: request.frame,
+            show_title: request.show_title,
+            title_block: request.title_block,
+        }
+        .apply(&mut diagram.meta);
         check_semantics(&diagram)?;
         let markdown = self
             .manager
@@ -1375,14 +2293,24 @@ impl FlexUmlServer {
             markdown,
             diagram: DiagramDto::from(&diagram),
         };
-        let sync_warning = self
+        let sync = request.sync.unwrap_or(true);
+        let outcome = self
             .manager
-            .commit_document(&mut document, request.sync.unwrap_or(true), false)
+            .commit_opened_document(&mut document, sync)
             .await?;
-        with_validation(&self.manager, &document, sync_fields(sync_warning))
+        if sync {
+            self.manager.reset_history();
+        }
+        reply_validated(
+            &document,
+            &outcome,
+            request.include_document,
+            serde_json::Map::new(),
+        )
     }
 
     async fn import_mermaid_impl(&self, request: ImportMermaidRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let format = if request.source.contains("```") {
             flexuml_application::ImportFormat::MermaidMarkdown
         } else {
@@ -1444,17 +2372,18 @@ impl FlexUmlServer {
                 markdown,
                 diagram: DiagramDto::from(first),
             };
-            let sync_warning = self
+            let outcome = self
                 .manager
-                .commit_document(&mut document, true, false)
+                .commit_opened_document(&mut document, true)
                 .await?;
-            extra.extend(sync_fields(sync_warning));
-            return with_validation(&self.manager, &document, extra);
+            self.manager.reset_history();
+            return reply_validated(&document, &outcome, None, extra);
         }
         Ok(Value::Object(extra))
     }
 
     async fn open_document_impl(&self, request: OpenDocumentRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let opened = self
             .manager
             .service()
@@ -1465,17 +2394,23 @@ impl FlexUmlServer {
             markdown: opened.markdown,
             diagram: DiagramDto::from(&opened.diagram),
         };
-        let sync_warning = self
+        let sync = request.sync.unwrap_or(true);
+        let outcome = self
             .manager
-            .commit_document(&mut document, request.sync.unwrap_or(true), false)
+            .commit_opened_document(&mut document, sync)
             .await?;
-        let mut extra = sync_fields(sync_warning);
+        if sync {
+            self.manager.reset_history();
+        }
+        let mut extra = serde_json::Map::new();
         extra.insert("opened".to_owned(), Value::Bool(true));
-        with_validation(&self.manager, &document, extra)
+        reply_validated(&document, &outcome, request.include_document, extra)
     }
 
     async fn save_document_impl(&self, request: SaveDocumentRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
+        let provided_is_some = provided.is_some();
         let mut document = self.manager.load_document(provided).await?;
         let path = request
             .path
@@ -1491,252 +2426,200 @@ impl FlexUmlServer {
             .save(&path, &diagram)
             .map_err(|error| error.to_string())?;
         document.path = Some(saved.location.clone());
-        let sync_warning = self
+        let outcome = self
             .manager
-            .commit_document(&mut document, request.sync.unwrap_or(true), false)
+            .commit_document(
+                &mut document,
+                effective_sync(request.sync, provided_is_some),
+                false,
+            )
             .await?;
-        let mut extra = sync_fields(sync_warning);
+        let mut extra = serde_json::Map::new();
         extra.insert("saved".to_owned(), Value::Bool(true));
-        with_validation(&self.manager, &document, extra)
+        reply_validated(&document, &outcome, request.include_document, extra)
     }
 
     async fn apply_markdown_impl(&self, request: ApplyMarkdownRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let diagram = self
             .manager
             .service()
             .parse_markdown(&request.markdown)
             .map_err(|error| error.to_string())?;
-        let path = match self.manager.load_document(None).await {
-            Ok(current) => current.path,
-            Err(_) => None,
-        };
+        let current = self.manager.load_document(None).await.ok();
         let mut document = LiveDocument {
-            path,
+            path: current.as_ref().and_then(|current| current.path.clone()),
             markdown: request.markdown,
             diagram: DiagramDto::from(&diagram),
         };
-        let sync_warning = self
+        let sync = request.sync.unwrap_or(true);
+        let outcome = match &current {
+            Some(before) => {
+                self.manager
+                    .commit_edit("apply_markdown", before, &mut document, sync, true)
+                    .await?
+            }
+            None => {
+                self.manager
+                    .commit_document(&mut document, sync, true)
+                    .await?
+            }
+        };
+        reply_validated(
+            &document,
+            &outcome,
+            request.include_document,
+            serde_json::Map::new(),
+        )
+    }
+
+    /// Commits an edit (recording undo history) and builds the tool result.
+    /// `report` is reused when the caller already computed the layout issues.
+    async fn commit_and_reply(
+        &self,
+        edit: EditContext,
+        document: &mut LiveDocument,
+        report: Option<ValidationReportDto>,
+        mut extra: serde_json::Map<String, Value>,
+    ) -> Result<Value, String> {
+        let outcome = self
             .manager
-            .commit_document(&mut document, request.sync.unwrap_or(true), true)
+            .commit_edit(edit.label, &edit.before, document, edit.sync, true)
             .await?;
-        with_validation(&self.manager, &document, sync_fields(sync_warning))
+        extra
+            .entry("changed".to_owned())
+            .or_insert(Value::Bool(diagram_changed(&edit.before, document)));
+        match report {
+            Some(report) => Ok(reply(document, &report, &outcome, edit.include, extra)),
+            None => reply_validated(document, &outcome, Some(edit.include), extra),
+        }
     }
 
     async fn add_element_impl(&self, request: AddElementRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("add_element", &document, sync, include);
         let mut diagram = document.domain()?;
         let added = add_element_on(&mut diagram, request, false)?;
         document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("elementId".to_owned(), Value::String(added.id));
-            object.insert("position".to_owned(), json!({"x": added.x, "y": added.y}));
-            object.insert("autoPlaced".to_owned(), Value::Bool(added.auto_placed));
-        }
-        Ok(value)
+        let mut extra = serde_json::Map::new();
+        extra.insert("elementId".to_owned(), Value::String(added.id));
+        extra.insert("position".to_owned(), json!({"x": added.x, "y": added.y}));
+        extra.insert("autoPlaced".to_owned(), Value::Bool(added.auto_placed));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     async fn update_element_impl(&self, request: UpdateElementRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("update_element", &document, sync, include);
         let mut diagram = document.domain()?;
         let id = update_element_on(&mut diagram, request, false)?;
         document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("elementId".to_owned(), Value::String(id));
-        }
-        Ok(value)
+        let mut extra = serde_json::Map::new();
+        extra.insert("elementId".to_owned(), Value::String(id));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     async fn remove_element_impl(&self, request: RemoveElementRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("remove_element", &document, sync, include);
         let mut diagram = document.domain()?;
         let id = remove_element_on(&mut diagram, request)?;
         document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("removed".to_owned(), Value::String(id));
-        }
-        Ok(value)
+        let mut extra = serde_json::Map::new();
+        extra.insert("removed".to_owned(), Value::String(id));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     async fn add_relationship_impl(
         &self,
         request: AddRelationshipRequest,
     ) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("add_relationship", &document, sync, include);
         let mut diagram = document.domain()?;
         let id = add_relationship_on(&mut diagram, request, false)?;
         document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("relationshipId".to_owned(), Value::String(id));
-        }
-        Ok(value)
+        let mut extra = serde_json::Map::new();
+        extra.insert("relationshipId".to_owned(), Value::String(id));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     async fn update_relationship_impl(
         &self,
         request: UpdateRelationshipRequest,
     ) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("update_relationship", &document, sync, include);
         let mut diagram = document.domain()?;
         let id = update_relationship_on(&mut diagram, request, false)?;
         document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("relationshipId".to_owned(), Value::String(id));
-        }
-        Ok(value)
+        let mut extra = serde_json::Map::new();
+        extra.insert("relationshipId".to_owned(), Value::String(id));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     async fn remove_relationship_impl(
         &self,
         request: RemoveRelationshipRequest,
     ) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("remove_relationship", &document, sync, include);
         let mut diagram = document.domain()?;
         let id = remove_relationship_on(&mut diagram, request)?;
         document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("removed".to_owned(), Value::String(id));
-        }
-        Ok(value)
+        let mut extra = serde_json::Map::new();
+        extra.insert("removed".to_owned(), Value::String(id));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     /// Applies every operation to one copy of the document. Nothing is committed
     /// unless all operations, the semantic checks and the layout check pass.
     async fn apply_batch_impl(&self, request: ApplyBatchRequest) -> Result<Value, String> {
-        if request.operations.is_empty() {
-            return Err("operations must contain at least one entry".to_owned());
-        }
+        let _edit = self.manager.lock_edit().await;
         let provided = parse_diagram(&request.diagram)?;
-        let sync = request.sync.unwrap_or(true);
-        let batch_override = request.r#override.unwrap_or(false);
-        let operation_count = request.operations.len();
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
-        let mut diagram = document.domain()?;
-        let mut outcome = BatchOutcome::default();
-        for (index, operation) in request.operations.into_iter().enumerate() {
-            let label = operation.op.trim().to_owned();
-            apply_batch_operation(&mut diagram, operation, batch_override, true, &mut outcome)
-                .map_err(|error| {
-                    format!("batch not applied; operation {index} ({label}) failed: {error}")
-                })?;
-        }
-        check_semantics(&diagram).map_err(|error| format!("batch not applied; {error}"))?;
-        let options = LayoutOptions::default();
-        let touched_elements = outcome.touched_elements();
-        let touched_relationships = outcome.touched_relationships();
-        // Placement, sizing and routing are FlexUML's job: place the new elements
-        // without coordinates, route the new relationships without waypoints and
-        // re-route the edges of moved elements before the guardrails are checked.
-        place_new_elements(&mut diagram, &outcome.elements_auto_placed, &options);
-        // `place_new_elements` already routes the relationships of the new
-        // elements, so only the remaining auto-routed relationships are left.
-        let placed: BTreeSet<&String> = outcome.elements_auto_placed.iter().collect();
-        let remaining_routes: Vec<String> = outcome
-            .relationships_auto_routed
-            .iter()
-            .filter(|id| {
-                diagram
-                    .relationship(id)
-                    .is_some_and(|rel| !placed.contains(&rel.from) && !placed.contains(&rel.to))
-            })
-            .cloned()
-            .collect();
-        reroute_relationships(&mut diagram, &remaining_routes, &options);
-        reroute_attached(&mut diagram, &outcome.elements_updated, &options);
-        let mut issues = check_layout(&diagram, &options);
-        let blocking =
-            place_and_route(&issues, &touched_elements, &touched_relationships, &options);
-        if !blocking.is_empty() && !batch_override {
-            // Automatic routing is FlexUML's job: re-run the auto-layout (locked
-            // elements stay put) and only fail if the touched items still clash.
-            let (laid_out, _, _) =
-                run_auto_layout(&diagram, LayoutDirection::LeftToRight, &options);
-            let laid_out_issues = check_layout(&laid_out, &options);
-            let remaining = place_and_route(
-                &laid_out_issues,
-                &touched_elements,
-                &touched_relationships,
-                &options,
-            );
-            if !remaining.is_empty() {
-                return Err(format!(
-                    "batch not applied; {}",
-                    format_geometry_issues(&remaining)
-                ));
-            }
-            diagram = laid_out;
-            issues = laid_out_issues;
-        }
-        document.diagram = DiagramDto::from(&diagram);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, sync, true)
-            .await?;
-        let validation = validation_report_from(&diagram, &options, &issues);
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert("applied".to_owned(), outcome.counts(operation_count));
-            object.insert(
-                "createdIds".to_owned(),
-                json!({
-                    "elements": outcome.elements_added,
-                    "relationships": outcome.relationships_added,
-                }),
-            );
-            object.insert(
-                "validation".to_owned(),
-                serde_json::to_value(validation).map_err(|error| error.to_string())?,
-            );
-        }
-        Ok(value)
+        let edit = EditContext::new("apply_batch", &document, sync, include);
+        let plan = plan_batch(
+            document.domain()?,
+            request.operations,
+            request.r#override.unwrap_or(false),
+        )?;
+        document.diagram = DiagramDto::from(&plan.diagram);
+        let (extra, report) = plan.result_parts();
+        self.commit_and_reply(edit, &mut document, Some(report), extra)
+            .await
     }
 
     async fn validate_diagram_impl(
@@ -1751,10 +2634,11 @@ impl FlexUmlServer {
             .map(|options| options.resolve())
             .unwrap_or_default();
         let report: ValidationReportDto = validation_report(&diagram, &options);
-        serde_json::to_value(report).map_err(|error| error.to_string())
+        Ok(validation_value(&report))
     }
 
     async fn layout_diagram_impl(&self, request: LayoutRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
         let direction = match request.direction.as_deref() {
             None => LayoutDirection::LeftToRight,
             Some(value) => LayoutDirection::from_id(value)
@@ -1765,29 +2649,91 @@ impl FlexUmlServer {
             .map(|options| options.resolve())
             .unwrap_or_default();
         let provided = parse_diagram(&request.diagram)?;
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("layout_diagram", &document, sync, include);
         let diagram = document.domain()?;
         check_semantics(&diagram)?;
         let (laid_out, report, changed) = run_auto_layout(&diagram, direction, &options);
         document.diagram = DiagramDto::from(&laid_out);
-        let sync_warning = self
-            .manager
-            .commit_document(&mut document, request.sync.unwrap_or(true), true)
-            .await?;
-        let mut value = document_json(&document);
-        if let Some(object) = value.as_object_mut() {
-            object.extend(sync_fields(sync_warning));
-            object.insert(
-                "direction".to_owned(),
-                Value::String(direction.id().to_owned()),
-            );
-            object.insert("changed".to_owned(), Value::Bool(changed));
-            object.insert(
+        let mut extra = serde_json::Map::new();
+        extra.insert(
+            "direction".to_owned(),
+            Value::String(direction.id().to_owned()),
+        );
+        extra.insert("changed".to_owned(), Value::Bool(changed));
+        // The compact result carries counts of the layout issues; the issue
+        // list is in `validation` (and in the full document result).
+        extra.insert(
+            "layoutIssueCount".to_owned(),
+            Value::from(report.issues.len()),
+        );
+        if include {
+            extra.insert(
                 "report".to_owned(),
                 serde_json::to_value(report).map_err(|error| error.to_string())?,
             );
         }
-        Ok(value)
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
+    }
+
+    async fn update_document_impl(&self, request: UpdateDocumentRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
+        let provided = parse_diagram(&request.diagram)?;
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
+        let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("update_document", &document, sync, include);
+        let mut diagram = document.domain()?;
+        if let Some(title) = request.title {
+            diagram.title = title.trim().to_owned();
+        }
+        if let Some(description) = request.description {
+            diagram.description = description;
+        }
+        MetaPatch {
+            subtitle: request.subtitle,
+            project: request.project,
+            author: request.author,
+            organization: request.organization,
+            version: request.version,
+            status: request.status,
+            date: request.date,
+            frame: request.frame,
+            show_title: request.show_title,
+            title_block: request.title_block,
+        }
+        .apply(&mut diagram.meta);
+        document.diagram = DiagramDto::from(&diagram);
+        self.commit_and_reply(edit, &mut document, None, serde_json::Map::new())
+            .await
+    }
+
+    async fn apply_palette_impl(&self, request: ApplyPaletteRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
+        let provided = parse_diagram(&request.diagram)?;
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
+        let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("apply_palette", &document, sync, include);
+        let mut diagram = document.domain()?;
+        let plan = flexuml_domain::apply_palette(
+            &mut diagram,
+            &request.palette,
+            request.overwrite.unwrap_or(false),
+        )?;
+        document.diagram = DiagramDto::from(&diagram);
+        let assignments: serde_json::Map<String, Value> = plan
+            .into_iter()
+            .map(|a| (a.element_id, Value::String(a.color)))
+            .collect();
+        let mut extra = serde_json::Map::new();
+        extra.insert("palette".to_owned(), Value::String(request.palette));
+        extra.insert("assignments".to_owned(), Value::Object(assignments));
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
     }
 
     async fn export_diagram_impl(&self, request: ExportRequest) -> Result<Value, String> {
@@ -1797,65 +2743,67 @@ impl FlexUmlServer {
         let document = self.manager.load_document(provided).await?;
         let diagram = document.domain()?;
         check_semantics(&diagram)?;
-        let saved_to = match &request.path {
-            Some(path) => Some(
-                self.manager
-                    .service()
-                    .save_export_bytes(path, &diagram, format)
-                    .map_err(|error| error.to_string())?,
-            ),
-            None => None,
+        let options = self.manager.app_settings().export_options(
+            document.path.as_deref(),
+            flexuml_export::DecorSwitches {
+                frame: request.frame,
+                title: request.show_title,
+                title_block: request.title_block,
+            },
+        );
+        let service = self.manager.service();
+        let bytes = match format {
+            ExportFormat::Png | ExportFormat::Svg => service
+                .export_bytes_with(&diagram, format, &options)
+                .map_err(|error| error.to_string())?,
+            ExportFormat::Mermaid | ExportFormat::PlantUml => service
+                .export(&diagram, format)
+                .map_err(|error| error.to_string())?
+                .into_bytes(),
         };
-        let mut value = match format {
-            ExportFormat::Png => {
-                let bytes = self
-                    .manager
-                    .service()
-                    .export_bytes(&diagram, format)
-                    .map_err(|error| error.to_string())?;
-                json!({
-                    "format": format.id(),
-                    "mimeType": "image/png",
-                    "encoding": "base64",
-                    "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-                    "byteLength": bytes.len(),
-                })
-            }
-            ExportFormat::Svg => {
-                let text = self
-                    .manager
-                    .service()
-                    .export(&diagram, format)
-                    .map_err(|error| error.to_string())?;
-                json!({
-                    "format": format.id(),
-                    "mimeType": "image/svg+xml",
-                    "encoding": "text",
-                    "text": text,
-                    "byteLength": text.len(),
-                })
-            }
-            ExportFormat::Mermaid | ExportFormat::PlantUml => {
-                let text = self
-                    .manager
-                    .service()
-                    .export(&diagram, format)
-                    .map_err(|error| error.to_string())?;
-                json!({
-                    "format": format.id(),
-                    "mimeType": "text/plain",
-                    "encoding": "text",
-                    "text": text,
-                    "byteLength": text.len(),
-                })
-            }
+        let mime = match format {
+            ExportFormat::Png => "image/png",
+            ExportFormat::Svg => "image/svg+xml",
+            ExportFormat::Mermaid | ExportFormat::PlantUml => "text/plain",
         };
-        if let Some(path) = saved_to {
-            if let Some(object) = value.as_object_mut() {
-                object.insert("savedTo".to_owned(), Value::String(path));
-            }
+        let mut value = serde_json::Map::new();
+        value.insert("format".to_owned(), json!(format.id()));
+        value.insert("mimeType".to_owned(), json!(mime));
+        value.insert("byteLength".to_owned(), json!(bytes.len()));
+        if let Some((width, height)) = export_dimensions(format, &bytes) {
+            value.insert("width".to_owned(), json!(width));
+            value.insert("height".to_owned(), json!(height));
         }
-        Ok(value)
+        if let Some(path) = &request.path {
+            // Compact reply: the content goes to the file, not to the client.
+            let saved = service
+                .save_export_with(path, &diagram, format, &options)
+                .map_err(|error| error.to_string())?;
+            value.insert("savedTo".to_owned(), Value::String(saved));
+            return Ok(Value::Object(value));
+        }
+        if bytes.len() > EXPORT_INLINE_LIMIT {
+            return Err(format!(
+                "the {} export is {} bytes, above the {} byte inline limit: pass `path` to save it to a file instead",
+                format.id(),
+                bytes.len(),
+                EXPORT_INLINE_LIMIT
+            ));
+        }
+        if format == ExportFormat::Png {
+            value.insert("encoding".to_owned(), json!("base64"));
+            value.insert(
+                "base64".to_owned(),
+                json!(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+            );
+        } else {
+            value.insert("encoding".to_owned(), json!("text"));
+            value.insert(
+                "text".to_owned(),
+                json!(String::from_utf8_lossy(&bytes).into_owned()),
+            );
+        }
+        Ok(Value::Object(value))
     }
 
     fn resource_list(&self) -> Vec<Resource> {
@@ -1924,10 +2872,30 @@ impl ServerHandler for FlexUmlServer {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_prompts()
                 .build(),
         )
         .with_server_info(Implementation::new("flexuml", env!("CARGO_PKG_VERSION")))
         .with_instructions(GUIDE)
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, rmcp::ErrorData> {
+        Ok(ListPromptsResult::with_all_items(prompts::list()))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, rmcp::ErrorData> {
+        let arguments = request.arguments.unwrap_or_default();
+        prompts::get(&request.name, &arguments)
+            .map(Into::into)
+            .map_err(|message| rmcp::ErrorData::invalid_params(message, None))
     }
 
     async fn list_resources(
@@ -2022,7 +2990,7 @@ pub fn build_router(manager: Arc<McpManager>, port: u16, token: String) -> Route
     ];
     let config = StreamableHttpServerConfig::default()
         .with_json_response(true)
-        .with_sse_keep_alive(None)
+        .with_sse_keep_alive(Some(std::time::Duration::from_secs(15)))
         .with_legacy_session_mode(true)
         .with_allowed_hosts(allowed_hosts)
         .with_allowed_origins(allowed_origins)
@@ -2038,7 +3006,7 @@ pub fn build_router(manager: Arc<McpManager>, port: u16, token: String) -> Route
     let auth_state = AuthState { token };
     Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(auth_state, require_bearer))
+        .route_layer(middleware::from_fn_with_state(auth_state, require_bearer))
 }
 
 #[derive(Clone)]
@@ -2055,7 +3023,7 @@ async fn require_bearer(
     let authorized = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(bearer_token)
         .map(|token| constant_time_eq(token.trim().as_bytes(), state.token.as_bytes()))
         .unwrap_or(false);
     if !authorized {
@@ -2071,6 +3039,13 @@ async fn require_bearer(
         return response;
     }
     next.run(request).await
+}
+
+/// Extracts the credentials of an `Authorization: Bearer` header. The scheme is
+/// case-insensitive (RFC 7235 section 2.1).
+fn bearer_token(value: &str) -> Option<&str> {
+    let (scheme, token) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(token)
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

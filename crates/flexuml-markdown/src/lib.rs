@@ -34,7 +34,8 @@ use std::fmt;
 
 use flexuml_application::{AppError, MarkdownCodec};
 use flexuml_domain::{
-    Diagram, DiagramKind, Element, ElementKind, Point, Relationship, RelationshipKind,
+    Diagram, DiagramKind, DiagramMeta, Element, ElementKind, LineWeight, Point, Relationship,
+    RelationshipKind,
 };
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,92 @@ struct FrontMatter {
     #[serde(rename = "type")]
     kind: String,
     title: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    subtitle: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    project: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    author: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    organization: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    version: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    status: String,
+    #[serde(
+        default,
+        deserialize_with = "de_text",
+        skip_serializing_if = "String::is_empty"
+    )]
+    date: String,
+    /// Export decoration switches; written only when turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frame: Option<bool>,
+    #[serde(default, rename = "showTitle", skip_serializing_if = "Option::is_none")]
+    show_title: Option<bool>,
+    #[serde(
+        default,
+        rename = "titleBlock",
+        skip_serializing_if = "Option::is_none"
+    )]
+    title_block: Option<bool>,
+}
+
+/// Reads a scalar as text, so `version: 1.0` or `date: 2026-12-17` need no quotes.
+fn de_text<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct TextVisitor;
+    impl Visitor<'_> for TextVisitor {
+        type Value = String;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a text or number value")
+        }
+        fn visit_str<E>(self, value: &str) -> Result<String, E> {
+            Ok(value.trim().to_owned())
+        }
+        fn visit_f64<E>(self, value: f64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+        fn visit_i64<E>(self, value: i64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+        fn visit_u64<E>(self, value: u64) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+        fn visit_bool<E>(self, value: bool) -> Result<String, E> {
+            Ok(value.to_string())
+        }
+        fn visit_unit<E>(self) -> Result<String, E> {
+            Ok(String::new())
+        }
+    }
+    deserializer.deserialize_any(TextVisitor)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -123,6 +210,12 @@ struct ElementBlock {
     id: String,
     kind: String,
     name: String,
+    /// Multi-line note body; absent means "show the name".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    text: String,
+    /// Explicit abstract classifier flag.
+    #[serde(default, rename = "abstract", skip_serializing_if = "is_false")]
+    is_abstract: bool,
     #[serde(deserialize_with = "de_f64_lenient")]
     x: f64,
     #[serde(deserialize_with = "de_f64_lenient")]
@@ -209,6 +302,18 @@ struct RelationshipBlock {
     order: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waypoints: Vec<PointBlock>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
+    color: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
+    line_weight: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     props: BTreeMap<String, String>,
 }
@@ -309,6 +414,16 @@ impl FlexMarkdownCodec {
             flexuml: FORMAT_VERSION,
             kind: diagram.kind.id().to_owned(),
             title: diagram.title.clone(),
+            subtitle: diagram.meta.subtitle.trim().to_owned(),
+            project: diagram.meta.project.trim().to_owned(),
+            author: diagram.meta.author.trim().to_owned(),
+            organization: diagram.meta.organization.trim().to_owned(),
+            version: diagram.meta.version.trim().to_owned(),
+            status: diagram.meta.status.trim().to_owned(),
+            date: diagram.meta.date.trim().to_owned(),
+            frame: (!diagram.meta.frame).then_some(false),
+            show_title: (!diagram.meta.show_title).then_some(false),
+            title_block: (!diagram.meta.title_block).then_some(false),
         };
         let front_yaml = serde_yaml::to_string(&front)
             .map_err(|error| MarkdownError::InvalidFrontMatter(error.to_string()))?;
@@ -326,6 +441,8 @@ impl FlexMarkdownCodec {
                     id: element.id.clone(),
                     kind: element.kind.as_str().to_owned(),
                     name: element.name.clone(),
+                    text: element.text.clone(),
+                    is_abstract: element.is_abstract,
                     x: element.x,
                     y: element.y,
                     width: element.width,
@@ -360,6 +477,8 @@ impl FlexMarkdownCodec {
                             y: point.y,
                         })
                         .collect(),
+                    color: relationship.color.clone(),
+                    line_weight: relationship.line_weight.map(|w| w.as_str().to_owned()),
                     props: relationship.props.clone(),
                 })
                 .collect(),
@@ -407,11 +526,42 @@ impl FlexMarkdownCodec {
         let block: ModelBlock = serde_yaml::from_str(&block_text)
             .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))?;
 
+        let line_weights = block
+            .relationships
+            .iter()
+            .map(|relationship| {
+                relationship
+                    .line_weight
+                    .as_deref()
+                    .map(|text| {
+                        LineWeight::parse(text).ok_or_else(|| {
+                            MarkdownError::InvalidModelBlock(format!(
+                                "unknown line_weight `{text}` on relationship `{}` (use thin, normal or bold)",
+                                relationship.id
+                            ))
+                        })
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
         let diagram = Diagram {
             id: block.id,
             title: front.title,
             kind,
             description,
+            meta: DiagramMeta {
+                subtitle: front.subtitle,
+                project: front.project,
+                author: front.author,
+                organization: front.organization,
+                version: front.version,
+                status: front.status,
+                date: front.date,
+                frame: front.frame.unwrap_or(true),
+                show_title: front.show_title.unwrap_or(true),
+                title_block: front.title_block.unwrap_or(true),
+            },
             elements: block
                 .elements
                 .into_iter()
@@ -419,6 +569,8 @@ impl FlexMarkdownCodec {
                     id: element.id,
                     kind: ElementKind::new(element.kind),
                     name: element.name,
+                    text: element.text,
+                    is_abstract: element.is_abstract,
                     x: element.x,
                     y: element.y,
                     width: element.width,
@@ -435,7 +587,8 @@ impl FlexMarkdownCodec {
             relationships: block
                 .relationships
                 .into_iter()
-                .map(|relationship| Relationship {
+                .zip(line_weights)
+                .map(|(relationship, line_weight)| Relationship {
                     id: relationship.id,
                     kind: RelationshipKind::new(relationship.kind),
                     from: relationship.from,
@@ -450,6 +603,8 @@ impl FlexMarkdownCodec {
                         .into_iter()
                         .map(|point| Point::new(point.x, point.y))
                         .collect(),
+                    color: relationship.color,
+                    line_weight,
                     props: relationship.props,
                 })
                 .collect(),
@@ -576,6 +731,7 @@ mod tests {
                 .with_label("places")
                 .with_source_multiplicity("1")
                 .with_target_multiplicity("0..*")
+                .with_color("#d97706")
                 .with_waypoints([Point::new(360.0, 180.0), Point::new(360.0, 240.0)])])
     }
 
@@ -586,6 +742,7 @@ mod tests {
         assert!(markdown.contains("# Order system"));
         assert!(markdown.contains("```flexuml\n"));
         assert!(markdown.contains("kind: association"));
+        assert!(markdown.contains("color: '#d97706'") || markdown.contains("color: \"#d97706\""));
         assert!(markdown.ends_with("```\n"));
     }
 
@@ -601,12 +758,100 @@ mod tests {
     }
 
     #[test]
+    fn note_text_and_abstract_flag_roundtrip_and_stay_out_of_plain_files() {
+        let plain = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        assert!(!plain.contains("text:") && !plain.contains("abstract:"));
+        let body = "First line of the note.\nSecond line: with a colon\n\n  indented third line";
+        let diagram = sample_diagram().with_elements([
+            Element::new("note-1", "note", "retry-note", 0.0, 0.0, 200.0, 100.0).with_text(body),
+            Element::new("base", "class", "Base", 0.0, 200.0, 200.0, 100.0).with_abstract(true),
+        ]);
+        let markdown = FlexMarkdownCodec.encode_diagram(&diagram).unwrap();
+        assert!(markdown.contains("text:"), "{markdown}");
+        assert!(markdown.contains("abstract: true"), "{markdown}");
+        let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+        assert_eq!(decoded.element("note-1").unwrap().text, body);
+        assert!(decoded.element("base").unwrap().is_abstract);
+        assert_eq!(diagram, decoded);
+    }
+
+    #[test]
+    fn old_note_files_without_text_still_decode() {
+        let markdown = FlexMarkdownCodec
+            .encode_diagram(&sample_diagram().with_elements([Element::new(
+                "n", "note", "Old note", 0.0, 0.0, 200.0, 100.0,
+            )]))
+            .unwrap();
+        let note = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+        let note = note.element("n").unwrap();
+        assert_eq!(note.text, "");
+        assert_eq!(note.display_text(), "Old note");
+    }
+    #[test]
+    fn line_weight_roundtrips_and_is_written_only_when_set() {
+        let plain = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        assert!(!plain.contains("line_weight"));
+        let weighted = sample_diagram().with_relationships([Relationship::new(
+            "r1",
+            "association",
+            "customer",
+            "order",
+        )
+        .with_line_weight(LineWeight::Bold)]);
+        let markdown = FlexMarkdownCodec.encode_diagram(&weighted).unwrap();
+        assert!(markdown.contains("line_weight: bold"));
+        let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+        assert_eq!(decoded.relationships[0].line_weight, Some(LineWeight::Bold));
+        assert_eq!(weighted, decoded);
+    }
+
+    #[test]
+    fn unknown_line_weight_is_rejected() {
+        let markdown = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        let broken = markdown.replace(
+            "kind: association",
+            "kind: association\n  line_weight: heavy",
+        );
+        let error = FlexMarkdownCodec.decode_diagram(&broken).unwrap_err();
+        assert!(error.to_string().contains("line_weight `heavy`"), "{error}");
+    }
+
+    #[test]
     fn roundtrip_keeps_user_heading_in_description() {
         let original = sample_diagram().with_description("# Overview\n\nDetails here.");
         let markdown = FlexMarkdownCodec.encode_diagram(&original).unwrap();
         let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
         assert_eq!(decoded.description, "# Overview\n\nDetails here.");
         assert_eq!(original, decoded);
+    }
+
+    #[test]
+    fn metadata_roundtrips_and_defaults_stay_out_of_the_file() {
+        let codec = FlexMarkdownCodec::new();
+        let plain = codec.encode_diagram(&sample_diagram()).unwrap();
+        for key in ["author:", "frame:", "showTitle:", "titleBlock:", "date:"] {
+            assert!(!plain.contains(key), "{key} leaked into a default document");
+        }
+        let mut diagram = sample_diagram();
+        diagram.meta = DiagramMeta {
+            subtitle: "Release candidate".into(),
+            project: "Orders".into(),
+            author: "A. Writer".into(),
+            organization: "Example Org".into(),
+            version: "1.2".into(),
+            status: "draft".into(),
+            date: "2026-01-31".into(),
+            frame: false,
+            show_title: false,
+            title_block: false,
+        };
+        let text = codec.encode_diagram(&diagram).unwrap();
+        assert!(text.contains("titleBlock: false"));
+        assert_eq!(codec.decode_diagram(&text).unwrap().meta, diagram.meta);
+        let unquoted = text
+            .replace("version: '1.2'", "version: 1.2")
+            .replace("date: '2026-01-31'", "date: 2026-01-31");
+        assert_eq!(codec.decode_diagram(&unquoted).unwrap().meta, diagram.meta);
     }
 
     #[test]

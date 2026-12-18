@@ -7,7 +7,10 @@
 
 mod commands;
 mod dto;
+mod layout_commands;
 mod mcp;
+mod settings;
+mod window_state;
 
 use std::sync::Arc;
 
@@ -36,7 +39,12 @@ pub fn build_service() -> Arc<dyn DiagramUseCases> {
 pub fn build_state() -> AppState {
     let service = build_service();
     let mcp = Arc::new(McpManager::new(service.clone()));
-    AppState { service, mcp }
+    let settings = mcp.app_settings().clone();
+    AppState {
+        service,
+        mcp,
+        settings,
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -49,7 +57,9 @@ pub fn run() {
             let manager = state.mcp.clone();
             if let Ok(config_dir) = app.path().app_config_dir() {
                 manager.configure_settings_path(config_dir.join("mcp.json"));
+                state.settings.configure(config_dir.join("settings.json"));
             }
+            window_state::restore(app);
             let handle = app.handle().clone();
             manager.set_emitter(Arc::new(move |request| {
                 let _ = handle.emit("flexuml-mcp-request", request);
@@ -60,6 +70,12 @@ pub fn run() {
                 }
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            window_state::track(window, event);
+            if let tauri::WindowEvent::Destroyed = event {
+                window.state::<AppState>().mcp.detach();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_catalog,
@@ -74,8 +90,11 @@ pub fn run() {
             commands::export_diagram_bytes,
             commands::save_export_file,
             commands::get_example,
+            commands::settings_get,
+            commands::settings_save,
             commands::validate_diagram,
             commands::layout_diagram,
+            commands::apply_palette_command,
             commands::layout_report_command,
             commands::poll_document,
             commands::mcp_status,
@@ -86,6 +105,10 @@ pub fn run() {
             commands::mcp_regenerate_token,
             commands::mcp_guide,
             commands::mcp_respond,
+            layout_commands::analyze_layout,
+            layout_commands::settle_move,
+            layout_commands::route_relationship_command,
+            layout_commands::find_free_position_command,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start FlexUML");

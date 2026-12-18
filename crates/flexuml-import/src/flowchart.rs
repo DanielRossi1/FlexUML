@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 
 use flexuml_domain::{DiagramKind, Element, LayoutDirection, Relationship};
 
-use crate::common::{first_word, split_top, unquote, Failure, Ids, Line, Outcome, Parse};
+use crate::common::{
+    first_word, split_top, split_unquoted, strip_class_shorthand, unquote, Failure, Ids, Line,
+    Outcome, Parse,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shape {
@@ -37,12 +40,17 @@ struct Term {
     key: String,
     shape: Shape,
     label: Option<String>,
+    warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct Op {
     style: Style,
     head: bool,
+    /// Arrow heads on both ends (`<-->`).
+    both: bool,
+    /// `~~~` links only influence Mermaid's layout and draw nothing.
+    invisible: bool,
     label: Option<String>,
 }
 
@@ -59,6 +67,7 @@ struct Edge {
     from: String,
     to: String,
     op: Op,
+    line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +86,7 @@ struct Graph {
     group_index: BTreeMap<String, usize>,
     /// Open subgraphs: (group key, line where it was opened).
     stack: Vec<(String, usize)>,
+    warnings: Vec<Failure>,
 }
 
 pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
@@ -96,24 +106,27 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
     let mut graph = Graph::default();
     let mut outcome_warnings = Vec::new();
     for line in &lines[1..] {
-        let text = line.text.trim().trim_end_matches(';').trim();
-        let (word, rest) = first_word(text);
-        match word {
-            "" => {}
-            "subgraph" => graph.open_group(rest, line.no),
-            "end" => {
-                if graph.stack.pop().is_none() {
-                    return Err(Failure::new(line.no, "`end` without an open subgraph"));
+        for part in split_unquoted(line.text.trim(), ';') {
+            let text = part.trim();
+            let (word, rest) = first_word(text);
+            match word {
+                "" => {}
+                "subgraph" => graph.open_group(rest, line.no),
+                "end" => {
+                    if graph.stack.pop().is_none() {
+                        return Err(Failure::new(line.no, "`end` without an open subgraph"));
+                    }
                 }
+                "direction" => {}
+                "classDef" | "class" | "style" | "linkStyle" | "click" | "accTitle"
+                | "accDescr" => {
+                    outcome_warnings.push(Failure::new(
+                        line.no,
+                        format!("`{word}` is not supported and was ignored"),
+                    ));
+                }
+                _ => graph.statement(text, line.no)?,
             }
-            "direction" => {}
-            "classDef" | "class" | "style" | "linkStyle" | "click" | "accTitle" | "accDescr" => {
-                outcome_warnings.push(Failure::new(
-                    line.no,
-                    format!("`{word}` is not supported and was ignored"),
-                ));
-            }
-            _ => graph.statement(text, line.no)?,
         }
     }
     if let Some((_, opened)) = graph.stack.last() {
@@ -124,6 +137,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
     }
 
     let mut outcome = build(&graph, direction);
+    outcome.warnings.extend(graph.warnings.clone());
     outcome.warnings.extend(outcome_warnings);
     Ok(outcome)
 }
@@ -168,7 +182,11 @@ impl Graph {
                 if raw.is_empty() {
                     return Err(Failure::new(no, "missing node before or after an edge"));
                 }
-                terms.push(parse_term(&raw, no)?);
+                let term = parse_term(&raw, no)?;
+                if let Some(message) = &term.warning {
+                    self.warnings.push(Failure::new(no, message.clone()));
+                }
+                terms.push(term);
             }
             groups.push(terms);
         }
@@ -178,12 +196,20 @@ impl Graph {
             }
         }
         for (index, op) in ops.into_iter().enumerate() {
+            if op.invisible {
+                self.warnings.push(Failure::new(
+                    no,
+                    "invisible link `~~~` draws nothing; no edge was imported",
+                ));
+                continue;
+            }
             for from in &groups[index] {
                 for to in &groups[index + 1] {
                     self.edges.push(Edge {
                         from: from.key.clone(),
                         to: to.key.clone(),
                         op: op.clone(),
+                        line: no,
                     });
                 }
             }
@@ -194,6 +220,10 @@ impl Graph {
     fn define(&mut self, term: &Term) {
         if let Some(&index) = self.node_index.get(&term.key) {
             let node = &mut self.nodes[index];
+            // Mermaid assigns a node mentioned inside a subgraph to it.
+            if node.parent.is_none() {
+                node.parent = self.stack.last().map(|(open, _)| open.clone());
+            }
             if term.shape != Shape::Plain {
                 node.shape = term.shape;
                 if let Some(label) = &term.label {
@@ -272,6 +302,12 @@ fn split_statement(text: &str, no: usize) -> Parse<(Vec<String>, Vec<Op>)> {
 fn match_arrow(rest: &str) -> Option<(usize, Op)> {
     let lead = usize::from(rest.starts_with('<'));
     let body = &rest[lead..];
+    if lead == 0 && body.starts_with("~~~") {
+        let tildes = body.chars().take_while(|ch| *ch == '~').count();
+        let mut op = plain(false, Style::Normal);
+        op.invisible = true;
+        return Some((tildes, op));
+    }
     if body.starts_with("-- ") || body.starts_with("--\t") {
         return labelled(rest, lead, 2, &["-->", "---"], Style::Normal);
     }
@@ -282,7 +318,7 @@ fn match_arrow(rest: &str) -> Option<(usize, Op)> {
         return labelled(rest, lead, 2, &["==>", "==="], Style::Thick);
     }
     if body.starts_with("-.->") {
-        return Some((lead + 4, plain(true, Style::Dotted)));
+        return Some((lead + 4, both(lead, plain(true, Style::Dotted))));
     }
     if body.starts_with("-.-") {
         return Some((lead + 3, plain(false, Style::Dotted)));
@@ -291,10 +327,10 @@ fn match_arrow(rest: &str) -> Option<(usize, Op)> {
     if dashes >= 2 {
         let after = &body[dashes..];
         if after.starts_with('>') {
-            return Some((lead + dashes + 1, plain(true, Style::Normal)));
+            return Some((lead + dashes + 1, both(lead, plain(true, Style::Normal))));
         }
         if after.starts_with('o') || after.starts_with('x') {
-            return Some((lead + dashes + 1, plain(true, Style::Normal)));
+            return Some((lead + dashes + 1, both(lead, plain(true, Style::Normal))));
         }
         if dashes >= 3 {
             return Some((lead + dashes, plain(false, Style::Normal)));
@@ -304,7 +340,7 @@ fn match_arrow(rest: &str) -> Option<(usize, Op)> {
     if equals >= 2 {
         let after = &body[equals..];
         if after.starts_with('>') {
-            return Some((lead + equals + 1, plain(true, Style::Thick)));
+            return Some((lead + equals + 1, both(lead, plain(true, Style::Thick))));
         }
         if equals >= 3 {
             return Some((lead + equals, plain(false, Style::Thick)));
@@ -313,10 +349,17 @@ fn match_arrow(rest: &str) -> Option<(usize, Op)> {
     None
 }
 
+fn both(lead: usize, mut op: Op) -> Op {
+    op.both = lead == 1;
+    op
+}
+
 fn plain(head: bool, style: Style) -> Op {
     Op {
         style,
         head,
+        both: false,
+        invisible: false,
         label: None,
     }
 }
@@ -330,11 +373,20 @@ fn labelled(
 ) -> Option<(usize, Op)> {
     let body = &rest[lead + opener..];
     let mut best: Option<(usize, &str)> = None;
-    for closer in closers {
-        if let Some(position) = body.find(closer) {
-            if best.is_none_or(|(current, _)| position < current) {
-                best = Some((position, closer));
-            }
+    let mut quoted = false;
+    for (position, ch) in body.char_indices() {
+        if ch == '"' {
+            quoted = !quoted;
+        }
+        if quoted {
+            continue;
+        }
+        if let Some(closer) = closers
+            .iter()
+            .find(|closer| body[position..].starts_with(**closer))
+        {
+            best = Some((position, closer));
+            break;
         }
     }
     let (position, closer) = best?;
@@ -349,13 +401,19 @@ fn labelled(
         Op {
             style,
             head,
+            both: lead == 1 && head,
+            invisible: false,
             label: Some(unquote(label)),
         },
     ))
 }
 
 fn parse_term(raw: &str, no: usize) -> Parse<Term> {
-    let text = raw.split(":::").next().unwrap_or("").trim();
+    let cleaned = strip_class_shorthand(raw);
+    let text = cleaned.trim();
+    if let Some(at) = text.find("@{") {
+        return parse_shape_data(text, at, no);
+    }
     let end = text
         .find(|ch: char| matches!(ch, '[' | '(' | '{' | '>') || ch.is_whitespace())
         .unwrap_or(text.len());
@@ -369,6 +427,7 @@ fn parse_term(raw: &str, no: usize) -> Parse<Term> {
             key: key.to_owned(),
             shape: Shape::Plain,
             label: None,
+            warning: None,
         });
     }
     const OPENERS: &[(&str, &str, Shape)] = &[
@@ -395,6 +454,7 @@ fn parse_term(raw: &str, no: usize) -> Parse<Term> {
                 key: key.to_owned(),
                 shape: *shape,
                 label: Some(unquote(inner)),
+                warning: None,
             });
         }
     }
@@ -402,6 +462,70 @@ fn parse_term(raw: &str, no: usize) -> Parse<Term> {
         no,
         format!("malformed node `{raw}` (unsupported or unbalanced shape)"),
     ))
+}
+
+/// Parses the `id@{ shape: rect, label: "text" }` form. Only `shape` and
+/// `label` are read; other keys are ignored.
+fn parse_shape_data(text: &str, at: usize, no: usize) -> Parse<Term> {
+    let key = text[..at].trim();
+    if key.is_empty() {
+        return Err(Failure::new(no, format!("missing node id in `{text}`")));
+    }
+    let Some(inner) = text[at + 2..].trim_end().strip_suffix('}') else {
+        return Err(Failure::new(
+            no,
+            format!("unterminated `@{{ }}` in `{text}`"),
+        ));
+    };
+    let mut shape = Shape::Box;
+    let mut label = None;
+    let mut warning = None;
+    for pair in split_top(inner, ',') {
+        let Some((name, value)) = pair.split_once(':') else {
+            continue;
+        };
+        let value = unquote(value);
+        match name.trim() {
+            "label" => label = Some(value),
+            "shape" => match data_shape(&value) {
+                Some(found) => shape = found,
+                None => {
+                    warning = Some(format!(
+                        "node shape `{value}` is not supported; a plain box was used"
+                    ));
+                }
+            },
+            _ => {}
+        }
+    }
+    Ok(Term {
+        key: key.to_owned(),
+        shape,
+        label,
+        warning,
+    })
+}
+
+fn data_shape(name: &str) -> Option<Shape> {
+    Some(match name {
+        "rect" | "rectangle" | "proc" | "process" | "task" => Shape::Box,
+        "rounded" | "event" => Shape::Round,
+        "stadium" | "terminal" | "pill" => Shape::Stadium,
+        "fr-rect" | "subproc" | "subprocess" | "subroutine" | "framed-rectangle" => {
+            Shape::Subroutine
+        }
+        "cyl" | "cylinder" | "db" | "database" => Shape::Cylinder,
+        "circle" | "circ" => Shape::Circle,
+        "dbl-circ" | "double-circle" => Shape::DoubleCircle,
+        "diam" | "diamond" | "decision" | "question" => Shape::Diamond,
+        "hex" | "hexagon" | "prepare" => Shape::Hexagon,
+        "lean-r" | "lean-l" | "in-out" | "out-in" | "lean-right" | "lean-left" => {
+            Shape::Parallelogram
+        }
+        "trap-b" | "trap-t" | "priority" | "manual" => Shape::Trapezoid,
+        "odd" => Shape::Asymmetric,
+        _ => return None,
+    })
 }
 
 /// Node ids that the Mermaid exporter writes for the activity pseudo-nodes.
@@ -456,6 +580,13 @@ fn build(graph: &Graph, direction: LayoutDirection) -> Outcome {
     }
 
     for node in &graph.nodes {
+        // An id that names a subgraph refers to that subgraph, not to a node.
+        if let Some(group) = group_reference(graph, node) {
+            if let Some(target) = element_of.get(&group).cloned() {
+                element_of.insert(node.key.clone(), target);
+                continue;
+            }
+        }
         let id = ids.element(&node.key);
         element_of.insert(node.key.clone(), id.clone());
         let (incoming, outgoing) = degree.get(node.key.as_str()).copied().unwrap_or((0, 0));
@@ -481,6 +612,22 @@ fn build(graph: &Graph, direction: LayoutDirection) -> Outcome {
         let (Some(from), Some(to)) = (element_of.get(&edge.from), element_of.get(&edge.to)) else {
             continue;
         };
+        if from == to && edge.from != edge.to {
+            continue;
+        }
+        if related_by_containment(&outcome.diagram, from, to) {
+            outcome.warnings.push(Failure::new(
+                edge.line,
+                format!("edge between `{from}` and its own enclosing subgraph or member was not imported"),
+            ));
+            continue;
+        }
+        if activity && !edge.op.head {
+            outcome.warnings.push(Failure::new(
+                edge.line,
+                format!("undirected link `{from}` - `{to}` has no activity equivalent; imported as a control flow"),
+            ));
+        }
         let kind = if activity {
             "flow"
         } else if edge.op.head {
@@ -492,6 +639,9 @@ fn build(graph: &Graph, direction: LayoutDirection) -> Outcome {
         if let Some(label) = edge.op.label.as_ref().filter(|label| !label.is_empty()) {
             relationship = relationship.with_label(label.clone());
         }
+        if edge.op.both {
+            relationship = relationship.with_prop("direction", "bidirectional");
+        }
         match edge.op.style {
             Style::Normal => {}
             Style::Dotted => relationship = relationship.with_prop("style", "dotted"),
@@ -500,6 +650,33 @@ fn build(graph: &Graph, direction: LayoutDirection) -> Outcome {
         outcome.diagram.push_relationship(relationship);
     }
     outcome
+}
+
+/// Group key when a plain, unlabelled node actually names a subgraph.
+fn group_reference(graph: &Graph, node: &Node) -> Option<String> {
+    let key = format!("#{}", node.key);
+    (node.shape == Shape::Plain && node.label == node.key && graph.group_index.contains_key(&key))
+        .then_some(key)
+}
+
+/// True when one element is the other's ancestor.
+fn related_by_containment(diagram: &flexuml_domain::Diagram, a: &str, b: &str) -> bool {
+    let ancestor = |child: &str, parent: &str| {
+        let mut cursor = diagram.element(child).and_then(|el| el.parent.clone());
+        let mut steps = 0;
+        while let Some(id) = cursor {
+            if id == parent {
+                return true;
+            }
+            steps += 1;
+            if steps > diagram.elements.len() {
+                break;
+            }
+            cursor = diagram.element(&id).and_then(|el| el.parent.clone());
+        }
+        false
+    };
+    ancestor(a, b) || ancestor(b, a)
 }
 
 fn graph_shape(shape: Shape) -> Option<&'static str> {

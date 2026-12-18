@@ -3,6 +3,12 @@
 //! The application only sees opaque `location` strings; this adapter is the
 //! only place that knows about paths and `std::fs`.
 
+mod settings;
+
+pub use settings::{
+    AppSettings, ExportPrefs, Profile, SettingsStore, WindowState, SETTINGS_VERSION,
+};
+
 use std::fs;
 use std::path::Path;
 
@@ -46,7 +52,14 @@ impl DocumentStore for FileDocumentStore {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".to_owned());
         let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-        let result = fs::write(&temp, contents).and_then(|()| fs::rename(&temp, path));
+        let result = fs::write(&temp, contents).and_then(|()| {
+            // The temporary file starts with default permissions; carry over
+            // the mode of the file being replaced.
+            if let Ok(metadata) = fs::metadata(path) {
+                fs::set_permissions(&temp, metadata.permissions())?;
+            }
+            fs::rename(&temp, path)
+        });
         if let Err(error) = result {
             let _ = fs::remove_file(&temp);
             return Err(AppError::Storage(format!(
@@ -69,6 +82,24 @@ mod tests {
         let store = FileDocumentStore::new();
         store.write(&location, "contents").unwrap();
         assert_eq!(store.read(&location).unwrap(), "contents");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overwrite_preserves_file_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("flexuml-storage-mode-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.md");
+        let location = path.to_string_lossy().to_string();
+        let store = FileDocumentStore::new();
+        store.write(&location, "first").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        store.write(&location, "second").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
         let _ = fs::remove_dir_all(&dir);
     }
 

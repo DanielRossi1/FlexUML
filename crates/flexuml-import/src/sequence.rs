@@ -24,6 +24,9 @@ enum Frame {
 /// Arrow tokens, longest first so that the leftmost, longest match wins.
 const ARROWS: &[&str] = &["-->>", "-->", "->>", "->", "--)", "-)", "--x", "-x"];
 
+/// (known sender, receiver free of arrows, leftmost, longest).
+type ArrowRank = (bool, bool, std::cmp::Reverse<usize>, usize);
+
 const FRAGMENT_KEYWORDS: &[&str] = &[
     "alt", "opt", "loop", "par", "critical", "break", "neg", "ignore", "consider", "assert",
 ];
@@ -89,7 +92,7 @@ impl Sequence {
             self.declare(rest, word == "actor", no);
         } else if word == "activate" {
             let id = self.lifeline(&unquote(rest));
-            self.pending_activate = Some(id);
+            self.activate(id);
         } else if word == "deactivate" {
             let id = self.lifeline(&unquote(rest));
             if let Some(index) = self.last_message {
@@ -123,6 +126,51 @@ impl Sequence {
             self.message(text, no)?;
         }
         Ok(())
+    }
+
+    /// `activate X`: the bar starts at the message just written when that
+    /// message ends on X (the same as the `+` shorthand); otherwise at the next one.
+    fn activate(&mut self, id: String) {
+        if let Some(index) = self.last_message {
+            if let Some(last) = self.out().diagram.relationships.get_mut(index) {
+                if last.to == id {
+                    if !last.props.contains_key("activate") {
+                        last.props.insert("activate".to_owned(), id);
+                    }
+                    return;
+                }
+            }
+        }
+        self.pending_activate = Some(id);
+    }
+
+    /// Finds the arrow that separates sender and receiver. Candidates are
+    /// ranked: the sender is a known participant, the receiver holds no further
+    /// arrow, then leftmost, then longest. This keeps `X-xray->>DB` whole.
+    fn find_arrow(&self, head: &str) -> Option<(usize, &'static str)> {
+        let mut best: Option<(ArrowRank, usize, &'static str)> = None;
+        for arrow in ARROWS {
+            for (position, _) in head.match_indices(arrow) {
+                let left = unquote(&head[..position]);
+                let right = head[position + arrow.len()..]
+                    .trim()
+                    .trim_start_matches(['+', '-'])
+                    .trim();
+                if left.is_empty() || right.is_empty() {
+                    continue;
+                }
+                let rank = (
+                    self.lifelines.contains_key(&left),
+                    !ARROWS.iter().any(|other| right.contains(other)),
+                    std::cmp::Reverse(position),
+                    arrow.len(),
+                );
+                if best.as_ref().is_none_or(|(current, _, _)| rank > *current) {
+                    best = Some((rank, position, arrow));
+                }
+            }
+        }
+        best.map(|(_, position, arrow)| (position, arrow))
     }
 
     fn declare(&mut self, rest: &str, actor: bool, no: usize) {
@@ -184,10 +232,30 @@ impl Sequence {
         if text.is_empty() {
             return Err(Failure::new(no, "note with empty text"));
         }
+        let head = rest[..colon].trim();
+        let placement = ["right of", "left of", "over"].into_iter().find(|prefix| {
+            head.strip_prefix(prefix)
+                .is_some_and(|r| r.starts_with(' '))
+        });
+        let anchors: Vec<String> = match placement {
+            Some(prefix) => head[prefix.len()..]
+                .split(',')
+                .map(unquote)
+                .filter(|name| !name.is_empty())
+                .map(|name| self.lifeline(&name))
+                .collect(),
+            None => Vec::new(),
+        };
         let id = self.ids.fresh("note");
-        self.out()
-            .diagram
-            .push_element(Element::with_catalog_size(id, "note", text, 0.0, 0.0));
+        let mut element = Element::with_catalog_size(id, "note", text, 0.0, 0.0);
+        if let Some(placement) = placement.filter(|_| !anchors.is_empty()) {
+            // Sequence diagrams have no note link; the anchor is kept as data.
+            element
+                .props
+                .insert("placement".to_owned(), placement.to_owned());
+            element.props.insert("anchor".to_owned(), anchors.join(","));
+        }
+        self.out().diagram.push_element(element);
         Ok(())
     }
 
@@ -246,15 +314,7 @@ impl Sequence {
             Some(index) => (&text[..index], Some(text[index + 1..].trim())),
             None => (text, None),
         };
-        let mut found: Option<(usize, &str)> = None;
-        for arrow in ARROWS {
-            if let Some(position) = head.find(arrow) {
-                if found.is_none_or(|(current, _)| position < current) {
-                    found = Some((position, arrow));
-                }
-            }
-        }
-        let Some((position, arrow)) = found else {
+        let Some((position, arrow)) = self.find_arrow(head) else {
             return Err(Failure::new(
                 no,
                 format!("unsupported sequence statement `{text}`"),
@@ -285,7 +345,8 @@ impl Sequence {
             "--)" | "-)" => "message_async",
             _ => "message_destroy",
         };
-        let (guard, label) = split_guard(label.unwrap_or(""));
+        let in_fragment = matches!(self.frames.last(), Some(Frame::Fragment { .. }));
+        let (guard, label) = split_guard(label.unwrap_or(""), in_fragment);
         let id = self.ids.fresh("msg");
         let mut relationship = Relationship::new(id, kind, from.clone(), to.clone());
         if !label.is_empty() {
@@ -294,10 +355,20 @@ impl Sequence {
         if let Some(guard) = guard {
             relationship = relationship.with_prop("guard", guard);
         }
-        if let Some(lifeline) = self.pending_activate.take() {
-            relationship = relationship.with_prop("activate", lifeline);
-        } else if activate {
+        if activate {
+            // `+` wins; a pending `activate` of the same lifeline is the same bar.
             relationship = relationship.with_prop("activate", to.clone());
+            if self.pending_activate.as_deref() == Some(to.as_str()) {
+                self.pending_activate = None;
+            }
+        }
+        if let Some(lifeline) = self.pending_activate.take() {
+            if relationship.props.contains_key("activate") {
+                self.out()
+                    .warn(no, "a second activation on one message was ignored");
+            } else {
+                relationship = relationship.with_prop("activate", lifeline);
+            }
         }
         if deactivate_sender {
             relationship = relationship.with_prop("deactivate", from.clone());
@@ -314,12 +385,17 @@ impl Sequence {
     }
 }
 
-/// Splits a leading `[guard]` from a message label.
-fn split_guard(label: &str) -> (Option<String>, String) {
+/// Splits a leading `[guard]` from a message label. Inside a fragment, or when
+/// the brackets hold a condition (spaces), it is a guard as the exporter writes
+/// them; a bare `[POST] /orders` stays plain label text.
+fn split_guard(label: &str, in_fragment: bool) -> (Option<String>, String) {
     let trimmed = label.trim();
     if let Some(rest) = trimmed.strip_prefix('[') {
         if let Some(end) = rest.find(']') {
             let guard = rest[..end].trim().to_owned();
+            if !in_fragment && !guard.contains(' ') {
+                return (None, clean_text(trimmed));
+            }
             let remainder = clean_text(&rest[end + 1..]);
             return (Some(guard).filter(|g| !g.is_empty()), remainder);
         }

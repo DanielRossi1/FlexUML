@@ -57,7 +57,7 @@ Design notes:
 - **`AppError`** is a stable vocabulary (`Validation`, `Codec`, `Storage`, `Export`, `InvalidInput`): adapters translate their technology-specific errors into these cases, and the presentation layer displays them as-is.
 - **Validation lives in the domain** (`Diagram::validate`); the application calls it before every encode, save, or export and after every decode.
 - The **export format** is an application type (`ExportFormat::Mermaid | PlantUml | Svg | Png`), not a magic string. Text formats use `export`/`save_export`; PNG is binary and uses `export_bytes`/`save_export_bytes`.
-- **Layout** (guardrails, routing, auto-layout) is pure domain code in `flexuml-domain/src/layout.rs`. The adapters call it directly: the CLI `layout`/`validate`/`check` commands, the Tauri layout commands and the MCP tools.
+- **Layout** (guardrails, routing, free placement, label anchors, auto-layout) is pure domain code in `flexuml-domain/src/layout.rs` and runs **only in the domain**: there is no second implementation. The adapters call it directly: the CLI `layout`/`validate`/`check` commands, the Tauri layout commands and the MCP tools. The GUI draws routes from the stored waypoints (`js/geometry.js`, render geometry only) and asks the backend for everything else.
 
 ## Composition Root
 
@@ -83,7 +83,7 @@ pub fn build_service() -> Arc<dyn DiagramUseCases> {
 The frontend in `crates/flexuml-desktop/ui/` is a static application (HTML, CSS, and ES modules, with no bundler or npm) served by Tauri as `frontendDist`. It talks to the core **only** through `js/bridge.js`:
 
 - on desktop (`withGlobalTauri: true`) it invokes Tauri commands with `window.__TAURI__.core.invoke` and uses `window.__TAURI__.dialog` for file pickers;
-- in a plain browser it uses `js/mock.js`, which implements the same commands with a small JavaScript YAML codec, `localStorage` as the store, and a simplified exporter.
+- in a plain browser it uses `js/mock.js`, which implements the same commands with a small JavaScript YAML codec, `localStorage` as the store, and a simplified exporter. The mock has no layout engine: positions and waypoints stay as given, the layout checks report nothing and auto layout answers that it needs the desktop app.
 
 The contract between frontend and core is a set of **camelCase** DTOs (defined in `src/dto.rs` and mirrored by `normalizeDiagram` in `js/main.js`).
 
@@ -101,6 +101,10 @@ The contract between frontend and core is a set of **camelCase** DTOs (defined i
 | `validate_diagram(diagram, options)` | domain `Diagram::validate` + layout guardrails | Semantic errors, layout warnings and isolated elements. |
 | `layout_diagram(diagram, direction, options)` | domain `auto_layout` | Deterministic auto-layout (left-to-right or top-to-bottom) that respects locked elements. |
 | `layout_report_command(diagram, options)` | domain `check_layout` | Layout issues only, for the warning panel. |
+| `analyze_layout(diagram, options)` | domain `check_layout`, `Diagram::validate`, `relationship_label_anchors` | Layout issues (with their blocking flag), model errors and label anchors in one call; the GUI runs it after a short debounce following each edit. |
+| `settle_move(diagram, ids, reroute, options)` | domain `reroute_attached`, `check_layout` | Called when a move, resize or nudge ends: re-routes the attached arrows and reports node spacing conflicts. |
+| `route_relationship_command(diagram, relationship_id, hint?, options)` | domain `route_relationship` | Route of one relationship, optionally bent through a dropped point. |
+| `find_free_position_command(diagram, kind, width, height, x, y, options)` | domain `find_free_position` | Free spot for a new element near the drop point. |
 | `poll_document(path, since_ms)` | filesystem | Modification time check used for live reload of the open file. |
 | `mcp_status`, `mcp_attach`, `mcp_detach` | `McpManager` | Status of the embedded server; the frontend attaches as the live editor. |
 | `mcp_set_enabled`, `mcp_set_port`, `mcp_regenerate_token`, `mcp_guide` | `McpManager` | Settings of the embedded server and the built-in guide text. |

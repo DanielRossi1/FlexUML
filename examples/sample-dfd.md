@@ -15,7 +15,7 @@ elements:
   kind: dfd_external_entity
   name: Customer
   x: 40.0
-  y: 110.0
+  y: 115.0
   width: 180.0
   height: 90.0
 - id: validate
@@ -36,21 +36,21 @@ elements:
   kind: dfd_data_store
   name: Orders
   x: 619.0
-  y: 110.0
+  y: 120.0
   width: 200.0
   height: 80.0
 - id: inventory
   kind: dfd_data_store
   name: Inventory
   x: 1245.0
-  y: 110.0
+  y: 120.0
   width: 200.0
   height: 80.0
 - id: supplier
   kind: dfd_external_entity
   name: Supplier
   x: 1570.0
-  y: 110.0
+  y: 115.0
   width: 180.0
   height: 90.0
 relationships:
@@ -60,48 +60,38 @@ relationships:
   to: validate
   label: order details
   waypoints:
-  - x: 314.0
-    y: 140.0
-  - x: 314.0
-    y: 143.33333333333331
+  - x: 275.5
+    y: 134.0
 - id: f2
   kind: data_flow
   from: validate
   to: orders
   label: valid order
   waypoints:
-  - x: 602.0
-    y: 160.0
-  - x: 602.0
-    y: 163.33333333333331
+  - x: 570.0
+    y: 134.0
 - id: f3
   kind: data_flow
   from: orders
   to: fulfil
   label: order to fulfil
   waypoints:
-  - x: 927.0
-    y: 163.33333333333331
-  - x: 927.0
-    y: 160.0
+  - x: 881.5
+    y: 134.0
 - id: f4
   kind: data_flow
   from: fulfil
   to: inventory
   label: reserve items
   waypoints:
-  - x: 1228.0
-    y: 160.0
-  - x: 1228.0
-    y: 163.33333333333331
+  - x: 1189.5
+    y: 134.0
 - id: f5
   kind: data_flow
   from: inventory
   to: supplier
   label: reorder request
   waypoints:
-  - x: 1553.0
-    y: 136.66666666666666
-  - x: 1553.0
-    y: 140.0
+  - x: 1507.5
+    y: 134.0
 ```

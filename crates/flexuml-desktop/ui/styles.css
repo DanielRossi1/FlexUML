@@ -370,14 +370,6 @@ code { font-family: var(--font-mono); font-size: 0.9em; }
 .tok-h1 { color: var(--text); font-weight: 700; }
 .tok-fence { color: #0ea5e9; }
 
-.welcome-footer {
-  max-width: 1320px; width: 100%; margin: 0 auto;
-  padding: 18px 44px 26px;
-  display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-  font-size: 12px; color: var(--text-muted);
-  position: relative; z-index: 1;
-}
-
 /* ============================== Editor shell ============================ */
 
 .editor { background: var(--bg); }
@@ -1154,3 +1146,16 @@ html[data-theme="dark"] .export-image.checker {
 .import-choice { justify-content: flex-start; }
 .import-error { color: var(--danger, #b91c1c); }
 .import-warning { color: var(--muted, #64748b); }
+
+.color-dot.inline { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -1px; margin-right: 2px; cursor: default; border: 1px solid var(--border); }
+.palette-previews { display: grid; gap: 4px; margin: 8px 0; }
+.palette-row { display: flex; gap: 3px; }
+.check-row { display: flex; align-items: center; gap: 6px; font-size: 12px; margin: 6px 0; color: var(--text-soft); }
+
+/* Export decorations and document info */
+.export-decor { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0 0 10px; }
+.export-decor .export-scale { display: inline-flex; align-items: center; gap: 6px; }
+.export-decor .export-scale .select { width: auto; padding: 2px 6px; }
+.meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 8px; }
+.meta-flags { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+#settings-profile { margin-top: 10px; }

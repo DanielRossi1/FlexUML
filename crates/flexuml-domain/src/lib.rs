@@ -6,6 +6,7 @@
 pub mod catalog;
 pub mod layout;
 pub mod model;
+pub mod palette;
 pub mod text;
 
 pub use catalog::{
@@ -20,5 +21,10 @@ pub use layout::{
     LayoutDirection, LayoutIssue, LayoutIssueKind, LayoutOptions,
 };
 pub use model::{
-    Diagram, Element, ElementKind, Point, Relationship, RelationshipKind, ValidationIssue,
+    effective_line_weight, Diagram, DiagramMeta, Element, ElementKind, LineWeight, Point,
+    Relationship, RelationshipKind, ValidationIssue,
+};
+pub use palette::{
+    apply_palette, effective_element_color, effective_relationship_color, find_palette,
+    nested_shade, normalize_color, plan_palette, Palette, PaletteAssignment, PALETTES,
 };

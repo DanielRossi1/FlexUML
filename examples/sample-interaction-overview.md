@@ -73,15 +73,15 @@ relationships:
   from: start
   to: browse
   waypoints:
-  - x: 77.66666666666666
-    y: 131.66666666666666
+  - x: 119.5
+    y: 112.0
 - id: f2
   kind: control_flow
   from: browse
   to: cart
   waypoints:
   - x: 420.0
-    y: 98.33333333333333
+    y: 89.0
 - id: f3
   kind: control_flow
   from: cart
@@ -103,10 +103,8 @@ relationships:
   to: notify
   label: '[no]'
   waypoints:
-  - x: 367.0
+  - x: 286.66666666666663
     y: 255.0
-  - x: 367.0
-    y: 393.3333333333333
 - id: f6
   kind: control_flow
   from: pay
@@ -119,8 +117,6 @@ relationships:
   from: notify
   to: end_ko
   waypoints:
-  - x: 255.0
-    y: 493.0
-  - x: 253.33333333333334
-    y: 493.0
+  - x: 260.0
+    y: 475.0
 ```

@@ -215,7 +215,7 @@ fn per_char(width: f64, px: f64) -> usize {
 /// | other lifelines (stereotype present)  | 12.5 / w-14 / 1               |
 /// | other lifelines                       | 13 / w-14 / 2                 |
 /// | note                                  | 12 / w-22 / 4                 |
-/// | package, profile                      | 13.5 / w-24 / 2               |
+/// | package, profile                      | 13.5 / w-24 / 2; attributes 11 pt, chars (w-24)/(11*CHAR_WIDTH_EM) below the name |
 /// | actor                                 | 12.5 / w-4 / 2                |
 /// | use_case                              | 12.5 / .72w / 3               |
 /// | decision/merge/choice                 | 11 / .55w / 2                 |
@@ -230,12 +230,14 @@ fn per_char(width: f64, px: f64) -> usize {
 /// | state, composite_state (header form)  | 13 / w-24 / 1; attributes 11.5 pt, chars (w-24)/6.4 |
 /// | state (plain)                         | 13 / w-22 / 2                 |
 /// | node, device, execution_environment, container, process | 13.5 / w-d-22 / 2, d=min(13,w/6,h/6) |
-/// | component                             | 13.5 / w-54 / 2               |
-/// | provided/required_interface           | 11.5 / w-6 / 2                |
+/// | component (no attributes)             | 13.5 / w-54 / 2               |
+/// | component (with attributes)           | name 13.5 / w-24 / 2 at body top; attributes 11.5 pt, chars (w-26)/6.44 below a separator |
+/// | provided/required_interface           | 12.5 / w-8 / 3 (label under the circle) |
 /// | port                                  | 11 / w-4 / 2                  |
 /// | artifact and any other kind           | 13 / w-22 / 2                 |
 /// | state_region                          | chars 40                      |
 /// | fragment                              | name chars 44 (top level), branches chars 48 |
+/// | note with a `text` body               | 12 / w-22 / unlimited (height grows) |
 pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
     let w = width;
     let h = el.height;
@@ -288,8 +290,23 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
                 }
             }
         }
+        "note" if has_note_text(el) => {
+            out.push(wrap_block(
+                "name",
+                el.display_text(),
+                NOTE_FONT,
+                w - NOTE_PAD_X,
+                NOTE_MAX_LINES,
+            ));
+        }
         "note" => out.push(name_block(12.0, w - 22.0, 4)),
-        "package" | "profile" => out.push(name_block(13.5, w - 24.0, 2)),
+        "package" | "profile" => {
+            out.push(name_block(13.5, w - 24.0, 2));
+            let max_chars = per_char(w - 24.0, PACKAGE_ATTR_FONT * CHAR_WIDTH_EM);
+            for attr in cells(&el.attributes) {
+                out.push(chars_block("attribute", attr, PACKAGE_ATTR_FONT, max_chars));
+            }
+        }
         "actor" => out.push(name_block(12.5, w - 4.0, 2)),
         "use_case" => out.push(name_block(12.5, w * 0.72, 3)),
         "decision_node" | "merge_node" | "choice_pseudo" => {
@@ -335,12 +352,175 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
             let d = 13.0_f64.min(w / 6.0).min(h / 6.0);
             out.push(name_block(13.5, w - d - 22.0, 2));
         }
-        "component" => out.push(name_block(13.5, w - 54.0, 2)),
-        "provided_interface" | "required_interface" => out.push(name_block(11.5, w - 6.0, 2)),
+        "component" => {
+            let attrs: Vec<&str> = cells(&el.attributes).collect();
+            if attrs.is_empty() {
+                out.push(name_block(13.5, w - 54.0, 2));
+            } else {
+                // Details compartment: the name moves to the body top, the
+                // attributes go below a separator (see COMPONENT_* constants).
+                out.push(name_block(13.5, w - 24.0, 2));
+                let max_chars = per_char(w - 26.0, COMPARTMENT_FONT * CHAR_WIDTH_EM);
+                for attr in attrs {
+                    out.push(chars_block("attribute", attr, COMPARTMENT_FONT, max_chars));
+                }
+            }
+        }
+        "provided_interface" | "required_interface" => {
+            out.push(name_block(INTERFACE_LABEL_FONT, w - 8.0, 3));
+        }
         "port" => out.push(name_block(11.0, w - 4.0, 2)),
         _ => out.push(name_block(13.0, w - 22.0, 2)),
     }
     out
+}
+
+/// Font size of the attribute lines in a component details compartment.
+pub const COMPARTMENT_FONT: f64 = 11.5;
+/// Font size of the attribute lines under a package name.
+pub const PACKAGE_ATTR_FONT: f64 = 11.0;
+/// Line pitch of package attribute lines.
+pub const PACKAGE_ATTR_LINE_H: f64 = 14.5;
+/// Baseline of the first name line of a package, from its top (tab + 30).
+const PACKAGE_NAME_FIRST: f64 = 47.0;
+/// Line pitch of package names.
+const PACKAGE_NAME_LINE_H: f64 = 17.3;
+
+/// Extra height a container package reserves under its title band for its
+/// attribute lines (0 for other kinds or without attributes).
+pub fn package_attr_height(el: &Element) -> f64 {
+    let n = cells(&el.attributes).count();
+    if n == 0 || !matches!(el.kind.as_str(), "package" | "profile") {
+        return 0.0;
+    }
+    n as f64 * PACKAGE_ATTR_LINE_H + 10.0
+}
+
+/// Font size of the label under a provided/required interface circle.
+pub const INTERFACE_LABEL_FONT: f64 = 12.5;
+/// Height of the component header strip (icon and accent).
+pub const COMPONENT_HEADER_H: f64 = 30.0;
+/// Extra offset of the name when a component shows a stereotype line.
+pub const COMPONENT_STEREO_OFFSET: f64 = 12.0;
+/// Baseline of the first name line, measured from the header bottom.
+pub const COMPONENT_NAME_FIRST: f64 = 19.0;
+/// Line pitch of wrapped component names.
+pub const COMPONENT_NAME_LINE_H: f64 = 17.0;
+/// Gap from the last name baseline to the compartment separator.
+pub const COMPARTMENT_GAP: f64 = 8.0;
+/// Line pitch of compartment attribute lines.
+pub const COMPARTMENT_LINE_H: f64 = 15.0;
+/// Space below the last attribute baseline.
+pub const COMPARTMENT_PAD: f64 = 7.0;
+/// Interface circle centre offset and radius used for the label minimum.
+pub const INTERFACE_CENTER_Y: f64 = 30.0;
+pub const INTERFACE_RADIUS: f64 = 18.0;
+/// Gap from the circle bottom to the first label baseline.
+pub const INTERFACE_LABEL_GAP: f64 = 15.0;
+/// Line pitch of the interface label.
+pub const INTERFACE_LABEL_LINE_H: f64 = 15.0;
+
+/// Font size of note text.
+pub const NOTE_FONT: f64 = 12.0;
+/// Horizontal padding of a note (text starts 11 units in, same on the right).
+pub const NOTE_PAD_X: f64 = 22.0;
+/// Line pitch of note text, as drawn by the SVG exporter and the canvas.
+pub const NOTE_LINE_H: f64 = 16.5;
+/// Space above the first line plus below the last one.
+pub const NOTE_PAD_Y: f64 = 20.0;
+/// Widest note produced by [`note_size`].
+pub const NOTE_MAX_WIDTH: f64 = 280.0;
+/// Narrowest note produced by [`note_size`].
+pub const NOTE_MIN_WIDTH: f64 = 96.0;
+/// Notes with a body never truncate: their height grows with the text.
+const NOTE_MAX_LINES: usize = 10_000;
+
+/// True when the note has its own body (`text`), which is drawn untruncated.
+fn has_note_text(el: &Element) -> bool {
+    !el.text.trim().is_empty()
+}
+
+/// Wrapped lines of note text drawn in a note `width` wide.
+fn note_lines(text: &str, width: f64) -> Vec<String> {
+    wrap_lines(text, width - NOTE_PAD_X, NOTE_FONT, NOTE_MAX_LINES)
+}
+
+/// Height of a note that shows `lines` lines of text.
+fn note_height(lines: usize) -> f64 {
+    NOTE_PAD_Y + NOTE_LINE_H * lines.max(1) as f64
+}
+
+/// Width and height that show `text` in full: wrapped at word boundaries at
+/// most [`NOTE_MAX_WIDTH`] wide, as narrow as the longest line allows.
+pub fn note_size(text: &str) -> (f64, f64) {
+    let lines = note_lines(text, NOTE_MAX_WIDTH);
+    let longest = lines
+        .iter()
+        .map(|line| text_width(line, NOTE_FONT))
+        .fold(0.0_f64, f64::max);
+    let width = (longest + NOTE_PAD_X)
+        .ceil()
+        .clamp(NOTE_MIN_WIDTH, NOTE_MAX_WIDTH);
+    let height = note_height(note_lines(text, width).len()).ceil();
+    (width, height)
+}
+
+/// Minimum height (world units) that shows all content of `el` drawn at
+/// `width`: a component with attributes (name, separator, attribute lines) or
+/// an interface with its label under the circle. Returns 0 for every other
+/// element, whose height is not driven by text. Layout code should use
+/// `max(current height, content_height)` so the lines are not clipped.
+pub fn content_height(el: &Element, width: f64) -> f64 {
+    let attrs = cells(&el.attributes).count();
+    match el.kind.as_str() {
+        "note" if has_note_text(el) => note_height(note_lines(el.display_text(), width).len()),
+        "component" if attrs > 0 => {
+            let names = name_lines_at(el, width).len().max(1) as f64;
+            let stereo = el
+                .stereotype
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            let top = COMPONENT_HEADER_H + if stereo { COMPONENT_STEREO_OFFSET } else { 0.0 };
+            top + COMPONENT_NAME_FIRST
+                + (names - 1.0) * COMPONENT_NAME_LINE_H
+                + COMPARTMENT_GAP
+                + COMPARTMENT_LINE_H
+                + (attrs as f64 - 1.0) * COMPARTMENT_LINE_H
+                + COMPARTMENT_PAD
+        }
+        "package" | "profile" if attrs > 0 => {
+            let names = name_lines_at(el, width).len().max(1) as f64;
+            let stereo = el
+                .stereotype
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            PACKAGE_NAME_FIRST
+                + if stereo { 8.0 } else { 0.0 }
+                + (names - 1.0) * PACKAGE_NAME_LINE_H
+                + 15.0
+                + (attrs as f64 - 1.0) * PACKAGE_ATTR_LINE_H
+                + 12.0
+        }
+        "provided_interface" | "required_interface" => {
+            let lines = name_lines_at(el, width).len().max(1) as f64;
+            INTERFACE_CENTER_Y
+                + INTERFACE_RADIUS
+                + INTERFACE_LABEL_GAP
+                + (lines - 1.0) * INTERFACE_LABEL_LINE_H
+                + COMPARTMENT_PAD
+        }
+        _ => 0.0,
+    }
+}
+
+/// Name lines of `el` when drawn `width` wide.
+fn name_lines_at(el: &Element, width: f64) -> Vec<String> {
+    text_blocks(el, width)
+        .into_iter()
+        .find(|b| b.role == "name")
+        .map(|b| b.lines())
+        .unwrap_or_default()
 }
 
 /// Rendered lines of the element name (the first "name" block), or empty.
@@ -371,4 +551,104 @@ pub fn block_lines(el: &Element, role: &str) -> Vec<String> {
         .filter(|b| b.role == role)
         .flat_map(|b| b.lines())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn component(attrs: &[&str]) -> Element {
+        Element::new("c", "component", "Billing service", 0.0, 0.0, 230.0, 100.0)
+            .with_attributes(attrs.iter().copied())
+    }
+
+    #[test]
+    fn component_without_attributes_keeps_name_only() {
+        let el = component(&[]);
+        let kinds: Vec<&str> = text_blocks(&el, 230.0).iter().map(|b| b.role).collect();
+        assert_eq!(kinds, vec!["name"]);
+        assert_eq!(content_height(&el, 230.0), 0.0);
+    }
+
+    #[test]
+    fn component_attributes_add_compartment_blocks() {
+        let el = component(&["src/billing/invoice.rs", "owner: payments"]);
+        assert_eq!(block_lines(&el, "attribute").len(), 2);
+        assert!(truncated_roles(&el, 230.0).is_empty());
+    }
+
+    #[test]
+    fn content_height_grows_with_each_attribute_line() {
+        let one = content_height(&component(&["a"]), 230.0);
+        let three = content_height(&component(&["a", "b", "c"]), 230.0);
+        assert!(one > 0.0);
+        assert!((three - one - 2.0 * COMPARTMENT_LINE_H).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stereotype_adds_height_to_compartment() {
+        let plain = content_height(&component(&["a"]), 230.0);
+        let stereo = content_height(&component(&["a"]).with_stereotype("service"), 230.0);
+        assert!((stereo - plain - COMPONENT_STEREO_OFFSET).abs() < 1e-9);
+    }
+
+    #[test]
+    fn long_component_attribute_is_truncated_and_reported() {
+        let el = component(&["x".repeat(200).as_str()]);
+        assert_eq!(truncated_roles(&el, 230.0), vec!["attribute"]);
+    }
+
+    #[test]
+    fn interface_label_wraps_below_circle_and_grows_height() {
+        let short = Element::new("i", "provided_interface", "Pay", 0.0, 0.0, 110.0, 96.0);
+        let long = Element::new(
+            "i",
+            "provided_interface",
+            "Invoice settlement and refund notification",
+            0.0,
+            0.0,
+            110.0,
+            96.0,
+        );
+        assert_eq!(name_lines(&short), vec!["Pay".to_owned()]);
+        assert!(name_lines(&long).len() > 1);
+        assert!(content_height(&long, 110.0) > content_height(&short, 110.0));
+        assert_eq!(content_height(&short, 110.0), 63.0 + COMPARTMENT_PAD);
+    }
+
+    const LONG_NOTE: &str = "Retries use exponential backoff and stop after five attempts.\nThe dead letter queue keeps failed messages for seven days.";
+
+    #[test]
+    fn note_without_text_shows_the_name_in_four_lines() {
+        let note = Element::new("n", "note", "Remember the cache", 0.0, 0.0, 200.0, 100.0);
+        assert_eq!(note.display_text(), "Remember the cache");
+        assert_eq!(content_height(&note, 200.0), 0.0);
+        assert_eq!(name_lines(&note), vec!["Remember the cache".to_owned()]);
+    }
+
+    #[test]
+    fn note_text_wraps_at_words_and_is_never_truncated() {
+        let (w, h) = note_size(LONG_NOTE);
+        assert!((NOTE_MIN_WIDTH..=NOTE_MAX_WIDTH).contains(&w));
+        let note = Element::new("n", "note", "retry-note", 0.0, 0.0, w, h).with_text(LONG_NOTE);
+        let lines = name_lines(&note);
+        assert!(lines.len() >= 4, "{lines:?}");
+        assert!(lines.iter().all(|line| !line.ends_with('…')));
+        assert!(truncated_roles(&note, w).is_empty());
+        assert_eq!(
+            lines.join(" ").replace("  ", " "),
+            LONG_NOTE.replace('\n', " ")
+        );
+        // The computed size is exactly what the wrapped text needs.
+        assert_eq!(content_height(&note, w).ceil(), h);
+    }
+
+    #[test]
+    fn note_size_is_capped_and_grows_with_the_text() {
+        let short = note_size("Cache is optional");
+        let long = note_size(&"word ".repeat(120));
+        assert!(long.0 > 200.0 && long.0 <= NOTE_MAX_WIDTH, "{}", long.0);
+        assert!(long.1 > short.1 * 4.0);
+        assert!(short.0 < NOTE_MAX_WIDTH);
+    }
 }

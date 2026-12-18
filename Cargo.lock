@@ -872,14 +872,14 @@ dependencies = [
 
 [[package]]
 name = "flexuml-application"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-domain",
 ]
 
 [[package]]
 name = "flexuml-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-application",
  "flexuml-domain",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "flexuml-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -917,11 +917,11 @@ dependencies = [
 
 [[package]]
 name = "flexuml-domain"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "flexuml-export"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-application",
  "flexuml-domain",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "flexuml-import"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-application",
  "flexuml-domain",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "flexuml-markdown"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-application",
  "flexuml-domain",
@@ -951,16 +951,18 @@ dependencies = [
 
 [[package]]
 name = "flexuml-samples"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-domain",
 ]
 
 [[package]]
 name = "flexuml-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flexuml-application",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

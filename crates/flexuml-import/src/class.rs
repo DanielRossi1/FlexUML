@@ -34,8 +34,9 @@ enum Block {
     Class {
         id: String,
     },
-    /// `namespace` bodies are skipped (their classes are not imported as a group).
-    Skip {
+    /// `namespace` bodies: class diagrams have no package kind, so the
+    /// classes inside are imported flat. The block only tracks its closing `}`.
+    Namespace {
         line: usize,
     },
 }
@@ -59,7 +60,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
     }
     if let Some(block) = state.blocks.last() {
         let line = match block {
-            Block::Skip { line } => *line,
+            Block::Namespace { line } => *line,
             Block::Class { .. } => lines.last().map(|line| line.no).unwrap_or(1),
         };
         return Err(Failure::new(line, "block is never closed with `}`"));
@@ -84,10 +85,8 @@ impl Class {
         if text.is_empty() {
             return Ok(());
         }
-        if let Some(Block::Skip { .. }) = self.blocks.last() {
-            if text == "}" {
-                self.blocks.pop();
-            }
+        if let (Some(Block::Namespace { .. }), "}") = (self.blocks.last(), text) {
+            self.blocks.pop();
             return Ok(());
         }
         if let Some(Block::Class { id }) = self.blocks.last() {
@@ -114,9 +113,16 @@ impl Class {
             "namespace" => {
                 self.outcome.warn(
                     no,
-                    "namespaces are not imported; their classes were skipped",
+                    format!(
+                        "namespace `{}` has no class-diagram equivalent; its classes were imported without grouping",
+                        rest.trim_end_matches('{').trim()
+                    ),
                 );
-                self.blocks.push(Block::Skip { line: no });
+                if rest.trim_end().ends_with('{') {
+                    self.blocks.push(Block::Namespace { line: no });
+                } else {
+                    return Err(Failure::new(no, "namespace without `{`"));
+                }
             }
             "class" => self.class_statement(rest, no)?,
             "note" => self.note(rest, no)?,
@@ -189,9 +195,19 @@ impl Class {
     }
 
     fn note(&mut self, rest: &str, no: usize) -> Parse<()> {
-        let text = match rest.strip_prefix("for ") {
-            Some(after) => after.split_once(' ').map(|(_, text)| text).unwrap_or(""),
-            None => rest,
+        let (target, text) = match rest.strip_prefix("for ") {
+            Some(after) => {
+                let after = after.trim();
+                let (name, text) = match after.strip_prefix('"') {
+                    Some(quoted) => match quoted.split_once('"') {
+                        Some((name, text)) => (name, text),
+                        None => (after, ""),
+                    },
+                    None => after.split_once(' ').unwrap_or((after, "")),
+                };
+                (Some(clean_text(name)), text)
+            }
+            None => (None, rest),
         };
         let text = clean_text(&unquote(text));
         if text.is_empty() {
@@ -200,17 +216,43 @@ impl Class {
         let id = self.ids.fresh("note");
         self.outcome
             .diagram
-            .push_element(Element::with_catalog_size(id, "note", text, 0.0, 0.0));
+            .push_element(Element::with_catalog_size(
+                id.clone(),
+                "note",
+                text,
+                0.0,
+                0.0,
+            ));
+        if let Some(name) = target.filter(|name| !name.is_empty()) {
+            // The catalog has no note-attachment kind: a dependency from the
+            // note to its class keeps the note next to what it describes.
+            let class = self.ensure_class(&name);
+            let rel = self.ids.fresh("rel");
+            self.outcome
+                .diagram
+                .push_relationship(Relationship::new(rel, "dependency", id, class));
+        }
         Ok(())
     }
 
     /// Returns the id of a class, creating it on first use.
     fn ensure_class(&mut self, name: &str) -> String {
-        if let Some(id) = self.classes.get(name) {
-            return id.clone();
+        // `Shape~T~` and `Shape` are the same class; generics stay in the name.
+        let key = name.split('~').next().unwrap_or(name).trim();
+        let key = if key.is_empty() { name } else { key };
+        if let Some(id) = self.classes.get(key) {
+            let id = id.clone();
+            if name != key {
+                if let Some(element) = self.outcome.diagram.element_mut(&id) {
+                    if element.name == key {
+                        element.name = name.to_owned();
+                    }
+                }
+            }
+            return id;
         }
-        let id = self.ids.element(name);
-        self.classes.insert(name.to_owned(), id.clone());
+        let id = self.ids.element(key);
+        self.classes.insert(key.to_owned(), id.clone());
         self.outcome
             .diagram
             .push_element(Element::with_catalog_size(

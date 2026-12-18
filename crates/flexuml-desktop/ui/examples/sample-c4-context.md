@@ -15,7 +15,7 @@ elements:
   kind: c4_person
   name: Customer
   x: 60.0
-  y: 145.0
+  y: 155.0
   width: 210.0
   height: 120.0
   attributes:
@@ -42,7 +42,7 @@ elements:
   kind: c4_external_system
   name: Payment Provider
   x: 914.0
-  y: 145.0
+  y: 153.0
   width: 240.0
   height: 125.0
   attributes:
@@ -55,10 +55,8 @@ relationships:
   to: shop
   label: Browses, buys
   waypoints:
-  - x: 418.0
-    y: 185.0
-  - x: 418.0
-    y: 191.66666666666666
+  - x: 352.5
+    y: 189.0
   props:
     technology: HTTPS
 - id: u2
@@ -67,10 +65,8 @@ relationships:
   to: payments
   label: Authorizes payments
   waypoints:
-  - x: 897.0
-    y: 191.66666666666666
-  - x: 897.0
-    y: 186.66666666666666
+  - x: 794.5
+    y: 189.5
   props:
     technology: REST/HTTPS
 ```

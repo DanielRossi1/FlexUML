@@ -26,7 +26,8 @@ pub fn sample_id(kind: DiagramKind) -> String {
 /// exported examples carry the same waypoints the editor would store.
 pub fn sample_diagram(kind: DiagramKind) -> Diagram {
     let mut diagram = build_sample(kind);
-    let options = LayoutOptions::default();
+    // Shipped samples must be crossing-free, so crossings count as blocking.
+    let options = LayoutOptions::default().with_crossings_as_errors();
     let element_ids: Vec<String> = diagram.elements.iter().map(|el| el.id.clone()).collect();
     auto_size(&mut diagram, &element_ids, &AutoSizeOptions::default());
     let ids: Vec<String> = diagram
@@ -45,6 +46,8 @@ pub fn sample_diagram(kind: DiagramKind) -> Diagram {
             issue.kind,
             flexuml_domain::LayoutIssueKind::LabelOverlap
                 | flexuml_domain::LayoutIssueKind::LabelOverNode
+                | flexuml_domain::LayoutIssueKind::LabelOverOwnEndpoint
+                | flexuml_domain::LayoutIssueKind::LabelOverTitle
                 | flexuml_domain::LayoutIssueKind::TextTruncated
         )
     });
@@ -1061,6 +1064,29 @@ mod tests {
     }
 
     #[test]
+    fn auto_layout_is_idempotent_for_timing_and_sequence_samples() {
+        use flexuml_domain::{auto_layout, DiagramKind, LayoutDirection, LayoutOptions};
+
+        // Structural layouts (graph, and the top-to-bottom ones below) still
+        // move some elements when the layout is applied twice; only the
+        // lane and lifeline layouts are checked for now.
+        for diagram in all_samples() {
+            if !matches!(diagram.kind, DiagramKind::Timing | DiagramKind::Sequence) {
+                continue;
+            }
+            for direction in [LayoutDirection::LeftToRight, LayoutDirection::TopToBottom] {
+                let once = auto_layout(&diagram, &LayoutOptions::default(), direction);
+                let twice = auto_layout(&once, &LayoutOptions::default(), direction);
+                assert_eq!(
+                    once, twice,
+                    "{:?} ({:?}) changes when the layout is applied twice",
+                    diagram.kind, direction
+                );
+            }
+        }
+    }
+
+    #[test]
     fn samples_have_no_truncated_text_or_label_conflicts() {
         use flexuml_domain::{
             auto_layout, check_layout, LayoutDirection, LayoutIssueKind, LayoutOptions,
@@ -1077,6 +1103,8 @@ mod tests {
                             LayoutIssueKind::TextTruncated
                                 | LayoutIssueKind::LabelOverlap
                                 | LayoutIssueKind::LabelOverNode
+                                | LayoutIssueKind::LabelOverOwnEndpoint
+                                | LayoutIssueKind::LabelOverTitle
                         )
                     })
                     .collect();
@@ -1094,6 +1122,35 @@ mod tests {
                 "{:?} sample has truncated text",
                 diagram.kind
             );
+        }
+    }
+
+    #[test]
+    fn shipped_samples_have_no_blocking_issues_even_with_crossings() {
+        use flexuml_domain::{check_layout, LayoutOptions};
+
+        let options = LayoutOptions::default().with_crossings_as_errors();
+        for diagram in all_samples() {
+            let issues: Vec<_> = check_layout(&diagram, &options)
+                .into_iter()
+                .filter(|issue| issue.kind.is_blocking(&options))
+                .collect();
+            assert!(issues.is_empty(), "{:?}: {issues:?}", diagram.kind);
+        }
+    }
+
+    #[test]
+    fn rerouting_every_sample_is_a_fixed_point() {
+        use flexuml_domain::{reroute_relationships, LayoutOptions};
+
+        let options = LayoutOptions::default().with_crossings_as_errors();
+        for diagram in all_samples() {
+            let ids: Vec<String> = diagram.relationships.iter().map(|r| r.id.clone()).collect();
+            let mut once = diagram.clone();
+            reroute_relationships(&mut once, &ids, &options);
+            let mut twice = once.clone();
+            reroute_relationships(&mut twice, &ids, &options);
+            assert_eq!(once, twice, "{:?} reroute is not idempotent", diagram.kind);
         }
     }
 }

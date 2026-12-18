@@ -15,7 +15,7 @@ elements:
   kind: object
   name: 'customer : Customer'
   x: 70.0
-  y: 160.0
+  y: 260.0
   width: 230.0
   height: 140.0
   attributes:
@@ -24,8 +24,8 @@ elements:
 - id: order
   kind: object
   name: 'order : Order'
-  x: 390.0
-  y: 150.0
+  x: 372.0
+  y: 260.0
   width: 230.0
   height: 140.0
   attributes:
@@ -34,7 +34,7 @@ elements:
 - id: line1
   kind: object
   name: 'line1 : OrderLine'
-  x: 720.0
+  x: 686.0
   y: 60.0
   width: 230.0
   height: 140.0
@@ -44,7 +44,7 @@ elements:
 - id: line2
   kind: object
   name: 'line2 : OrderLine'
-  x: 720.0
+  x: 686.0
   y: 260.0
   width: 230.0
   height: 140.0
@@ -54,7 +54,7 @@ elements:
 - id: payment
   kind: object
   name: 'payment : CardPayment'
-  x: 710.0
+  x: 686.0
   y: 460.0
   width: 230.0
   height: 140.0
@@ -68,10 +68,8 @@ relationships:
   to: order
   label: places
   waypoints:
-  - x: 373.0
-    y: 206.66666666666666
-  - x: 373.0
-    y: 196.66666666666666
+  - x: 336.0
+    y: 304.0
 - id: l2
   kind: link
   from: order
@@ -80,9 +78,7 @@ relationships:
   source_multiplicity: '1'
   target_multiplicity: '1'
   waypoints:
-  - x: 703.0
-    y: 196.66666666666666
-  - x: 703.0
+  - x: 525.3333333333333
     y: 153.33333333333331
 - id: l3
   kind: link
@@ -92,16 +88,16 @@ relationships:
   source_multiplicity: '1'
   target_multiplicity: '1'
   waypoints:
-  - x: 717.0
-    y: 243.33333333333331
-  - x: 717.0
-    y: 306.6666666666667
+  - x: 644.0
+    y: 304.0
 - id: l4
   kind: link
   from: order
   to: payment
   label: pays with
   waypoints:
-  - x: 543.3333333333333
+  - x: 661.0
+    y: 353.3333333333333
+  - x: 661.0
     y: 506.6666666666667
 ```

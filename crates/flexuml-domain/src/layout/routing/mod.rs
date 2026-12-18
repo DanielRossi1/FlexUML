@@ -1,0 +1,206 @@
+//! Orthogonal connector routing.
+//!
+//! Stages, each in its own file: `scene` (obstacles), `search` (shortest path
+//! on the orthogonal visibility graph with bend and crossing costs), `route`
+//! (one relationship), `ports` (port slots per side), `nudge` (ordering and
+//! spacing of shared corridors) and `congestion` and `refine` (negotiated-congestion rip-up and reroute).
+//! `route_batch` runs them in order; its result depends only on the geometry
+//! of the elements and on the routes outside the batch.
+
+mod book;
+mod congestion;
+mod index;
+mod nudge;
+mod ports;
+mod refine;
+mod route;
+mod scene;
+mod search;
+#[cfg(test)]
+mod tests;
+
+use super::*;
+use book::Book;
+use ports::Polys;
+pub(in crate::layout) use route::BEND_COST;
+use route::{Effort, Router};
+use scene::Scene;
+
+/// Penalty per crossed segment of an already routed edge.
+const CROSSING_COST: f64 = 100.0;
+/// Factor on the crossing penalty and on the expansion budget of the retry of
+/// a route that was not found.
+const RELAX: f64 = 0.25;
+const RETRY_BUDGET: usize = 4;
+/// Crossing penalty of the first pass over a huge diagram.
+const HUGE_CROSSING_COST: f64 = 20.0;
+
+/// True when the diagram is huge (see `scene::HUGE_WORK`).
+pub(super) fn is_huge(diagram: &Diagram) -> bool {
+    diagram.elements.len() * diagram.relationships.len() > scene::HUGE_WORK
+}
+
+/// True when the diagram is large enough for the sparse search grid (and the
+/// capped repair).
+pub(super) fn is_large(diagram: &Diagram) -> bool {
+    diagram.elements.len() * diagram.relationships.len() > scene::SPARSE_LANES_WORK
+}
+
+/// Interior vertices of a full polyline (the two anchors are implied by the
+/// elements). A straight route keeps one midpoint so it is stored explicitly.
+fn interior_waypoints(points: &[Point]) -> Vec<Point> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let mut interior = points[1..points.len() - 1].to_vec();
+    if interior.is_empty() {
+        interior.push(Point::new(
+            (first.x + last.x) / 2.0,
+            (first.y + last.y) / 2.0,
+        ));
+    }
+    interior
+}
+
+/// Routes the relationships `batch` (slots, any order) against the stored
+/// routes of all the others and returns their stored waypoints. A relationship
+/// that cannot be routed is left out of the result. `hint` forces a bend
+/// through the point for one relationship when that costs at most 1.5 times
+/// the best route.
+pub(super) fn route_batch(
+    diagram: &Diagram,
+    batch: &[usize],
+    hint: Option<(usize, Point)>,
+    options: &LayoutOptions,
+) -> Vec<(usize, Vec<Point>)> {
+    route_batch_with(diagram, batch, hint, options, true, route::BEND_COST)
+}
+
+/// `route_batch` with the negotiation passes optional: without them only the
+/// first pass runs (a quick draft of the routes, used while sizing containers).
+pub(super) fn route_batch_with(
+    diagram: &Diagram,
+    batch: &[usize],
+    hint: Option<(usize, Point)>,
+    options: &LayoutOptions,
+    negotiate: bool,
+    bend: f64,
+) -> Vec<(usize, Vec<Point>)> {
+    route_batch_shared(diagram, batch, hint, options, negotiate, bend, 1.0)
+}
+
+/// `route_batch_with` with the factor on the surcharge of running along
+/// another route (1.0 is the normal price).
+pub(super) fn route_batch_shared(
+    diagram: &Diagram,
+    batch: &[usize],
+    hint: Option<(usize, Point)>,
+    options: &LayoutOptions,
+    negotiate: bool,
+    bend: f64,
+    sharing: f64,
+) -> Vec<(usize, Vec<Point>)> {
+    let scene = Scene::new(diagram, options);
+    let mut book = Book::new(diagram, &scene);
+    let total = diagram.relationships.len();
+    let mut movable = vec![false; total];
+    for slot in batch {
+        movable[*slot] = true;
+    }
+    for (slot, rel) in diagram.relationships.iter().enumerate() {
+        if !movable[slot] {
+            let points = relationship_points(diagram, rel);
+            if points.len() >= 2 {
+                book.set(slot, points);
+            }
+        }
+    }
+    let router = Router {
+        diagram,
+        scene: &scene,
+    };
+    let center = |slot: usize| -> Point {
+        let rel = &diagram.relationships[slot];
+        let at = |id: &str| {
+            scene
+                .slot_of
+                .get(id)
+                .map_or(Point::new(0.0, 0.0), |e| scene.rects[*e].center())
+        };
+        let (a, b) = (at(&rel.from), at(&rel.to));
+        Point::new((a.x - b.x).abs(), (a.y - b.y).abs())
+    };
+    let mut order: Vec<usize> = batch
+        .iter()
+        .copied()
+        .filter(|slot| {
+            let rel = &diagram.relationships[*slot];
+            rel.from != rel.to && book.ends[*slot].is_some()
+        })
+        .collect();
+    order.sort_by(|a, b| {
+        let (da, db) = (center(*a), center(*b));
+        (da.x + da.y)
+            .total_cmp(&(db.x + db.y))
+            .then_with(|| natural_cmp(&diagram.relationships[*a].id, &diagram.relationships[*b].id))
+    });
+    order.dedup();
+    let mut routed = vec![false; total];
+    for slot in &order {
+        let point = hint.filter(|(s, _)| s == slot).map(|(_, p)| p);
+        let effort = Effort {
+            bend,
+            crossing: if scene.huge {
+                HUGE_CROSSING_COST
+            } else {
+                CROSSING_COST
+            },
+            sharing,
+            limit: route::EXPANSION_LIMIT,
+            weight: 1.3,
+            history: None,
+            spent: None,
+        };
+        // A route the search cannot find is retried with a larger budget and
+        // cheaper crossings, never left to the default straight line.
+        let found = router.route(&book, *slot, point, &effort).or_else(|| {
+            let relaxed = Effort {
+                crossing: CROSSING_COST * RELAX,
+                limit: route::EXPANSION_LIMIT * RETRY_BUDGET,
+                weight: 1.0,
+                ..effort
+            };
+            router.route(&book, *slot, point, &relaxed)
+        });
+        if let Some(points) = found {
+            book.set(*slot, points);
+            routed[*slot] = true;
+        }
+    }
+    let ends = book.ends.clone();
+    let mut polys: Polys = book.routes.clone();
+    for (slot, flag) in routed.iter().enumerate() {
+        if !flag {
+            movable[slot] = false;
+        }
+    }
+    let settle = |polys: &mut Polys| {
+        ports::distribute(&scene, &ends, polys, &movable, options);
+        nudge::nudge(&scene, &ends, polys, &movable, options);
+    };
+    settle(&mut polys);
+    if hint.is_none() && negotiate {
+        refine::negotiate(&router, &ends, &mut polys, &movable, options, bend, &settle);
+        refine::straighten(&router, &mut polys, &movable, &settle);
+    }
+    order
+        .into_iter()
+        .filter(|slot| routed[*slot])
+        .filter_map(|slot| {
+            polys[slot]
+                .as_ref()
+                .map(|points| (slot, interior_waypoints(points)))
+        })
+        .collect()
+}

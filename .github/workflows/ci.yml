@@ -50,6 +50,12 @@ jobs:
       - name: Build CLI
         run: cargo build --release -p flexuml-cli
 
+      - name: Set up Node.js
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Build desktop app
         run: cargo build --release -p flexuml-desktop
 
@@ -62,8 +68,8 @@ jobs:
 
       - name: Check example diagrams (strict)
         run: |
-          cargo run -p flexuml-cli -- check-all examples --strict
-          cargo run -p flexuml-cli -- check-all crates/flexuml-desktop/ui/examples --strict
+          cargo run -p flexuml-cli -- check-all examples --strict --include-crossings
+          cargo run -p flexuml-cli -- check-all crates/flexuml-desktop/ui/examples --strict --include-crossings
 
   js-check:
     name: Check UI JavaScript

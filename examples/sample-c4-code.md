@@ -15,7 +15,7 @@ elements:
   kind: c4_component
   name: Order Component
   x: 40.0
-  y: 160.0
+  y: 188.0
   width: 240.0
   height: 120.0
   attributes:
@@ -23,7 +23,7 @@ elements:
 - id: order
   kind: c4_code
   name: Order
-  x: 360.0
+  x: 666.0
   y: 90.0
   width: 230.0
   height: 130.0
@@ -35,8 +35,8 @@ elements:
 - id: service
   kind: c4_code
   name: OrderService
-  x: 360.0
-  y: 320.0
+  x: 364.0
+  y: 183.0
   width: 230.0
   height: 130.0
   attributes:
@@ -46,8 +46,8 @@ elements:
 - id: repo
   kind: interface
   name: OrderRepository
-  x: 700.0
-  y: 90.0
+  x: 666.0
+  y: 280.0
   width: 230.0
   height: 120.0
   methods:
@@ -56,8 +56,8 @@ elements:
 - id: status
   kind: enum
   name: OrderStatus
-  x: 700.0
-  y: 320.0
+  x: 968.0
+  y: 95.0
   width: 220.0
   height: 120.0
   attributes:
@@ -72,35 +72,29 @@ relationships:
   to: service
   label: Delegates
   waypoints:
-  - x: 343.0
-    y: 240.0
-  - x: 343.0
-    y: 363.3333333333333
+  - x: 322.0
+    y: 222.0
 - id: u2
   kind: dependency
   from: service
   to: order
   label: creates
   waypoints:
-  - x: 436.66666666666663
-    y: 270.0
+  - x: 630.0
+    y: 201.5
 - id: u3
   kind: realization
   from: service
   to: repo
   waypoints:
-  - x: 683.0
-    y: 363.3333333333333
-  - x: 683.0
-    y: 170.0
+  - x: 630.0
+    y: 296.5
 - id: u4
   kind: association
   from: order
   to: status
   label: has
   waypoints:
-  - x: 669.0
-    y: 176.66666666666666
-  - x: 669.0
-    y: 380.0
+  - x: 932.0
+    y: 129.0
 ```

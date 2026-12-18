@@ -18,10 +18,11 @@
         <div class="brand">
           <span class="brand-mark" data-logo></span>
           <span class="brand-name">FlexUML</span>
-          <span class="pill">v0.2.0 · Hexagonal</span>
+          <span id="app-version" class="pill" hidden></span>
         </div>
         <div class="welcome-nav-actions">
           <button id="welcome-open" class="btn btn-outline" data-icon="folder">Open .md file</button>
+          <button id="welcome-profile" class="icon-btn" data-icon="sliders" title="Profile and preferences"></button>
           <button id="welcome-theme" class="icon-btn" data-icon="sun" title="Toggle theme"></button>
         </div>
       </header>
@@ -88,10 +89,6 @@
         </div>
       </main>
 
-      <footer class="welcome-footer">
-        <span>FlexUML · Tauri 2 + Rust · Hexagonal architecture (Ports &amp; Adapters)</span>
-        <span>Fully local: no cloud service. The MCP endpoint listens on 127.0.0.1 only.</span>
-      </footer>
     </section>
 
     <!-- ============================= EDITOR ============================= -->
@@ -255,6 +252,7 @@
                 <span><strong>Treat arrow crossings as errors</strong><small>Crossings are shown as information by default; enable this to count them in the warning badge and strict checks.</small></span>
                 <input id="setting-count-crossings" class="switch" type="checkbox" role="switch" />
               </label>
+              <button id="settings-profile" class="btn btn-outline btn-small" type="button">Profile and preferences…</button>
             </aside>
             <div class="zoom-controls">
               <button id="zoom-out" class="zoom-btn" data-icon="minus" title="Zoom out"></button>

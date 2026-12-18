@@ -15,8 +15,9 @@ FlexUML is a cross-platform desktop application (Linux, Windows, macOS) for draw
 - **Complete catalog**: 72 elements and 38 relationships, with shapes, defaults, palette entries, and validation generated from a single source of truth in the domain.
 - **Interactive canvas**: drag from the palette or onto the canvas, move and resize elements, connect via ports or click-click, pan and zoom, fit to view, contextual inspector, undo/redo, duplicate, and delete.
 - **Editable routes**: relationships can be re-routed by hand. Drag the small handle at a segment midpoint to add a bend, drag a bend to move it, and double-click a bend to remove it. **Reset route** returns the connector to automatic routing.
-- **Layout guardrails**: nodes keep at least 24 units from each other, relationships are routed automatically around unrelated nodes and away from other relationships, keep 16 units from unrelated nodes and 12 units from other relationships, and may cross each other (crossings are reported as warnings). Containers, background layers, children, and ports are exempt. New elements are placed in a free spot, and an **auto-layout** arranges the diagram left-to-right or top-to-bottom. Hold `Alt` while dragging to bypass the guardrails.
+- **Layout guardrails**: nodes keep at least 24 units from each other, relationships are routed automatically around unrelated nodes and away from other relationships, keep 24 units from unrelated nodes and 16 units from other relationships, and may cross each other (crossings are reported as warnings). Containers, background layers, children, and ports are exempt. New elements are placed in a free spot, and an **auto-layout** arranges the diagram left-to-right or top-to-bottom. Hold `Alt` while dragging to bypass the guardrails.
 - **Smart routing**: with the layout constraints setting on (the default), arrows are re-routed when you move or resize a node, when you drop a bend, and when you create a relationship, so they avoid unrelated elements and do not run along each other. Crossings and near-misses are listed in the warnings panel. Turn the setting off to keep every bend exactly where you put it.
+- **Colours**: elements and relationships take an optional hex `color`; children inherit their container's colour and arrows their source's colour at render time. Named palettes (`default`, `pastel`, `vivid`, `colorblind`) colour the top-level containers from the inspector, `flexuml palette` or the MCP `apply_palette` tool. Interfaces show «interface» and abstract classifiers an italic name, following UML 2.5.
 - **Locks**: an element can be **locked** to protect its position from moves, resizes, deletion, and auto-layout.
 - **Layout warnings**: the toolbar's warnings button opens a panel listing the current layout issues, with a count badge.
 - **Two-way Markdown**: YAML front matter, a free-form Markdown description, and a ```` ```flexuml ```` block containing the full model (elements, relationships, positions, styles, locks, waypoints, and properties). Edit the file by hand or in the inspector's **Markdown** tab.
@@ -64,7 +65,7 @@ cargo tauri build
 
 Cross-platform packaging is automated in GitHub Actions:
 
-- **CI** (`.github/workflows/ci.yml`) runs `cargo clippy`, `cargo test`, and release builds for the CLI and desktop app on Linux, Windows, and macOS, validates all bundled examples with the CLI on Linux, and syntax-checks the UI JavaScript modules.
+- **CI** (`.github/workflows/ci.yml`) runs `cargo clippy`, `cargo test`, and release builds for the CLI and desktop app on Linux, Windows, and macOS, validates all bundled examples with the CLI on Linux, and runs the UI JavaScript checks (colour inheritance, palettes).
 - **Release** (`.github/workflows/release.yml`) runs on manual dispatch and on tags matching `v*`. It builds:
   - **Linux**: `.deb` and `.AppImage`;
   - **Windows**: standalone `.exe`, NSIS installer `.exe`, and `.msi`;
@@ -179,7 +180,11 @@ All 21 ready-to-use examples live in [`examples/`](examples/).
 
 ### Privacy
 
-A saved Markdown file contains only the format version, the diagram type, the title, your description, and the diagram itself. FlexUML does not add author names, user names, or machine details. SVG exports contain the diagram title and a short product note, and PNG files contain no text metadata.
+A saved Markdown file contains only the format version, the diagram type, the title, your description, and the diagram itself, plus the optional metadata you type yourself (author, project, and so on). FlexUML does not add author names, user names, or machine details on its own; the profile saved in the app settings is only used to fill the title block of exports. SVG and PNG exports draw a UML frame, a centred title and a title block (each can be switched off with `frame`, `showTitle` and `titleBlock` in the front matter, `--no-frame`, `--no-title`, `--no-title-block` on the CLI, or the matching MCP options). SVG exports contain the diagram title and a short product note, and PNG files contain no text metadata.
+
+### Saved settings
+
+The desktop app remembers what you set in `settings.json` in its config folder (next to `mcp.json`, for example `~/.config/dev.flexuml.desktop/` on Linux): profile defaults for the title block (author, organization, project), the last export format, PNG scale and folder, preferred palette, theme, auto-layout direction, recent files, open side panel and window size and position. A missing or corrupt file falls back to defaults. Open the profile and preferences dialog from the welcome screen or the editor settings panel.
 
 ## CLI
 
@@ -216,10 +221,10 @@ After `cargo build --release -p flexuml-cli` the binary is `target/release/flexu
 | `check <file.md> [--strict] [--json] [--no-isolated] [--count-crossings]` | Same checks as `validate`, intended for scripts and CI. |
 | `layout <file.md> [--apply] [--direction <lr\|tb>] [--json]` | Run the deterministic auto-layout (`lr` by default) and print the resulting Markdown; `--apply` writes it back to the file and lists any remaining layout issues. `--json` prints a report instead. |
 | `route <file.md> [--apply] [--json]` | Re-route every relationship around unrelated elements and away from the other relationships, keeping element positions. `--apply` writes the result back and lists any remaining layout issues. |
-| `export <file.md> --format <mermaid\|plantuml\|svg\|png> [-o <file>]` | Export to stdout (Mermaid, PlantUML, SVG), or to a file with `-o`. PNG is binary and needs `-o`. Mermaid is the default format. |
+| `export <file.md> --format <mermaid\|plantuml\|svg\|png> [-o <file>]` | Export to stdout (Mermaid, PlantUML, SVG), or to a file with `-o`. PNG is binary and needs `-o`. Mermaid is the default format. Add `--no-frame`, `--no-title` or `--no-title-block` to hide the SVG/PNG decorations. |
 | `examples <directory> [--force]` | Write the 21 built-in examples as Markdown files. Refuses to overwrite existing example files unless `--force` is given. |
-| `check-all [dir] [--strict] [--format text\|json] [--include-crossings]` | Validate every FlexUML document under `dir` (default `.`) without opening the editor. A file is a document when its front matter has `flexuml: 1`; other Markdown files and the directories `target/`, `node_modules/`, `.git/` and hidden directories are skipped. Exits with an error on semantic errors, and with `--strict` also on layout warnings. `--format json` prints `documents` (path, kind, `semanticErrors`, `layoutIssues`) and `totals`. `--include-crossings` also reports pairs of relationships whose routes cross, as `edge_crossing` warnings. |
-| `import <file.(mmd\|md)> [-o <file> \| --out-dir <dir>] [--force] [--direction <lr\|tb>]` | Import Mermaid flowchart, sequence, class, state and C4 diagrams (or the ```` ```mermaid ```` blocks of a Markdown file) into FlexUML Markdown. One diagram goes to `-o` (default `<stem>.flexuml.md`); several go to `--out-dir`. Problems are reported per block with line numbers. See [docs/mermaid-import.md](docs/mermaid-import.md). |
+| `check-all [dir] [--strict] [--format text\|json\|github] [--fix] [--include-crossings]` | Validate every FlexUML document under `dir` (default `.`) without opening the editor. A file is a document when its front matter has `flexuml: 1`; other Markdown files and the directories `target/`, `node_modules/`, `.git/` and hidden directories are skipped. Exits with an error on semantic errors, and with `--strict` also on layout warnings. `--format json` prints `documents` (path, kind, `semanticErrors`, `layoutIssues`) and `totals`. `--format github` prints one GitHub Actions annotation per issue (`::error` for blocking issues, `::warning` otherwise). `--fix` re-routes the relationships of each document whose routes change (as `route --apply` does), prints `FIXED <path>`, then checks again. `--include-crossings` also reports pairs of relationships whose routes cross, as `edge_crossing` warnings. |
+| `import <file.(mmd\|md)> [-o <file> \| --out-dir <dir>] [--force] [--direction <lr\|tb>]`; `import <file.md\|dir> --in-place [--diagrams-dir <dir>] [--dry-run] [--force]` | Import Mermaid flowchart, sequence, class, state and C4 diagrams (or the ```` ```mermaid ```` blocks of a Markdown file) into FlexUML Markdown. One diagram goes to `-o` (default `<stem>.flexuml.md`); several go to `--out-dir`. Problems are reported per block with line numbers. `--in-place` replaces the Mermaid blocks of Markdown files by an SVG image and a link to the FlexUML diagram. See [docs/mermaid-import.md](docs/mermaid-import.md). |
 
 Layout margins can be changed for `validate`, `check`, `check-all`, and `layout` with `--node-margin` (default 24), `--edge-margin` (default 16), and `--edge-edge-margin` (default 12).
 
@@ -229,7 +234,7 @@ The desktop app embeds a **Model Context Protocol** server. There is no separate
 
 - **Endpoint**: `http://127.0.0.1:3927/mcp` (Streamable HTTP, loopback only)
 - **Authentication**: a bearer token, generated on first run
-- **Tools and resources**: 18 tools, and 4 fixed resources plus one example resource per diagram kind (21), 25 in total
+- **Tools and resources**: 23 tools, 3 prompts, and 4 fixed resources plus one example resource per diagram kind (21), 25 in total
 
 To enable it, open the **AI / MCP** panel in the editor. It shows the server status and lets you:
 

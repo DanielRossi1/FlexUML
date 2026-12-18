@@ -12,6 +12,16 @@ export const runtime = {
   platform: tauriInvoke ? "desktop" : "browser-mock",
 };
 
+/** Application version from the Tauri app metadata, or null outside Tauri. */
+export async function appVersion() {
+  if (!tauri || !tauri.app || !tauri.app.getVersion) return null;
+  try {
+    return await tauri.app.getVersion();
+  } catch {
+    return null;
+  }
+}
+
 function normalizeError(error) {
   if (!error) return "Unknown error";
   if (typeof error === "string") return error;
@@ -43,14 +53,29 @@ export const api = {
   importMermaid: (source, markdown) => invoke("import_mermaid", { source, markdown }),
   importMermaidFile: (path) => invoke("import_mermaid_file", { path }),
   saveDocument: (path, diagram) => invoke("save_document", { path, diagram }),
-  exportDiagram: (diagram, format) => invoke("export_diagram", { diagram, format }),
-  exportDiagramBytes: (diagram, format) => invoke("export_diagram_bytes", { diagram, format }),
-  saveExportFile: (path, diagram, format) => invoke("save_export_file", { path, diagram, format }),
+  // `options`: { frame, showTitle, titleBlock, sourcePath, scale } (all optional).
+  exportDiagram: (diagram, format, options = null) => invoke("export_diagram", { diagram, format, options }),
+  exportDiagramBytes: (diagram, format, options = null) =>
+    invoke("export_diagram_bytes", { diagram, format, options }),
+  saveExportFile: (path, diagram, format, options = null) =>
+    invoke("save_export_file", { path, diagram, format, options }),
+  settingsGet: () => invoke("settings_get"),
+  settingsSave: (settings) => invoke("settings_save", { settings }),
   getExample: (kind) => invoke("get_example", { kind }),
   validateDiagram: (diagram, options = null) => invoke("validate_diagram", { diagram, options }),
   layoutDiagram: (diagram, direction = "left-to-right", options = null) =>
     invoke("layout_diagram", { diagram, direction, options }),
+  applyPalette: (diagram, palette, overwrite = false) =>
+    invoke("apply_palette_command", { diagram, palette, overwrite }),
   layoutReport: (diagram, options = null) => invoke("layout_report_command", { diagram, options }),
+  // Layout services (all computed by the Rust domain; see layout_commands.rs).
+  analyzeLayout: (diagram, options = null) => invoke("analyze_layout", { diagram, options }),
+  settleMove: (diagram, ids, reroute, options = null) =>
+    invoke("settle_move", { diagram, ids, reroute, options }),
+  routeRelationship: (diagram, relationshipId, hint = null, options = null) =>
+    invoke("route_relationship_command", { diagram, relationshipId, hint, options }),
+  findFreePosition: (diagram, kind, width, height, x, y, options = null) =>
+    invoke("find_free_position_command", { diagram, kind, width, height, x, y, options }),
   pollDocument: (path, sinceMs = null) => invoke("poll_document", { path, sinceMs }),
   mcpStatus: () => invoke("mcp_status"),
   mcpAttach: () => invoke("mcp_attach"),

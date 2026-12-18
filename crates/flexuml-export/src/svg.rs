@@ -6,8 +6,13 @@
 
 use std::fmt::Write as _;
 
+use flexuml_application::ExportOptions;
+
+use crate::decor::{Decor, Placement};
+
 use flexuml_domain::{
-    find_relationship, relationship_points, Diagram, DiagramKind, Element, Point, Relationship,
+    find_relationship, relationship_points, Diagram, DiagramKind, Element, LineWeight, Point,
+    Relationship,
 };
 
 const PAD: f64 = 40.0;
@@ -23,7 +28,16 @@ const NOTE: &str = "#fef9c3";
 const NOTE_BORDER: &str = "#ca8a04";
 const ACTOR: &str = "#334155";
 
-fn esc(value: &str) -> String {
+/// Characters allowed by XML 1.0. Control characters and U+FFFE/U+FFFF are
+/// forbidden and must never reach the generated document.
+pub(crate) fn is_xml_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
+pub(crate) fn esc(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -32,13 +46,14 @@ fn esc(value: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            _ if !is_xml_char(ch) => {}
             _ => out.push(ch),
         }
     }
     out
 }
 
-fn num(value: f64) -> String {
+pub(crate) fn num(value: f64) -> String {
     let rounded = (value * 10.0).round() / 10.0;
     if (rounded - rounded.round()).abs() < 0.001 {
         format!("{}", rounded.round() as i64)
@@ -48,18 +63,17 @@ fn num(value: f64) -> String {
 }
 
 fn safe_color(color: &Option<String>, fallback: &str) -> String {
-    let Some(raw) = color else {
-        return fallback.to_owned();
-    };
-    let text = raw.trim();
-    let is_hex = text.starts_with('#')
-        && matches!(text.len(), 4 | 5 | 7 | 9)
-        && text[1..].chars().all(|c| c.is_ascii_hexdigit());
-    if is_hex {
-        text.to_owned()
-    } else {
-        fallback.to_owned()
-    }
+    color
+        .as_deref()
+        .and_then(flexuml_domain::normalize_color)
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// Element copy whose colour is the effective (inherited) colour.
+fn with_effective_color(diagram: &Diagram, el: &Element) -> Element {
+    let mut resolved = el.clone();
+    resolved.color = flexuml_domain::effective_element_color(diagram, el);
+    resolved
 }
 
 fn is_lifeline_kind(kind: &str) -> bool {
@@ -428,6 +442,18 @@ fn render_element(out: &mut String, el: &Element) {
                 &tint,
                 17.3,
             );
+            let mut cursor = name_y + (lines.len().saturating_sub(1) as f64) * 17.3 + 15.0;
+            for attr in flexuml_domain::text::block_lines(el, "attribute") {
+                if cursor > y + h - 4.0 {
+                    break;
+                }
+                let _ = write!(
+                    out,
+                    "<text x=\"{}\" y=\"{}\" font-size=\"11\" font-weight=\"450\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
+                    num(x + 12.0), num(cursor), INK, esc(&attr)
+                );
+                cursor += flexuml_domain::text::PACKAGE_ATTR_LINE_H;
+            }
         }
         "actor" => {
             let cx = x + w / 2.0;
@@ -934,7 +960,7 @@ fn render_card(out: &mut String, el: &Element, stroke_color: &str, tint: &str) {
     };
     let lines = flexuml_domain::text::name_lines(el);
     if !lines.is_empty() {
-        let italic = if kind == "abstract_class" {
+        let italic = if el.is_abstract() {
             " font-style=\"italic\""
         } else {
             ""
@@ -1088,6 +1114,64 @@ fn render_state(out: &mut String, el: &Element, stroke_color: &str, tint: &str) 
     }
 }
 
+/// Component with a details compartment: optional stereotype, the name at the
+/// body top, a separator and the attribute lines. The geometry mirrors
+/// `flexuml_domain::text::content_height` and `componentMarkup` in shapes.js.
+fn render_component_details(out: &mut String, el: &Element, attrs: &[String], tint: &str) {
+    use flexuml_domain::text::{
+        COMPARTMENT_GAP, COMPARTMENT_LINE_H, COMPONENT_HEADER_H, COMPONENT_NAME_FIRST,
+        COMPONENT_NAME_LINE_H, COMPONENT_STEREO_OFFSET,
+    };
+    let (x, y, w, h) = (el.x, el.y, el.width, el.height);
+    let stereo = el.stereotype.as_deref().map(str::trim).unwrap_or("");
+    let mut top = COMPONENT_HEADER_H;
+    if !stereo.is_empty() {
+        let _ = write!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"10.5\" font-weight=\"600\" font-style=\"italic\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">«{}»</text>",
+            num(x + w / 2.0), num(y + top + 14.0), tint, esc(stereo)
+        );
+        top += COMPONENT_STEREO_OFFSET;
+    }
+    let names = flexuml_domain::text::name_lines(el);
+    let first = y + top + COMPONENT_NAME_FIRST;
+    text_lines(
+        out,
+        &names,
+        x + w / 2.0,
+        first,
+        13.5,
+        700,
+        "middle",
+        tint,
+        COMPONENT_NAME_LINE_H,
+    );
+    let separator =
+        first + (names.len().max(1) as f64 - 1.0) * COMPONENT_NAME_LINE_H + COMPARTMENT_GAP;
+    let _ = write!(
+        out,
+        "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
+        num(x),
+        num(separator),
+        num(x + w),
+        num(separator),
+        BORDER
+    );
+    let bottom = y + h - 6.0;
+    let mut baseline = separator + COMPARTMENT_LINE_H;
+    for attr in attrs {
+        if baseline > bottom {
+            break;
+        }
+        let _ = write!(
+            out,
+            "<text x=\"{}\" y=\"{}\" font-size=\"11.5\" font-weight=\"450\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
+            num(x + 13.0), num(baseline), INK, esc(attr)
+        );
+        baseline += COMPARTMENT_LINE_H;
+    }
+}
+
 fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: &str) {
     let (x, y, w, h) = (el.x, el.y, el.width, el.height);
     let kind = el.kind.as_str();
@@ -1172,6 +1256,11 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             "<rect x=\"{}\" y=\"{}\" width=\"18\" height=\"22\" rx=\"2.5\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.4\"/>",
             num(ix), num(iy), SURFACE, tint
         );
+        let attrs = flexuml_domain::text::block_lines(el, "attribute");
+        if !attrs.is_empty() {
+            render_component_details(out, el, &attrs, tint);
+            return;
+        }
         let lines = flexuml_domain::text::name_lines(el);
         let base =
             y + 30.0 + (h - 30.0) / 2.0 + 4.5 - (lines.len().saturating_sub(1) as f64) * 8.5 - 4.0;
@@ -1203,12 +1292,12 @@ fn render_generic_box(out: &mut String, el: &Element, stroke_color: &str, tint: 
             out,
             &lines,
             cx,
-            cy + rad + 14.0,
-            11.5,
+            cy + rad + flexuml_domain::text::INTERFACE_LABEL_GAP,
+            flexuml_domain::text::INTERFACE_LABEL_FONT,
             600,
             "middle",
             INK,
-            14.4,
+            flexuml_domain::text::INTERFACE_LABEL_LINE_H,
         );
         return;
     }
@@ -1312,6 +1401,11 @@ fn render_relationship(
         return;
     };
     let kind = rel.kind.as_str();
+    let weight = flexuml_domain::effective_line_weight(diagram, rel);
+    let sw = weight.stroke_width();
+    let rel_color = flexuml_domain::effective_relationship_color(diagram, rel);
+    let edge = rel_color.as_deref().unwrap_or(EDGE);
+    let label_ink = rel_color.as_deref().unwrap_or(INK);
     let dash = matches!(
         kind,
         "dependency"
@@ -1356,11 +1450,11 @@ fn render_relationship(
         let _ =
             write!(
             out,
-            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.6\"{} />",
-            num(x1), num(y), num(x2), num(y), EDGE, dash_attr
+            "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"{}\"{} />",
+            num(x1), num(y), num(x2), num(y), edge, num(sw), dash_attr
         );
         let angle = if x2 >= x1 { 0.0 } else { std::f64::consts::PI };
-        draw_arrow(out, Point::new(x2, y), angle, kind);
+        draw_arrow(out, Point::new(x2, y), angle, kind, edge, weight);
         let label = flexuml_domain::layout::relationship_label_with_base(
             rel,
             rel.label.as_deref().unwrap_or(""),
@@ -1379,7 +1473,7 @@ fn render_relationship(
             let _ = write!(
                 labels,
                 "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"500\" fill=\"{}\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-                num((x1 + x2) / 2.0), num(y - 9.0), INK, esc(&label)
+                num((x1 + x2) / 2.0), num(y - 9.0), label_ink, esc(&label)
             );
         }
         // Guard sits above the message label, as in the canvas (sequenceMessageMarkup).
@@ -1419,9 +1513,10 @@ fn render_relationship(
     }
     let _ = write!(
         out,
-        "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\" stroke-linejoin=\"round\" stroke-linecap=\"round\"{} />",
+        "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"{} />",
         path.trim(),
-        EDGE,
+        edge,
+        num(sw),
         dash_attr
     );
 
@@ -1430,9 +1525,9 @@ fn render_relationship(
     let angle = (tip.y - prev.y).atan2(tip.x - prev.x);
     let style = relationship_style(kind);
     match style.end {
-        EndStyle::Open => draw_arrow(out, tip, angle, "directed_association"),
-        EndStyle::Filled => draw_arrow(out, tip, angle, "flow"),
-        EndStyle::Triangle => draw_arrow(out, tip, angle, "generalization"),
+        EndStyle::Open => draw_arrow(out, tip, angle, "directed_association", edge, weight),
+        EndStyle::Filled => draw_arrow(out, tip, angle, "flow", edge, weight),
+        EndStyle::Triangle => draw_triangle(out, tip, angle, edge, weight),
         EndStyle::None | EndStyle::Diamond | EndStyle::DiamondFilled => {}
     }
     if matches!(style.start, EndStyle::Diamond) || matches!(style.start, EndStyle::DiamondFilled) {
@@ -1444,6 +1539,8 @@ fn render_relationship(
             start,
             start_angle,
             matches!(style.start, EndStyle::DiamondFilled),
+            edge,
+            weight,
         );
     }
 
@@ -1461,7 +1558,7 @@ fn render_relationship(
         let _ = write!(
             labels,
             "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"12\" font-weight=\"500\" fill=\"{}\" stroke=\"{}\" stroke-width=\"5\" stroke-linejoin=\"round\" paint-order=\"stroke\" font-family=\"Inter, system-ui, sans-serif\">{}</text>",
-            num(label_pos.x), num(label_pos.y), INK, BG, esc(&label)
+            num(label_pos.x), num(label_pos.y), label_ink, BG, esc(&label)
         );
     }
     // Multiplicities near the ends.
@@ -1583,7 +1680,14 @@ fn relationship_style(kind: &str) -> RelStyle {
     }
 }
 
-fn draw_arrow(out: &mut String, tip: Point, angle: f64, kind: &str) {
+fn draw_arrow(
+    out: &mut String,
+    tip: Point,
+    angle: f64,
+    kind: &str,
+    color: &str,
+    weight: LineWeight,
+) {
     let filled = matches!(
         kind,
         "flow"
@@ -1597,8 +1701,9 @@ fn draw_arrow(out: &mut String, tip: Point, angle: f64, kind: &str) {
             | "message_destroy"
             | "message_reply"
     );
-    let len = 12.0;
-    let half = 5.6;
+    let scale = weight.marker_scale();
+    let len = 12.0 * scale;
+    let half = 5.6 * scale;
     let bx = tip.x - angle.cos() * len;
     let by = tip.y - angle.sin() * len;
     let nx = -angle.sin();
@@ -1615,7 +1720,7 @@ fn draw_arrow(out: &mut String, tip: Point, angle: f64, kind: &str) {
             num(p1.1),
             num(p2.0),
             num(p2.1),
-            EDGE
+            color
         );
     } else {
         let a1 = angle + std::f64::consts::PI - 0.48;
@@ -1624,15 +1729,39 @@ fn draw_arrow(out: &mut String, tip: Point, angle: f64, kind: &str) {
         let q2 = (tip.x + a2.cos() * len, tip.y + a2.sin() * len);
         let _ = write!(
             out,
-            "<path d=\"M {} {} L {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\" stroke-linecap=\"round\"/>",
-            num(q1.0), num(q1.1), num(tip.x), num(tip.y), num(q2.0), num(q2.1), EDGE
+            "<path d=\"M {} {} L {} {} L {} {}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"round\"/>",
+            num(q1.0), num(q1.1), num(tip.x), num(tip.y), num(q2.0), num(q2.1), color,
+            num(weight.stroke_width())
         );
     }
 }
 
-fn draw_diamond(out: &mut String, point: Point, angle: f64, filled: bool) {
-    let len = 16.0;
-    let half = 6.0;
+/// UML generalization / realization head: hollow triangle.
+fn draw_triangle(out: &mut String, tip: Point, angle: f64, color: &str, weight: LineWeight) {
+    let scale = weight.marker_scale();
+    let (len, half) = (14.0 * scale, 7.2 * scale);
+    let bx = tip.x - angle.cos() * len;
+    let by = tip.y - angle.sin() * len;
+    let (nx, ny) = (-angle.sin(), angle.cos());
+    let _ = write!(
+        out,
+        "<polygon points=\"{},{} {},{} {},{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/>",
+        num(tip.x), num(tip.y), num(bx + nx * half), num(by + ny * half),
+        num(bx - nx * half), num(by - ny * half), SURFACE, color, num(weight.stroke_width())
+    );
+}
+
+fn draw_diamond(
+    out: &mut String,
+    point: Point,
+    angle: f64,
+    filled: bool,
+    color: &str,
+    weight: LineWeight,
+) {
+    let scale = weight.marker_scale();
+    let len = 16.0 * scale;
+    let half = 6.0 * scale;
     let nx = -angle.sin();
     let ny = angle.cos();
     let mid = (
@@ -1644,9 +1773,9 @@ fn draw_diamond(out: &mut String, point: Point, angle: f64, filled: bool) {
     let p2 = (mid.0 - nx * half, mid.1 - ny * half);
     let _ = write!(
         out,
-        "<polygon points=\"{},{} {},{} {},{} {},{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
+        "<polygon points=\"{},{} {},{} {},{} {},{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"/>",
         num(point.x), num(point.y), num(p1.0), num(p1.1), num(tip.0), num(tip.1), num(p2.0), num(p2.1),
-        if filled { EDGE } else { SURFACE }, EDGE
+        if filled { color } else { SURFACE }, color, num(weight.stroke_width())
     );
 }
 
@@ -1655,6 +1784,10 @@ fn draw_diamond(out: &mut String, point: Point, angle: f64, filled: bool) {
 // ---------------------------------------------------------------------------
 
 pub fn export(diagram: &Diagram) -> String {
+    export_with(diagram, &ExportOptions::default())
+}
+
+pub fn export_with(diagram: &Diagram, options: &ExportOptions) -> String {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -1689,10 +1822,21 @@ pub fn export(diagram: &Diagram) -> String {
         max_x = 640.0;
         max_y = 360.0;
     }
-    let width = (max_x - min_x + PAD * 2.0).max(160.0);
-    let height = (max_y - min_y + PAD * 2.0).max(100.0);
-    let offset_x = PAD - min_x;
-    let offset_y = PAD - min_y;
+    let content_w = (max_x - min_x + PAD * 2.0).max(160.0);
+    let content_h = (max_y - min_y + PAD * 2.0).max(100.0);
+    let decor = Decor::plan(diagram, options);
+    let place = match &decor {
+        Some(decor) => decor.place(content_w, content_h),
+        None => Placement {
+            width: content_w,
+            height: content_h,
+            content_x: 0.0,
+            content_y: 0.0,
+        },
+    };
+    let (width, height) = (place.width, place.height);
+    let offset_x = place.content_x + PAD - min_x;
+    let offset_y = place.content_y + PAD - min_y;
 
     let mut out = String::new();
     let _ = write!(
@@ -1702,8 +1846,17 @@ pub fn export(diagram: &Diagram) -> String {
     );
     let _ = write!(
         out,
-        "<title>{}</title>\n<desc>Generated by FlexUML</desc>\n<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\n<g transform=\"translate({} {})\">\n",
-        esc(&diagram.title), num(width), num(height), BG, num(offset_x), num(offset_y)
+        "<title>{}</title>\n<desc>Generated by FlexUML</desc>\n<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\n",
+        esc(&diagram.title), num(width), num(height), BG
+    );
+    if let Some(decor) = &decor {
+        decor.render_frame(&mut out, &place);
+    }
+    let _ = writeln!(
+        out,
+        "<g transform=\"translate({} {})\">",
+        num(offset_x),
+        num(offset_y)
     );
 
     // Background layers first.
@@ -1729,8 +1882,15 @@ pub fn export(diagram: &Diagram) -> String {
                 num(cx), num(top), num(cx), num(bottom), BORDER
             );
         } else {
-            render_element(&mut out, el);
+            render_element(&mut out, &with_effective_color(diagram, el));
         }
+    }
+
+    // Containers (elements that hold children) go under the relationships, outer
+    // ones first, so their opaque fill never hides routes drawn inside them.
+    let containers = container_draw_order(diagram);
+    for el in &containers {
+        render_element(&mut out, &with_effective_color(diagram, el));
     }
 
     let mut labels = String::new();
@@ -1740,24 +1900,72 @@ pub fn export(diagram: &Diagram) -> String {
     }
 
     for el in &diagram.elements {
-        if is_background_kind(el.kind.as_str()) {
+        if is_background_kind(el.kind.as_str()) || containers.iter().any(|c| c.id == el.id) {
             continue;
         }
-        render_element(&mut out, el);
+        render_element(&mut out, &with_effective_color(diagram, el));
     }
     out.push_str(&labels);
 
-    out.push_str("</g>\n</svg>\n");
+    out.push_str("</g>\n");
+    if let Some(decor) = &decor {
+        decor.render_overlay(&mut out, &place);
+    }
+    out.push_str("</svg>\n");
     out
 }
 
-pub fn render_png(diagram: &Diagram, scale: f32) -> Result<Vec<u8>, String> {
-    let svg = export(diagram);
+/// Foreground elements that are the `parent` of another element, sorted by
+/// nesting depth (outermost first) and then by document order.
+fn container_draw_order(diagram: &Diagram) -> Vec<&Element> {
+    let depth = |el: &Element| {
+        let mut depth = 0usize;
+        let mut parent = el.parent.as_deref();
+        while let Some(id) = parent {
+            depth += 1;
+            if depth > diagram.elements.len() {
+                break;
+            }
+            parent = diagram
+                .elements
+                .iter()
+                .find(|other| other.id == id)
+                .and_then(|other| other.parent.as_deref());
+        }
+        depth
+    };
+    let mut containers: Vec<(usize, usize, &Element)> = diagram
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| {
+            !is_background_kind(el.kind.as_str())
+                && diagram
+                    .elements
+                    .iter()
+                    .any(|child| child.parent.as_deref() == Some(el.id.as_str()))
+        })
+        .map(|(index, el)| (depth(el), index, el))
+        .collect();
+    containers.sort_by_key(|(depth, index, _)| (*depth, *index));
+    containers.into_iter().map(|(_, _, el)| el).collect()
+}
+
+pub fn render_png(
+    diagram: &Diagram,
+    scale: f32,
+    options: &ExportOptions,
+) -> Result<Vec<u8>, String> {
+    let svg = export_with(diagram, options);
     let mut options = resvg::usvg::Options::default();
     options.fontdb_mut().load_system_fonts();
     let tree = resvg::usvg::Tree::from_str(&svg, &options)
         .map_err(|error| format!("cannot parse generated SVG: {error}"))?;
     let size = tree.size();
+    const MAX_SIDE: f32 = 16000.0;
+    let scale = scale
+        .min(MAX_SIDE / size.width().max(1.0))
+        .min(MAX_SIDE / size.height().max(1.0));
     let width = ((size.width() * scale).ceil() as u32).clamp(1, 16000);
     let height = ((size.height() * scale).ceil() as u32).clamp(1, 16000);
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
@@ -1858,7 +2066,7 @@ mod tests {
             Diagram::new(DiagramKind::Class, "Orders").with_elements([Element::with_catalog_size(
                 "a", "class", "Customer", 10.0, 20.0,
             )]);
-        let png = render_png(&diagram, 1.0).unwrap();
+        let png = render_png(&diagram, 1.0, &ExportOptions::default()).unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     }
 
@@ -1869,5 +2077,202 @@ mod tests {
             let svg = export(&diagram);
             assert!(svg.contains("</svg>"), "failed for {:?}", diagram.kind);
         }
+    }
+}
+
+#[cfg(test)]
+mod component_details_tests {
+    use super::*;
+    use flexuml_domain::catalog::DiagramKind;
+
+    fn diagram_with(element: Element) -> Diagram {
+        Diagram::new(DiagramKind::Component, "components").with_elements([element])
+    }
+
+    #[test]
+    fn component_details_compartment_is_drawn() {
+        let svg = export(&diagram_with(
+            Element::new("c", "component", "Billing", 0.0, 0.0, 230.0, 140.0)
+                .with_attributes(["src/billing/invoice.rs", "owner: payments"]),
+        ));
+        assert!(svg.contains("src/billing/invoice.rs"));
+        assert!(svg.contains("owner: payments"));
+        assert!(svg.contains("font-size=\"11.5\""));
+    }
+
+    #[test]
+    fn component_without_attributes_has_no_compartment() {
+        let svg = export(&diagram_with(Element::new(
+            "c",
+            "component",
+            "Billing",
+            0.0,
+            0.0,
+            230.0,
+            100.0,
+        )));
+        assert!(svg.contains("Billing"));
+        assert!(!svg.contains("font-weight=\"450\""));
+        assert!(!svg.contains("font-size=\"11.5\""));
+    }
+
+    #[test]
+    fn png_of_large_canvas_is_clamped_with_matching_aspect() {
+        let mut diagram = diagram_with(Element::new(
+            "near",
+            "component",
+            "Near",
+            0.0,
+            0.0,
+            230.0,
+            140.0,
+        ));
+        diagram.elements.push(Element::new(
+            "far",
+            "component",
+            "Far",
+            60000.0,
+            0.0,
+            230.0,
+            140.0,
+        ));
+        let svg = export(&diagram);
+        let attr = |name: &str| -> f64 {
+            let start = svg.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+            let end = start + svg[start..].find('"').unwrap();
+            svg[start..end].parse().unwrap()
+        };
+        let (svg_w, svg_h) = (attr("width"), attr("height"));
+        let png = render_png(&diagram, 2.0, &ExportOptions::default()).unwrap();
+        let w = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        assert_eq!(w, 16000);
+        assert!(h <= 16000);
+        let expected_h = svg_h * 16000.0 / svg_w;
+        assert!(
+            (f64::from(h) - expected_h).abs() <= 2.0,
+            "h={h} expected={expected_h}"
+        );
+    }
+
+    #[test]
+    fn forbidden_xml_characters_are_dropped() {
+        let mut diagram = diagram_with(Element::new(
+            "c",
+            "component",
+            "Bad\u{2}Name",
+            0.0,
+            0.0,
+            230.0,
+            100.0,
+        ));
+        diagram.title = "Ti\u{1}tle\u{FFFE}".into();
+        let svg = export(&diagram);
+        assert!(svg.chars().all(is_xml_char));
+        assert!(svg.contains("BadName"));
+        assert!(svg.contains("Title"));
+    }
+
+    #[test]
+    fn compartment_attribute_is_truncated_like_the_checks() {
+        let long = "y".repeat(120);
+        let svg = export(&diagram_with(
+            Element::new("c", "component", "Billing", 0.0, 0.0, 230.0, 140.0)
+                .with_attributes([long.as_str()]),
+        ));
+        assert!(!svg.contains(&long));
+        assert!(svg.contains('…'));
+    }
+
+    #[test]
+    fn interface_label_wraps_on_several_lines() {
+        let svg = export(&diagram_with(Element::new(
+            "i",
+            "provided_interface",
+            "Invoice settlement refund notification",
+            0.0,
+            0.0,
+            110.0,
+            96.0,
+        )));
+        assert!(svg.contains("font-size=\"12.5\""));
+        assert!(svg.contains(">Invoice<"));
+        assert!(svg.matches("font-size=\"12.5\"").count() >= 3);
+    }
+
+    fn class_diagram() -> Diagram {
+        Diagram::new(DiagramKind::Class, "t")
+            .with_elements([
+                Element::new("p", "package", "P", 0.0, 0.0, 400.0, 300.0).with_color("#ff0000"),
+                Element::new("i", "interface", "Payable", 20.0, 40.0, 160.0, 90.0).with_parent("p"),
+                Element::new("a", "class", "Base", 220.0, 40.0, 160.0, 90.0)
+                    .with_prop("abstract", "true"),
+                Element::new("c", "class", "Plain", 500.0, 40.0, 160.0, 90.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "realization", "i", "a"),
+                Relationship::new("r2", "dependency", "c", "a"),
+            ])
+    }
+
+    #[test]
+    fn colours_are_inherited_and_plain_diagrams_have_none() {
+        let svg = export(&class_diagram());
+        assert!(svg.contains("stroke=\"#ff0000\""));
+        let mut plain = class_diagram();
+        plain.element_mut("p").unwrap().color = None;
+        let svg = export(&plain);
+        assert!(!svg.contains("#ff0000"));
+        // Relationship from a child of the coloured package uses its colour.
+        let mut d = class_diagram();
+        d.relationships
+            .push(Relationship::new("r3", "association", "i", "c").with_color("#00aa00"));
+        let svg = export(&d);
+        assert!(svg.contains("stroke=\"#00aa00\""));
+    }
+
+    #[test]
+    fn abstraction_notation_follows_uml() {
+        let svg = export(&class_diagram());
+        assert!(svg.contains("«interface»"));
+        let base = svg.find(">Base<").unwrap();
+        assert!(svg[..base]
+            .rfind("<text")
+            .map(|i| svg[i..base].contains("font-style=\"italic\""))
+            .unwrap());
+        let plain = svg.find(">Plain<").unwrap();
+        assert!(!svg[svg[..plain].rfind("<text").unwrap()..plain].contains("italic"));
+    }
+
+    #[test]
+    fn realization_is_dashed_with_hollow_triangle_and_dependency_has_open_arrow() {
+        let svg = export(&class_diagram());
+        assert!(svg.matches("stroke-dasharray=\"7 5\"").count() >= 2);
+        assert!(svg.contains("<polygon") && svg.contains("fill=\"#ffffff\" stroke="));
+        assert!(svg.contains("stroke-linecap=\"round\"/>"));
+    }
+
+    #[test]
+    fn relationship_line_weight_sets_stroke_width_and_marker_size() {
+        let d = Diagram::new(DiagramKind::Component, "t")
+            .with_elements([
+                Element::new("a", "package", "A", 0.0, 0.0, 300.0, 200.0),
+                Element::new("a1", "component", "A1", 10.0, 10.0, 80.0, 40.0).with_parent("a"),
+                Element::new("a2", "component", "A2", 150.0, 60.0, 80.0, 40.0).with_parent("a"),
+                Element::new("x", "component", "X", 600.0, 60.0, 80.0, 40.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "dependency", "a1", "a2"),
+                Relationship::new("r2", "dependency", "a1", "x").with_line_weight(LineWeight::Bold),
+            ]);
+        let svg = export(&d);
+        assert!(
+            svg.contains("stroke-width=\"1\" stroke-linejoin"),
+            "thin intra-container edge"
+        );
+        assert!(
+            svg.contains("stroke-width=\"2.6\" stroke-linejoin"),
+            "bold explicit edge"
+        );
     }
 }

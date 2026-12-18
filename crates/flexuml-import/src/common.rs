@@ -122,7 +122,67 @@ pub(crate) fn unquote(raw: &str) -> String {
     } else {
         trimmed
     };
+    let inner = inner.trim();
+    if inner.len() >= 2 && inner.starts_with('`') && inner.ends_with('`') {
+        return clean_text(&strip_emphasis(&inner[1..inner.len() - 1]));
+    }
     clean_text(inner)
+}
+
+/// Removes Markdown emphasis markers (`**`, `__`, `*`, `_` around words) of a
+/// Mermaid markdown string. Underscores inside words are kept.
+fn strip_emphasis(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    for (index, ch) in chars.iter().enumerate() {
+        let before = index.checked_sub(1).map(|i| chars[i]);
+        let after = chars.get(index + 1).copied();
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        match ch {
+            '*' => {}
+            '_' if !(word(before) && word(after)) => {}
+            _ => out.push(*ch),
+        }
+    }
+    out
+}
+
+/// Removes `:::className` shorthands (Mermaid class application).
+pub(crate) fn strip_class_shorthand(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(index) = rest.find(":::") {
+        out.push_str(&rest[..index]);
+        let after = &rest[index + 3..];
+        let end = after
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Splits on `separator` outside double quotes (empty parts are dropped).
+pub(crate) fn split_unquoted(raw: &str, separator: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for ch in raw.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        }
+        if ch == separator && !quoted {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    parts.push(current);
+    parts
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect()
 }
 
 /// Byte index of the first `target` outside double quotes.

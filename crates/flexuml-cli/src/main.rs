@@ -9,20 +9,22 @@ use std::sync::Arc;
 
 use flexuml_application::{
     AppError, DiagramExporter, DiagramImporter, DiagramUseCases, DocumentStore, ExportFormat,
-    ImportFormat, MarkdownCodec,
+    ImportFormat, MarkdownCodec, ProfileDefaults,
 };
 use flexuml_domain::{
     all_elements, all_relationships, auto_layout, check_layout, find_element, find_relationship,
     isolated_elements, relationship_label_anchors, reroute_relationships, DiagramKind,
     LayoutDirection, LayoutOptions, DIAGRAM_SPECS,
 };
-use flexuml_export::CompositeExporter;
+use flexuml_export::{export_options, CompositeExporter, DecorSwitches};
 use flexuml_import::MermaidImporter;
 use flexuml_markdown::FlexMarkdownCodec;
 use flexuml_samples::{all_samples, sample_diagram};
 use flexuml_storage::FileDocumentStore;
 
 mod check_all;
+mod import_in_place;
+mod layout_metrics;
 
 fn service() -> Arc<dyn DiagramUseCases> {
     let codec: Arc<dyn MarkdownCodec> = Arc::new(FlexMarkdownCodec::new());
@@ -57,15 +59,21 @@ fn usage() -> String {
         "  flexuml catalog [--out <file>]               Export the UML catalog as JSON",
         "  flexuml new <kind> [--title <title>] [-o <file>] [--sample] [--force]",
         "  flexuml validate <file.md> [--strict] [--json] [--no-isolated]",
-        "  flexuml check <file.md> [--strict] [--json] [--no-isolated]",
+        "  flexuml check <file.md> [--strict] [--json] [--no-isolated] [--metrics [--auto-layout]]",
         "  flexuml layout <file.md> [--apply] [--direction <lr|tb>] [--json]",
         "  flexuml route <file.md> [--apply] [--json]   Re-route every relationship around elements",
+        "  flexuml palette <file.md> --name <default|pastel|vivid|colorblind> [--overwrite] [--apply]",
+        "                                               Assign palette colours to top-level containers (dry run without --apply)",
         "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
+        "                      [--no-frame] [--no-title] [--no-title-block]   SVG/PNG decorations",
         "  flexuml examples <directory> [--force]       Create the 21 example diagrams",
-        "  flexuml check-all [dir] [--strict] [--format text|json] [--include-crossings]",
+        "  flexuml check-all [dir] [--strict] [--format text|json|github] [--fix] [--include-crossings]",
         "                                               Check every FlexUML document under dir",
+        "                                               (--format github: Actions annotations; --fix: re-route)",
         "  flexuml import <file.(mmd|md)> [-o <file> | --out-dir <dir>] [--force] [--direction <lr|tb>]",
         "                                              Import Mermaid (or Markdown Mermaid blocks)",
+        "  flexuml import <file.md|dir> --in-place [--diagrams-dir <dir>] [--dry-run] [--force]",
+        "                                              Replace Mermaid blocks by FlexUML diagrams (SVG + link)",
         "",
         "Layout margins (validate/check/layout):",
         "  --node-margin <units>       Minimum node-to-node distance (default 24)",
@@ -100,6 +108,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "check" => cmd_validate(&args[1..], true),
         "layout" => cmd_layout(&args[1..]),
         "route" => cmd_route(&args[1..]),
+        "palette" => cmd_palette(&args[1..]),
         "export" => cmd_export(&args[1..]),
         "examples" => cmd_examples(&args[1..]),
         "check-all" => check_all::cmd_check_all(&args[1..], &layered_options(&args[1..])),
@@ -148,6 +157,7 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
                     "height": element.height,
                     "compartments": element.compartments,
                     "backLayer": element.back_layer,
+                    "hasText": element.has_text,
                 })
             })
             .collect();
@@ -173,9 +183,14 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
             "relationships": relationships,
         }));
     }
+    let palettes: Vec<serde_json::Value> = flexuml_domain::PALETTES
+        .iter()
+        .map(|p| serde_json::json!({"id": p.id, "label": p.label, "colors": p.colors}))
+        .collect();
     let catalog = serde_json::json!({
         "format": 1,
         "diagrams": diagrams,
+        "palettes": palettes,
         "elementCount": all_elements().len(),
         "relationshipCount": all_relationships().len(),
     });
@@ -229,9 +244,12 @@ fn layered_options(args: &[String]) -> LayoutOptions {
             .unwrap_or(fallback)
     };
     let mut options = LayoutOptions::with_margins(
-        margin("--node-margin", 24.0),
-        margin("--edge-margin", 16.0),
-        margin("--edge-edge-margin", 12.0),
+        margin("--node-margin", flexuml_domain::layout::DEFAULT_NODE_NODE),
+        margin("--edge-margin", flexuml_domain::layout::DEFAULT_NODE_EDGE),
+        margin(
+            "--edge-edge-margin",
+            flexuml_domain::layout::DEFAULT_EDGE_EDGE,
+        ),
     );
     if args
         .iter()
@@ -277,6 +295,11 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
             return Err(format!("invalid document `{file}`"));
         }
     };
+
+    if args.iter().any(|arg| arg == "--metrics") {
+        let auto = args.iter().any(|arg| arg == "--auto-layout");
+        return layout_metrics::print_metrics(&file, &diagram, &options, json, auto);
+    }
 
     // Check semantic validity (missing endpoints, duplicate ids, ...).
     let semantic_errors: Vec<String> = match diagram.validate() {
@@ -456,6 +479,34 @@ fn cmd_layout(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_palette(args: &[String]) -> Result<(), String> {
+    let file = positional(args, &["--name"])
+        .first()
+        .cloned()
+        .ok_or_else(|| "specify the Markdown file".to_owned())?;
+    let name = take_option(args, "--name").unwrap_or_else(|| "default".to_owned());
+    let overwrite = args.iter().any(|arg| arg == "--overwrite");
+    let apply = args.iter().any(|arg| arg == "--apply");
+    let opened = service().open(&file).map_err(|error| error.to_string())?;
+    let mut diagram = opened.diagram.clone();
+    let plan = flexuml_domain::apply_palette(&mut diagram, &name, overwrite)?;
+    for assignment in &plan {
+        println!("{} -> {}", assignment.element_id, assignment.color);
+    }
+    if plan.is_empty() {
+        println!("No element to colour (explicit colours are kept; use --overwrite).");
+    }
+    if apply {
+        service()
+            .save(&file, &diagram)
+            .map_err(|error| error.to_string())?;
+        println!("Palette `{name}` applied to {file}");
+    } else {
+        println!("Dry run: pass --apply to write {file}");
+    }
+    Ok(())
+}
+
 fn cmd_route(args: &[String]) -> Result<(), String> {
     let file = positional(
         args,
@@ -533,16 +584,20 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     let format =
         ExportFormat::from_id(&format_id).ok_or_else(|| format!("unknown format `{format_id}`"))?;
     let opened = service().open(&file).map_err(|error| error.to_string())?;
+    let off = |flag: &str| args.iter().any(|arg| arg == flag).then_some(false);
+    let options = export_options(
+        Some(&file),
+        ProfileDefaults::default(),
+        DecorSwitches {
+            frame: off("--no-frame"),
+            title: off("--no-title"),
+            title_block: off("--no-title-block"),
+        },
+    );
     if let Some(out) = take_option(args, "-o") {
-        if format.is_binary() {
-            service()
-                .save_export_bytes(&out, &opened.diagram, format)
-                .map_err(|error| error.to_string())?;
-        } else {
-            service()
-                .save_export(&out, &opened.diagram, format)
-                .map_err(|error| error.to_string())?;
-        }
+        service()
+            .save_export_with(&out, &opened.diagram, format, &options)
+            .map_err(|error| error.to_string())?;
         println!("Exported {out} ({})", format.label());
     } else if format.is_binary() {
         return Err(format!(
@@ -550,10 +605,10 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
             format.label()
         ));
     } else {
-        let exported = service()
-            .export(&opened.diagram, format)
+        let bytes = service()
+            .export_bytes_with(&opened.diagram, format, &options)
             .map_err(|error| error.to_string())?;
-        print!("{exported}");
+        print!("{}", String::from_utf8_lossy(&bytes));
     }
     Ok(())
 }
@@ -594,6 +649,9 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_import(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--in-place") {
+        return import_in_place::run(args);
+    }
     let input = positional(args, &["-o", "--out", "--out-dir", "--direction"])
         .first()
         .cloned()
@@ -646,7 +704,10 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
         targets.push((path, index));
     }
     let mut seen = std::collections::BTreeSet::new();
-    for (path, _) in &targets {
+    for (path, _) in &mut targets {
+        if out_dir.is_some() && explicit_out.is_none() {
+            *path = unique_path(path, &seen);
+        }
         if !seen.insert(path.clone()) {
             return Err(format!(
                 "several diagrams would be written to `{}`",
@@ -681,6 +742,26 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
         println!("Created {location} ({})", diagram.kind.label());
     }
     Ok(())
+}
+
+/// `name.flexuml.md` -> `name-2.flexuml.md`, `name-3...` until it is unused
+/// among `taken` (blocks that share a heading get the same file name).
+fn unique_path(path: &Path, taken: &std::collections::BTreeSet<PathBuf>) -> PathBuf {
+    if !taken.contains(path) {
+        return path.to_path_buf();
+    }
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let (stem, extension) = match name.split_once('.') {
+        Some((stem, extension)) => (stem.to_owned(), format!(".{extension}")),
+        None => (name, String::new()),
+    };
+    (2..)
+        .map(|n| path.with_file_name(format!("{stem}-{n}{extension}")))
+        .find(|candidate| !taken.contains(candidate))
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// File-name friendly form of a diagram label; falls back to `diagram-N`.

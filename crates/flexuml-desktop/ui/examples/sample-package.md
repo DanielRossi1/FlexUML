@@ -70,7 +70,7 @@ relationships:
   to: domain
   waypoints:
   - x: 325.0
-    y: 120.0
+    y: 114.0
 - id: d2
   kind: dependency
   from: domain
@@ -78,7 +78,7 @@ relationships:
   label: «import»
   waypoints:
   - x: 655.0
-    y: 120.0
+    y: 114.0
 - id: d3
   kind: association
   from: order
@@ -88,7 +88,7 @@ relationships:
   target_multiplicity: '1'
   waypoints:
   - x: 320.0
-    y: 390.0
+    y: 389.0
 - id: d4
   kind: dependency
   from: repo
@@ -96,7 +96,7 @@ relationships:
   label: manages
   waypoints:
   - x: 650.0
-    y: 390.0
+    y: 389.0
 - id: d5
   kind: realization
   from: infra

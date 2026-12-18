@@ -116,6 +116,8 @@ pub struct ElementSpec {
     pub compartments: bool,
     /// True for containers drawn on the background layer (boundaries, fragments...).
     pub back_layer: bool,
+    /// True for elements with a multi-line body (`text`): the note.
+    pub has_text: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -177,7 +179,13 @@ const fn el(
         height,
         compartments: false,
         back_layer: false,
+        has_text: false,
     }
+}
+
+const fn texty(mut spec: ElementSpec) -> ElementSpec {
+    spec.has_text = true;
+    spec
 }
 
 const fn comp(mut spec: ElementSpec) -> ElementSpec {
@@ -218,7 +226,7 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
     comp(el("enum", "Enumeration", "Enumeration", 220.0, 140.0)),
     el("package", "Package", "Package", 200.0, 120.0),
     comp(el("object", "Object", "newObject", 230.0, 140.0)),
-    el("component", "Component", "Component", 230.0, 100.0),
+    comp(el("component", "Component", "Component", 230.0, 100.0)),
     back(el(
         "architecture_boundary",
         "Architectural boundary",
@@ -363,7 +371,13 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
         120.0,
     ),
     el("c4_container", "C4 container", "Container", 250.0, 130.0),
-    el("c4_component", "C4 component", "Component", 230.0, 110.0),
+    comp(el(
+        "c4_component",
+        "C4 component",
+        "Component",
+        230.0,
+        110.0,
+    )),
     comp(el(
         "c4_code",
         "C4 code element",
@@ -396,7 +410,7 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
     el("graph_node", "Graph node", "Node", 180.0, 90.0),
     back(el("graph_group", "Group / cluster", "Group", 400.0, 300.0)),
     // Generic
-    el("note", "Note", "Note", 200.0, 100.0),
+    texty(el("note", "Note", "Note", 200.0, 100.0)),
 ];
 
 pub static RELATIONSHIP_SPECS: &[RelationshipSpec] = &[
@@ -472,6 +486,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         description: "Components, provided/required interfaces and dependencies.",
         elements: &[
             "component",
+            "interface",
             "provided_interface",
             "required_interface",
             "port",
@@ -484,6 +499,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         relationships: &[
             "association",
             "composition",
+            "generalization",
             "dependency",
             "realization",
             "usage",
@@ -505,7 +521,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::Package,
         label: "Package diagram",
         description: "Packages and dependencies between groups of elements.",
-        elements: &["package", "class", "note"],
+        elements: &["package", "class", "interface", "abstract_class", "note"],
         relationships: &[
             "dependency",
             "import",

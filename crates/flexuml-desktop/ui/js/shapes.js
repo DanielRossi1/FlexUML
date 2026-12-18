@@ -3,7 +3,7 @@
 // SVG markup strings in world coordinates.
 
 import { escapeHtml as esc } from "./icons.js";
-import { relationshipPoints, relationshipLabelAnchors, wrapLines, truncateChars } from "./layout.js";
+import { relationshipPoints, wrapLines, truncateChars } from "./geometry.js";
 
 const TAU = Math.PI * 2;
 
@@ -185,6 +185,14 @@ export function diagramBounds(diagram) {
 // Text helpers
 // ---------------------------------------------------------------------------
 
+// Note metrics, mirroring the NOTE_* constants of flexuml_domain::text.
+const NOTE_FONT = 12;
+const NOTE_PAD_X = 22;
+const NOTE_PAD_Y = 20;
+const NOTE_LINE_H = 16.5;
+const NOTE_MAX_WIDTH = 280;
+const NOTE_MIN_WIDTH = 96;
+
 // Element text is wrapped exactly as the SVG export wraps it (text.rs).
 function wrapText(text, maxWidth, fontSize, maxLines = 3) {
   return wrapLines(text, maxWidth, fontSize, maxLines);
@@ -220,6 +228,183 @@ function safeColor(color) {
   return null;
 }
 
+// Colour inheritance (render-time, never stored). Mirrors
+// flexuml_domain::palette: an element without a colour takes the colour of its
+// nearest coloured ancestor; a relationship without a colour takes the
+// effective colour of its source element.
+function hexColor(color) {
+  if (color == null) return null;
+  const c = String(color).trim();
+  return /^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(c) ? c : null;
+}
+
+export function effectiveElementColor(diagram, el) {
+  const own = hexColor(el.color);
+  if (own) return own;
+  let current = el;
+  for (let i = 0; i < diagram.elements.length; i++) {
+    const parent = current.parent ? diagram.elements.find((e) => e.id === current.parent) : null;
+    if (!parent) return null;
+    const color = hexColor(parent.color);
+    if (color) return color;
+    current = parent;
+  }
+  return null;
+}
+
+// Line weights. Mirrors flexuml_domain::LineWeight (stroke width and marker scale)
+// and flexuml_domain::effective_line_weight.
+const LINE_WEIGHTS = new Map([
+  ["thin", { stroke: 1.0, scale: 0.85 }],
+  ["normal", { stroke: 1.6, scale: 1.0 }],
+  ["bold", { stroke: 2.6, scale: 1.2 }],
+]);
+
+function topLevelAncestorId(diagram, id) {
+  let current = diagram.elements.find((e) => e.id === id);
+  if (!current) return null;
+  for (let i = 0; i < diagram.elements.length; i++) {
+    const parent = current.parent ? diagram.elements.find((e) => e.id === current.parent) : null;
+    if (!parent) break;
+    current = parent;
+  }
+  return current.id;
+}
+
+export function effectiveLineWeight(diagram, rel) {
+  const explicit = String(rel.lineWeight ?? "").trim().toLowerCase();
+  if (LINE_WEIGHTS.has(explicit)) return explicit;
+  const a = topLevelAncestorId(diagram, rel.from);
+  const b = topLevelAncestorId(diagram, rel.to);
+  return a !== null && a === b ? "thin" : "normal";
+}
+
+export function lineWeightSpec(diagram, rel) {
+  return LINE_WEIGHTS.get(effectiveLineWeight(diagram, rel));
+}
+
+// Palette extension beyond the base colours. Mirrors flexuml_domain::palette_color_at.
+const PALETTE_SURFACES = ["#ffffff", "#131b2e"];
+const PALETTE_HUE_STEP = 17.0;
+const PALETTE_LIGHTNESS_STEPS = [0.0, -0.05, 0.05, -0.1, 0.1, -0.15, 0.15, -0.2, 0.2];
+
+function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+
+function hexToRgb(hex) {
+  const channel = (i) => parseInt(hex.slice(i, i + 2), 16) / 255;
+  return [channel(1), channel(3), channel(5)];
+}
+
+function rgbToHex([r, g, b]) {
+  const byte = (v) => Math.min(255, Math.max(0, Math.round(v * 255)));
+  return "#" + [r, g, b].map((v) => byte(v).toString(16).padStart(2, "0")).join("");
+}
+
+function rgbToHsl([r, g, b]) {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  const d = max - min;
+  if (d === 0) return [0, 0, l];
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToRgb(h, s, l) {
+  if (s === 0) return [l, l, l];
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hue = (t) => {
+    if (t < 0) t += 1;
+    else if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 0.5) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  const t = h / 360;
+  return [hue(t + 1 / 3), hue(t), hue(t - 1 / 3)];
+}
+
+function luminanceOf(hex) {
+  const v = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const [r, g, b] = hexToRgb(hex);
+  return 0.2126 * v(r) + 0.7152 * v(g) + 0.0722 * v(b);
+}
+
+function contrastOf(a, b) {
+  const la = luminanceOf(a);
+  const lb = luminanceOf(b);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+export function paletteColorAt(colors, index) {
+  const n = Math.max(colors.length, 1);
+  if (index < colors.length) return colors[index];
+  const round = Math.floor(index / n);
+  const [h, s, l] = rgbToHsl(hexToRgb(colors[index % n]));
+  const hue = (h + PALETTE_HUE_STEP * round) % 360;
+  for (const step of PALETTE_LIGHTNESS_STEPS) {
+    const hex = rgbToHex(hslToRgb(hue, s, clamp01(l + step)));
+    if (PALETTE_SURFACES.every((surface) => contrastOf(hex, surface) >= 3)) return hex;
+  }
+  return colors[index % n];
+}
+
+const NESTED_LIGHTER_STEPS = [0.12, 0.09, 0.06, 0.04];
+const NESTED_DARKER_STEPS = [0.16, 0.12, 0.08, 0.05];
+
+// Shade of a parent colour for a package nested `depth` levels deep (odd depths
+// prefer lighter, even darker; 3:1 contrast on both surfaces).
+// Mirrors flexuml_domain::nested_shade.
+export function nestedShade(parent, depth) {
+  if (!/^#[0-9a-fA-F]{6}$/.test(parent)) return parent;
+  const [h, s, l] = rgbToHsl(hexToRgb(parent));
+  const lighter = depth % 2 === 1;
+  const directions = lighter
+    ? [[1, NESTED_LIGHTER_STEPS], [-1, NESTED_DARKER_STEPS]]
+    : [[-1, NESTED_DARKER_STEPS], [1, NESTED_LIGHTER_STEPS]];
+  for (const [sign, steps] of directions) {
+    for (const step of steps) {
+      const hex = rgbToHex(hslToRgb(h, s, clamp01(l + sign * step)));
+      const readable = PALETTE_SURFACES.every((surface) => contrastOf(hex, surface) >= 3);
+      if (readable && hex.toLowerCase() !== parent.toLowerCase()) return hex;
+    }
+  }
+  return parent;
+}
+
+export function effectiveRelationshipColor(diagram, rel) {
+  const own = hexColor(rel.color);
+  if (own) return own;
+  const source = diagram.elements.find((e) => e.id === rel.from);
+  return source ? effectiveElementColor(diagram, source) : null;
+}
+
+function withEffectiveColor(el, ctx) {
+  if (!ctx.diagram) return el;
+  const color = effectiveElementColor(ctx.diagram, el);
+  return color === (el.color || null) ? el : { ...el, color };
+}
+
+// UML abstract classifier: the isAbstract flag, abstract_class, stereotype «abstract» or props.abstract = true.
+export function isAbstractElement(el) {
+  if (el.kind === "abstract_class" || el.isAbstract === true) return true;
+  const stereo = String(el.stereotype || "").trim().replace(/^«|»$/g, "").trim().toLowerCase();
+  if (stereo === "abstract") return true;
+  return String((el.props && el.props.abstract) || "").trim().toLowerCase() === "true";
+}
+
+// Inline custom properties recolouring one edge group (line, markers, label).
+function edgeColorStyle(rel, diagram) {
+  const color = effectiveRelationshipColor(diagram, rel);
+  return color ? ` style="--c-edge:${color};--c-ink:${color}"` : "";
+}
+
 function strokeStyle(el) {
   const c = safeColor(el.color);
   return c ? ` style="stroke:${c}"` : "";
@@ -234,7 +419,8 @@ function textAccentStyle(el) {
 // Element rendering
 // ---------------------------------------------------------------------------
 
-export function elementFrontMarkup(el, ctx = {}) {
+export function elementFrontMarkup(source, ctx = {}) {
+  const el = withEffectiveColor(source, ctx);
   if (BACK_LAYER_KINDS.has(el.kind)) return "";
   if (isLifeline(el)) {
     return `<g class="uml-node" data-el-id="${esc(el.id)}">${lifelineHeaderMarkup(el, ctx)}</g>`;
@@ -314,7 +500,8 @@ export function elementFrontMarkup(el, ctx = {}) {
   return `<g class="uml-node" ${common}>${inner}</g>`;
 }
 
-export function elementBackMarkup(el, ctx = {}) {
+export function elementBackMarkup(source, ctx = {}) {
+  const el = withEffectiveColor(source, ctx);
   if (BACK_LAYER_KINDS.has(el.kind) && !isLifeline(el)) {
     let inner = "";
     if (el.kind === "system_boundary") inner = systemBoundaryMarkup(el);
@@ -372,7 +559,7 @@ function cardMarkup(el, { kind }) {
   const nameY = hasStereo ? y + 34 : y + 24;
   const nameLines = wrapText(name, w - 22, 13.5, 1);
   if (nameLines.length) {
-    if (kind === "abstract_class") {
+    if (isAbstractElement(el)) {
       out += `<text x="${r(x + w / 2)}" y="${r(nameY)}" text-anchor="middle" font-size="13.5" font-weight="700" font-style="italic"${textAccentStyle(el)}>${esc(nameLines[0])}</text>`;
     } else {
       out += textBlock(nameLines, x + w / 2, nameY, {
@@ -420,16 +607,39 @@ function truncate(text, maxChars) {
   return truncateChars(String(text ?? ""), maxChars);
 }
 
+// Text a note shows: its body, or its name when the body is empty.
+export function noteText(el) {
+  return String(el.text || "").trim() ? el.text : el.name;
+}
+
+// Wrapped note lines at width `w`. Mirrors the note rows of `text::text_blocks`.
+export function noteLines(el, w) {
+  const hasText = String(el.text || "").trim() !== "";
+  return wrapText(noteText(el), w - NOTE_PAD_X, NOTE_FONT, hasText ? 10000 : 4);
+}
+
+// Width and height that show `text` in full. Mirrors `text::note_size`.
+export function noteSize(text) {
+  const lines = wrapText(text, NOTE_MAX_WIDTH - NOTE_PAD_X, NOTE_FONT, 10000);
+  const longest = Math.max(0, ...lines.map((line) => [...line].length * NOTE_FONT * 0.56));
+  const width = Math.min(NOTE_MAX_WIDTH, Math.max(NOTE_MIN_WIDTH, Math.ceil(longest + NOTE_PAD_X)));
+  const count = Math.max(1, wrapText(text, width - NOTE_PAD_X, NOTE_FONT, 10000).length);
+  return { width, height: Math.ceil(NOTE_PAD_Y + NOTE_LINE_H * count) };
+}
+
 function noteMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const fold = Math.min(16, w / 4, h / 4);
   const d = `M ${r(x)} ${r(y)} H ${r(x + w - fold)} L ${r(x + w)} ${r(y + fold)} V ${r(y + h)} H ${r(x)} Z`;
   let out = `<path class="uml-shape" d="${d}" fill="var(--c-note)" stroke="var(--c-note-border)" stroke-width="1.4" filter="url(#el-shadow)"/>`;
   out += `<path d="M ${r(x + w - fold)} ${r(y)} V ${r(y + fold)} H ${r(x + w)}" fill="none" stroke="var(--c-note-border)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
-  const lines = wrapText(el.name, w - 22, 12, Math.max(1, Math.floor((h - 14) / 16)));
-  out += textBlock(lines, x + 11, y + 21, { size: 12, weight: 500, cls: "t-note", anchor: "start", lineHeight: 1.38 });
+  // A note with a body shows all of it (the height grows); otherwise the name, 4 lines at most.
+  const lines = noteLines(el, w);
+  out += textBlock(lines, x + 11, y + 21, { size: 12, weight: 500, cls: "t-note", anchor: "start", lineHeight: 1.375 });
   return out;
 }
+
+const PACKAGE_ATTR = { font: 11, lineH: 14.5 };
 
 function packageMarkup(el, isProfile) {
   const { x, y, width: w, height: h } = el;
@@ -451,6 +661,15 @@ function packageMarkup(el, isProfile) {
   const nameY = y + tabH + (hasStereoS ? 38 : 30);
   const lines = wrapText(el.name, w - 24, 13.5, 2);
   out += textBlock(lines, x + w / 2, nameY, { size: 13.5, weight: 700, lineHeight: 1.28, fill: color || "" });
+  // Attribute lines under the name (text.rs PACKAGE_ATTR_*, svg.rs package arm).
+  const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
+  const maxChars = perChar(w - 24, PACKAGE_ATTR.font * 0.56);
+  let baseline = nameY + (lines.length - 1) * 17.3 + 15;
+  for (const attr of attrs) {
+    if (baseline > y + h - 4) break;
+    out += `<text x="${r(x + 12)}" y="${r(baseline)}" font-size="${PACKAGE_ATTR.font}" font-weight="450">${esc(truncate(attr, maxChars))}</text>`;
+    baseline += PACKAGE_ATTR.lineH;
+  }
   return out;
 }
 
@@ -470,6 +689,8 @@ function componentMarkup(el) {
     <rect x="${r(ix - 6)}" y="${r(iy + 14)}" width="12" height="6" rx="1.5" fill="var(--c-accent-soft)"/>
   </g>`;
   const stereo = (el.stereotype || "").trim();
+  const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
+  if (attrs.length) return out + componentDetailsMarkup(el, color, stereo, attrs);
   const nameLines = wrapText(el.name, w - 54, 13.5, 2);
   const totalH = (nameLines.length - 1) * 17;
   const cy = y + 30 + (h - 30) / 2;
@@ -479,6 +700,34 @@ function componentMarkup(el) {
     ty += 2;
   }
   out += textBlock(nameLines, x + (w - 24) / 2, ty, { size: 13.5, weight: 700, lineHeight: 1.27, fill: color || "" });
+  return out;
+}
+
+// Component with a details compartment. Geometry mirrors
+// text.rs `content_height` and svg.rs `render_component_details`.
+const COMPONENT_DETAILS = { stereoOffset: 12, nameFirst: 19, nameLineH: 17, gap: 8, lineH: 15, font: 11.5 };
+
+function componentDetailsMarkup(el, color, stereo, attrs) {
+  const { x, y, width: w, height: h } = el;
+  let out = "";
+  let top = 30;
+  if (stereo) {
+    out += textBlock([`«${stereo}»`], x + w / 2, y + top + 14, { size: 10.5, weight: 600, italic: true, cls: "t-accent", fill: color || "" });
+    top += COMPONENT_DETAILS.stereoOffset;
+  }
+  const nameLines = wrapText(el.name, w - 24, 13.5, 2);
+  const first = y + top + COMPONENT_DETAILS.nameFirst;
+  out += textBlock(nameLines, x + w / 2, first, { size: 13.5, weight: 700, lineHeight: COMPONENT_DETAILS.nameLineH / 13.5, fill: color || "" });
+  const separator = first + (Math.max(nameLines.length, 1) - 1) * COMPONENT_DETAILS.nameLineH + COMPONENT_DETAILS.gap;
+  out += `<line class="shape-line" x1="${r(x)}" y1="${r(separator)}" x2="${r(x + w)}" y2="${r(separator)}"/>`;
+  const bottom = y + h - 6;
+  const maxChars = perChar(w - 26, COMPONENT_DETAILS.font * 0.56);
+  let baseline = separator + COMPONENT_DETAILS.lineH;
+  for (const attr of attrs) {
+    if (baseline > bottom) break;
+    out += `<text x="${r(x + 13)}" y="${r(baseline)}" font-size="${COMPONENT_DETAILS.font}" font-weight="450">${esc(truncate(attr, maxChars))}</text>`;
+    baseline += COMPONENT_DETAILS.lineH;
+  }
   return out;
 }
 
@@ -499,8 +748,9 @@ function interfaceCircleMarkup(el, required) {
   } else {
     out += `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(rad)}" fill="var(--c-surface)" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)"/>`;
   }
-  const labelLines = wrapText(el.name, w - 6, 11.5, 2);
-  out += textBlock(labelLines, cx, cy + rad + 17, { size: 11.5, weight: 600, lineHeight: 1.25 });
+  // Label under the circle: same font, pitch and wrap as svg.rs (text.rs INTERFACE_LABEL_*).
+  const labelLines = wrapText(el.name, w - 8, 12.5, 3);
+  out += textBlock(labelLines, cx, cy + rad + 15, { size: 12.5, weight: 600, lineHeight: 15 / 12.5 });
   return out;
 }
 
@@ -1266,36 +1516,39 @@ export function relationshipMarkup(rel, diagram, ctx = {}) {
   if (!from || !to) return "";
   const style = REL_STYLE[rel.kind] || { end: "open" };
   const { self, points } = edgeGeometry(rel, from, to, diagram, ctx);
+  const spec = lineWeightSpec(diagram, rel);
+  const sw = spec.stroke + (selected ? 0.8 : 0);
+  const ms = spec.scale;
 
   // Trim line ends for markers
   let linePoints = points.map((p) => ({ ...p }));
   if (!self) {
-    if (style.start) linePoints = trimStart(linePoints, style.start.startsWith("diamond") ? 17 : 0);
+    if (style.start) linePoints = trimStart(linePoints, style.start.startsWith("diamond") ? 17 * ms : 0);
     if (style.end) {
-      const len = style.end === "triangle" ? 13 : 10;
+      const len = (style.end === "triangle" ? 13 : 10) * ms;
       linePoints = trimEnd(linePoints, len);
     }
   } else if (style.end) {
-    linePoints = trimEnd(linePoints, style.end === "triangle" ? 13 : 10);
+    linePoints = trimEnd(linePoints, (style.end === "triangle" ? 13 : 10) * ms);
   }
 
-  let out = `<g class="${cls}" data-rel-id="${esc(rel.id)}">`;
-  out += `<path class="edge-line" d="${pathFrom(linePoints)}"${style.dash ? ' stroke-dasharray="7 5"' : ""}/>`;
+  let out = `<g class="${cls}" data-rel-id="${esc(rel.id)}"${edgeColorStyle(rel, diagram)}>`;
+  out += `<path class="edge-line" d="${pathFrom(linePoints)}"${style.dash ? ' stroke-dasharray="7 5"' : ""} style="stroke-width:${sw}"/>`;
   out += `<path class="edge-halo" d="${pathFrom(points)}"/>`;
 
   // markers at target
   const tip = points[points.length - 1];
   const prev = points[points.length - 2];
   const angle = Math.atan2(tip.y - prev.y, tip.x - prev.x);
-  if (style.end === "open") out += openArrow(tip, angle, 12, 6.8);
-  else if (style.end === "filled") out += filledArrow(tip, angle, 12, 5.6);
-  else if (style.end === "triangle") out += hollowTriangle(tip, angle, 14, 7.2);
+  if (style.end === "open") out += openArrow(tip, angle, 12 * ms, 6.8 * ms, sw);
+  else if (style.end === "filled") out += filledArrow(tip, angle, 12 * ms, 5.6 * ms);
+  else if (style.end === "triangle") out += hollowTriangle(tip, angle, 14 * ms, 7.2 * ms, sw);
   // start marker
   if (!self && style.start) {
     const sp = points[0];
     const sn = points[1];
     const sa = Math.atan2(sn.y - sp.y, sn.x - sp.x);
-    out += diamondMarker(sp, sa, 16, 6, style.start === "diamond-filled");
+    out += diamondMarker(sp, sa, 16 * ms, 6 * ms, style.start === "diamond-filled", sw);
   }
 
   if (!ctx.skipLabels) out += edgeLabelLayer(rel, from, to, label, selected, style, diagram, ctx);
@@ -1313,7 +1566,7 @@ export function relationshipLabelMarkup(rel, diagram, ctx = {}) {
   if (isMessage(rel)) {
     if (diagram.kind !== "sequence") return "";
     const cls = `uml-edge${selected ? " is-selected" : ""}`;
-    return `<g class="${cls}">${sequenceMessageMarkup(rel, diagram, ctx, cls, label, true)}</g>`;
+    return `<g class="${cls}"${edgeColorStyle(rel, diagram)}>${sequenceMessageMarkup(rel, diagram, ctx, cls, label, true)}</g>`;
   }
   return edgeLabelLayer(rel, from, to, label, selected, REL_STYLE[rel.kind] || { end: "open" }, diagram, ctx);
 }
@@ -1324,7 +1577,7 @@ function edgeLabelLayer(rel, from, to, label, selected, style, diagram, ctx = {}
   const tm = (rel.targetMultiplicity ?? "").trim();
   const hasMult = !self && (sm || tm);
   if (!label && !hasMult) return "";
-  let out = `<g class="uml-edge edge-labels${selected ? " is-selected" : ""}" data-label-rel="${esc(rel.id)}">`;
+  let out = `<g class="uml-edge edge-labels${selected ? " is-selected" : ""}" data-label-rel="${esc(rel.id)}"${edgeColorStyle(rel, diagram)}>`;
   if (label) {
     out += `<text class="edge-label" x="${r(labelPos.x)}" y="${r(labelPos.y)}" text-anchor="${labelPos.anchor}">${esc(label)}</text>`;
   }
@@ -1347,27 +1600,29 @@ function sequenceMessageMarkup(rel, diagram, ctx, cls, label, labelsOnly = false
   const self = rel.from === rel.to;
   const style = REL_STYLE[rel.kind] || { end: "filled" };
   const dash = rel.kind === "message_reply";
+  const spec = lineWeightSpec(diagram, rel);
+  const lineStyle = ` style="stroke-width:${spec.stroke}"`;
   let line = "", extra = "", labelX, labelY, anchor = "middle";
   if (self) {
     const w = 46, h = 26;
     const path = `M ${r(x1)} ${r(y - 4)} H ${r(x1 + w)} V ${r(y - 4 + h)} H ${r(x1 + 6)}`;
-    line = `<path class="edge-line" d="${path}"${dash ? ' stroke-dasharray="7 5"' : ""}/><path class="edge-halo" d="${path}"/>`;
+    line = `<path class="edge-line" d="${path}"${dash ? ' stroke-dasharray="7 5"' : ""}${lineStyle}/><path class="edge-halo" d="${path}"/>`;
     const tip = { x: x1 + 6, y: y - 4 + h };
-    extra = arrowFor(rel.kind, tip, Math.PI);
+    extra = arrowFor(rel.kind, tip, Math.PI, spec);
     if (rel.kind === "message_destroy") extra += destroyMark(tip);
     labelX = x1 + w + 8; labelY = y + h - 1; anchor = "start";
   } else {
     const rightward = x2 > x1;
     const tip = { x: x2, y };
     const lineStart = { x: x1, y };
-    line = `<line class="edge-line" x1="${r(lineStart.x)}" y1="${r(y)}" x2="${r(tip.x)}" y2="${r(y)}"${dash ? ' stroke-dasharray="7 5"' : ""}/>
+    line = `<line class="edge-line" x1="${r(lineStart.x)}" y1="${r(y)}" x2="${r(tip.x)}" y2="${r(y)}"${dash ? ' stroke-dasharray="7 5"' : ""}${lineStyle}/>
       <line class="edge-halo" x1="${r(lineStart.x)}" y1="${r(y)}" x2="${r(tip.x)}" y2="${r(y)}"/>`;
-    extra = arrowFor(rel.kind, tip, rightward ? 0 : Math.PI);
+    extra = arrowFor(rel.kind, tip, rightward ? 0 : Math.PI, spec);
     if (rel.kind === "message_destroy") extra += destroyMark(tip);
     labelX = (x1 + x2) / 2;
     labelY = y - 9;
   }
-  let out = `<g class="${cls}" data-rel-id="${esc(rel.id)}">${line}`;
+  let out = `<g class="${cls}" data-rel-id="${esc(rel.id)}"${edgeColorStyle(rel, diagram)}>${line}`;
   // activation tick
   out += `<rect x="${r(x1 - 4)}" y="${r(y - 5)}" width="8" height="10" rx="2" fill="var(--c-surface)" stroke="var(--c-edge)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>`;
   out += extra;
@@ -1395,11 +1650,12 @@ function sequenceMessageMarkup(rel, diagram, ctx, cls, label, labelsOnly = false
   return out;
 }
 
-function arrowFor(kind, tip, angle) {
+function arrowFor(kind, tip, angle, spec = { stroke: 1.6, scale: 1 }) {
+  const { stroke: sw, scale: ms } = spec;
   if (kind === "message_reply" || kind === "message_async" || kind === "message_create" || kind === "message_destroy") {
-    return openArrow(tip, angle, 12, 6.5);
+    return openArrow(tip, angle, 12 * ms, 6.5 * ms, sw);
   }
-  return filledArrow(tip, angle, 12, 5.6);
+  return filledArrow(tip, angle, 12 * ms, 5.6 * ms);
 }
 
 function destroyMark(tip) {
@@ -1433,11 +1689,11 @@ function pathFrom(points) {
 }
 
 // Baseline of a non-message relationship label: the anchor the domain chose
-// (`relationship_label_anchors`), centred on its x. Computed once per render
-// and passed in through ctx.labelAnchors.
+// (`relationship_label_anchors`, fetched from the backend and passed in through
+// ctx.labelAnchors as a Map), centred on its x. Until the backend answers (or
+// in the browser mock) the label sits on the midpoint of the route.
 function labelAnchorFor(rel, diagram, points, ctx = {}) {
-  const anchors = ctx.labelAnchors || relationshipLabelAnchors(diagram);
-  const anchor = anchors.get(rel.id);
+  const anchor = ctx.labelAnchors ? ctx.labelAnchors.get(rel.id) : null;
   return anchor ? { x: anchor.x, y: anchor.y, anchor: "middle" } : labelAnchor(points);
 }
 
@@ -1529,12 +1785,13 @@ function sub(a, b) { return { x: a.x - b.x, y: a.y - b.y }; }
 function norm(v) { const l = Math.hypot(v.x, v.y) || 1; return { x: v.x / l, y: v.y / l }; }
 function dist(a, b) { return Math.hypot(b.x - a.x, b.y - a.y); }
 
-function openArrow(tip, angle, len, half) {
+function openArrow(tip, angle, len, half, sw) {
   const a1 = angle + Math.PI - 0.48;
   const a2 = angle + Math.PI + 0.48;
   const p1 = { x: tip.x + Math.cos(a1) * len, y: tip.y + Math.sin(a1) * len };
   const p2 = { x: tip.x + Math.cos(a2) * len, y: tip.y + Math.sin(a2) * len };
-  return `<path class="edge-line" d="M ${r(p1.x)} ${r(p1.y)} L ${r(tip.x)} ${r(tip.y)} L ${r(p2.x)} ${r(p2.y)}"/>`;
+  const style = sw ? ` style="stroke-width:${sw}"` : "";
+  return `<path class="edge-line" d="M ${r(p1.x)} ${r(p1.y)} L ${r(tip.x)} ${r(tip.y)} L ${r(p2.x)} ${r(p2.y)}"${style}/>`;
 }
 
 function filledArrow(tip, angle, len, half) {
@@ -1545,19 +1802,19 @@ function filledArrow(tip, angle, len, half) {
   return `<polygon class="edge-arrow-fill" points="${r(tip.x)},${r(tip.y)} ${r(p1.x)},${r(p1.y)} ${r(p2.x)},${r(p2.y)}" fill="var(--c-edge)" stroke="none"/>`;
 }
 
-function hollowTriangle(tip, angle, len, half) {
+function hollowTriangle(tip, angle, len, half, sw = 1.6) {
   const back = { x: tip.x - Math.cos(angle) * len, y: tip.y - Math.sin(angle) * len };
   const nx = -Math.sin(angle), ny = Math.cos(angle);
   const p1 = { x: back.x + nx * half, y: back.y + ny * half };
   const p2 = { x: back.x - nx * half, y: back.y - ny * half };
-  return `<polygon points="${r(tip.x)},${r(tip.y)} ${r(p1.x)},${r(p1.y)} ${r(p2.x)},${r(p2.y)}" fill="var(--c-surface)" stroke="var(--c-edge)" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  return `<polygon points="${r(tip.x)},${r(tip.y)} ${r(p1.x)},${r(p1.y)} ${r(p2.x)},${r(p2.y)}" fill="var(--c-surface)" stroke="var(--c-edge)" stroke-width="${sw}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
 }
 
-function diamondMarker(point, angle, len, half, filled) {
+function diamondMarker(point, angle, len, half, filled, sw = 1.6) {
   const nx = -Math.sin(angle), ny = Math.cos(angle);
   const mid = { x: point.x + Math.cos(angle) * (len / 2), y: point.y + Math.sin(angle) * (len / 2) };
   const tip = { x: point.x + Math.cos(angle) * len, y: point.y + Math.sin(angle) * len };
   const p1 = { x: mid.x + nx * half, y: mid.y + ny * half };
   const p2 = { x: mid.x - nx * half, y: mid.y - ny * half };
-  return `<polygon points="${r(point.x)},${r(point.y)} ${r(p1.x)},${r(p1.y)} ${r(tip.x)},${r(tip.y)} ${r(p2.x)},${r(p2.y)}" fill="${filled ? "var(--c-edge)" : "var(--c-surface)"}" stroke="var(--c-edge)" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  return `<polygon points="${r(point.x)},${r(point.y)} ${r(p1.x)},${r(p1.y)} ${r(tip.x)},${r(tip.y)} ${r(p2.x)},${r(p2.y)}" fill="${filled ? "var(--c-edge)" : "var(--c-surface)"}" stroke="var(--c-edge)" stroke-width="${sw}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
 }

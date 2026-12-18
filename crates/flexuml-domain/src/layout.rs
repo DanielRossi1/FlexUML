@@ -19,6 +19,31 @@ use crate::catalog::find_element;
 use crate::model::{Diagram, Element, Point, Relationship};
 use crate::text;
 
+mod boundaries;
+mod bundle;
+mod containers;
+pub mod metrics;
+#[cfg(test)]
+mod nested_tests;
+mod placement;
+mod repair;
+mod routing;
+mod select;
+mod structural;
+mod texts;
+#[cfg(test)]
+mod texts_tests;
+mod widen;
+use select::layout_structural;
+use texts::{label_anchors_for, label_box};
+
+/// Default minimum distance between nodes.
+pub const DEFAULT_NODE_NODE: f64 = 24.0;
+/// Default minimum distance between a route and a node it does not attach to.
+pub const DEFAULT_NODE_EDGE: f64 = 24.0;
+/// Default minimum distance between parallel routes.
+pub const DEFAULT_EDGE_EDGE: f64 = 16.0;
+
 /// Layout guardrail margins in world units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutOptions {
@@ -35,9 +60,9 @@ pub struct LayoutOptions {
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
-            node_node: 24.0,
-            node_edge: 16.0,
-            edge_edge: 12.0,
+            node_node: DEFAULT_NODE_NODE,
+            node_edge: DEFAULT_NODE_EDGE,
+            edge_edge: DEFAULT_EDGE_EDGE,
             include_isolated: true,
             count_crossings_as_errors: false,
         }
@@ -103,6 +128,11 @@ pub enum LayoutIssueKind {
     TextTruncated,
     LabelOverlap,
     LabelOverNode,
+    ContainerTooSmall,
+    ContainerTooLoose,
+    LabelOverOwnEndpoint,
+    LabelOverTitle,
+    EdgeOverText,
 }
 
 impl LayoutIssueKind {
@@ -119,6 +149,11 @@ impl LayoutIssueKind {
             Self::TextTruncated => "text_truncated",
             Self::LabelOverlap => "label_overlap",
             Self::LabelOverNode => "label_over_node",
+            Self::ContainerTooSmall => "container_too_small",
+            Self::ContainerTooLoose => "container_too_loose",
+            Self::LabelOverOwnEndpoint => "label_over_own_endpoint",
+            Self::LabelOverTitle => "label_over_title",
+            Self::EdgeOverText => "edge_over_text",
         }
     }
 
@@ -127,6 +162,7 @@ impl LayoutIssueKind {
     pub fn is_blocking(self, options: &LayoutOptions) -> bool {
         match self {
             Self::EdgeCrossing => options.count_crossings_as_errors,
+            Self::ContainerTooLoose | Self::EdgeOverText => false,
             _ => true,
         }
     }
@@ -355,14 +391,21 @@ pub fn relationship_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> 
             Point::new(r.x + r.w * 0.62, top),
         ];
     }
-    if !rel.waypoints.is_empty() {
-        let first = rel.waypoints[0];
-        let last = rel.waypoints[rel.waypoints.len() - 1];
+    // Non-finite waypoints are dropped (the JS mirror does the same).
+    let waypoints: Vec<Point> = rel
+        .waypoints
+        .iter()
+        .copied()
+        .filter(|p| p.x.is_finite() && p.y.is_finite())
+        .collect();
+    if !waypoints.is_empty() {
+        let first = waypoints[0];
+        let last = waypoints[waypoints.len() - 1];
         let start = waypoint_anchor(from, first);
         let end = waypoint_anchor(to, last);
-        let mut points = Vec::with_capacity(rel.waypoints.len() + 2);
+        let mut points = Vec::with_capacity(waypoints.len() + 2);
         points.push(start);
-        points.extend(rel.waypoints.iter().copied());
+        points.extend(waypoints);
         points.push(end);
         return points;
     }
@@ -373,893 +416,12 @@ pub fn relationship_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> 
     orthogonal_route(start, end)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
-
-const DIR_RIGHT: usize = 0;
-const DIR_DOWN: usize = 1;
-const DIR_LEFT: usize = 2;
-const DIR_UP: usize = 3;
-
-fn outward_dir(side: Side) -> usize {
-    match side {
-        Side::Left => DIR_LEFT,
-        Side::Right => DIR_RIGHT,
-        Side::Top => DIR_UP,
-        Side::Bottom => DIR_DOWN,
-    }
-}
-
-fn side_point(element: &Element, side: Side) -> Point {
-    let rect = Rect::of(element);
-    let center = rect.center();
-    let (anchor_y, anchor_x) = if element.kind.as_str() == "actor" {
-        let box_h = rect.h.min(72.0);
-        (rect.y + 12.0 + box_h / 2.0, center.x)
-    } else {
-        (center.y, center.x)
-    };
-    match side {
-        Side::Left => anchor_point(
-            element,
-            Point::new(anchor_x - (rect.w.max(100.0) * 10.0 + 1000.0), anchor_y),
-        ),
-        Side::Right => anchor_point(
-            element,
-            Point::new(anchor_x + (rect.w.max(100.0) * 10.0 + 1000.0), anchor_y),
-        ),
-        Side::Top => anchor_point(
-            element,
-            Point::new(anchor_x, anchor_y - (rect.h.max(100.0) * 10.0 + 1000.0)),
-        ),
-        Side::Bottom => anchor_point(
-            element,
-            Point::new(anchor_x, anchor_y + (rect.h.max(100.0) * 10.0 + 1000.0)),
-        ),
-    }
-}
-
-fn simplify_path(points: Vec<Point>) -> Vec<Point> {
-    let mut dedup: Vec<Point> = Vec::new();
-    for point in points {
-        if let Some(last) = dedup.last() {
-            if (last.x - point.x).abs() < 0.01 && (last.y - point.y).abs() < 0.01 {
-                continue;
-            }
-        }
-        dedup.push(point);
-    }
-    if dedup.len() <= 2 {
-        return dedup;
-    }
-    let mut out = vec![dedup[0]];
-    for index in 1..dedup.len() - 1 {
-        let prev = *out.last().unwrap();
-        let current = dedup[index];
-        let next = dedup[index + 1];
-        let collinear = ((prev.x - current.x).abs() < 0.01 && (current.x - next.x).abs() < 0.01)
-            || ((prev.y - current.y).abs() < 0.01 && (current.y - next.y).abs() < 0.01);
-        if !collinear {
-            out.push(current);
-        }
-    }
-    out.push(*dedup.last().unwrap());
-    out
-}
-
-/// Penalty for each already routed segment a candidate move runs parallel to
-/// (overlap or too close) or crosses.
-const ROUTE_MIN_OVERLAP: f64 = 0.5;
-/// Routed segments farther than this from the terminals add no grid lines.
-const ROUTE_CORRIDOR: f64 = 256.0;
-/// Edge length of the buckets of the spatial indexes.
-const INDEX_CELL: f64 = 128.0;
-
-/// Small multiplicative hasher for the router's integer-keyed maps (never
-/// iterated, so the hash order cannot leak into results).
-#[derive(Default, Clone, Copy)]
-struct FastHasher(u64);
-
-impl std::hash::Hasher for FastHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(*byte)).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        self.0 = (self.0.rotate_left(5) ^ value as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-
-    fn write_i64(&mut self, value: i64) {
-        self.0 = (self.0.rotate_left(5) ^ value as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type FastMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
-
-/// Bucket index over bounding boxes: queries return candidate ids in sorted
-/// order, so every consumer is deterministic.
-#[derive(Default)]
-struct BoxIndex {
-    buckets: FastMap<(i64, i64), Vec<usize>>,
-}
-
-impl BoxIndex {
-    fn cells(min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> (i64, i64, i64, i64) {
-        (
-            (min_x / INDEX_CELL).floor() as i64,
-            (min_y / INDEX_CELL).floor() as i64,
-            (max_x / INDEX_CELL).floor() as i64,
-            (max_y / INDEX_CELL).floor() as i64,
-        )
-    }
-
-    fn insert(&mut self, id: usize, min_x: f64, min_y: f64, max_x: f64, max_y: f64) {
-        let (x0, y0, x1, y1) = Self::cells(min_x, min_y, max_x, max_y);
-        for cx in x0..=x1 {
-            for cy in y0..=y1 {
-                self.buckets.entry((cx, cy)).or_default().push(id);
-            }
-        }
-    }
-
-    fn query(&self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> Vec<usize> {
-        let (x0, y0, x1, y1) = Self::cells(min_x, min_y, max_x, max_y);
-        let mut out = Vec::new();
-        for cx in x0..=x1 {
-            for cy in y0..=y1 {
-                if let Some(ids) = self.buckets.get(&(cx, cy)) {
-                    out.extend_from_slice(ids);
-                }
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
-    }
-}
-
-struct CtxSegment {
-    rel: usize,
-    a: Point,
-    b: Point,
-    alive: bool,
-}
-
-/// Obstacle and routed-segment structures built once and reused by every
-/// route of a batch. Routed segments are indexed spatially and updated as
-/// relationships are re-routed.
-struct RoutingContext {
-    node_edge: f64,
-    element_slot: std::collections::HashMap<String, usize>,
-    element_rects: Vec<Rect>,
-    /// Obstacle outlines inflated by the check margin (`None` for exempt or
-    /// non-finite elements).
-    obstacles: Vec<Option<Rect>>,
-    obstacle_index: BoxIndex,
-    obstacle_xs: Vec<f64>,
-    obstacle_ys: Vec<f64>,
-    rel_slot: std::collections::HashMap<String, usize>,
-    rels_of_element: std::collections::HashMap<String, Vec<usize>>,
-    segments: Vec<CtxSegment>,
-    rel_segments: Vec<Vec<usize>>,
-    segment_index: BoxIndex,
-}
-
-/// Per-route view: the relationship being routed, the elements that are not
-/// obstacles for it and the zones shared with other relationships.
-struct RouteQuery {
-    rel: usize,
-    excluded: Vec<usize>,
-    zones: std::collections::HashMap<usize, Vec<Rect>>,
-}
-
-impl RoutingContext {
-    fn new(diagram: &Diagram, options: &LayoutOptions) -> Self {
-        let check_margin = options.node_edge + 0.25;
-        let grid_margin = options.node_edge + 1.0;
-        let mut element_slot = std::collections::HashMap::new();
-        let mut element_rects = Vec::with_capacity(diagram.elements.len());
-        let mut obstacles = Vec::with_capacity(diagram.elements.len());
-        let mut obstacle_index = BoxIndex::default();
-        let mut obstacle_xs = Vec::new();
-        let mut obstacle_ys = Vec::new();
-        for (slot, element) in diagram.elements.iter().enumerate() {
-            element_slot.entry(element.id.clone()).or_insert(slot);
-            let rect = Rect::of(element);
-            element_rects.push(rect);
-            let usable = !is_exempt_element(element)
-                && finite(element.x)
-                && finite(element.y)
-                && finite(element.width)
-                && finite(element.height);
-            if usable {
-                let inflated = rect.inflate(check_margin);
-                obstacle_index.insert(
-                    slot,
-                    inflated.x,
-                    inflated.y,
-                    inflated.right(),
-                    inflated.bottom(),
-                );
-                obstacles.push(Some(inflated));
-                let grid = rect.inflate(grid_margin);
-                obstacle_xs.push(grid.x);
-                obstacle_xs.push(grid.right());
-                obstacle_ys.push(grid.y);
-                obstacle_ys.push(grid.bottom());
-            } else {
-                obstacles.push(None);
-            }
-        }
-        let mut rel_slot = std::collections::HashMap::new();
-        let mut rels_of_element: std::collections::HashMap<String, Vec<usize>> =
-            std::collections::HashMap::new();
-        for (slot, rel) in diagram.relationships.iter().enumerate() {
-            rel_slot.entry(rel.id.clone()).or_insert(slot);
-            rels_of_element
-                .entry(rel.from.clone())
-                .or_default()
-                .push(slot);
-            if rel.to != rel.from {
-                rels_of_element
-                    .entry(rel.to.clone())
-                    .or_default()
-                    .push(slot);
-            }
-        }
-        obstacle_xs.sort_by(|a, b| a.total_cmp(b));
-        obstacle_ys.sort_by(|a, b| a.total_cmp(b));
-        Self {
-            node_edge: options.node_edge,
-            element_slot,
-            element_rects,
-            obstacles,
-            obstacle_index,
-            obstacle_xs,
-            obstacle_ys,
-            rel_slot,
-            rels_of_element,
-            segments: Vec::new(),
-            rel_segments: vec![Vec::new(); diagram.relationships.len()],
-            segment_index: BoxIndex::default(),
-        }
-    }
-
-    /// Context that already sees the stored route of every relationship.
-    fn with_all_routes(diagram: &Diagram, options: &LayoutOptions) -> Self {
-        let mut ctx = Self::new(diagram, options);
-        for slot in 0..diagram.relationships.len() {
-            ctx.refresh_rel(diagram, slot);
-        }
-        ctx
-    }
-
-    /// Replaces the indexed segments of one relationship by its current route.
-    fn refresh_rel(&mut self, diagram: &Diagram, slot: usize) {
-        for id in std::mem::take(&mut self.rel_segments[slot]) {
-            self.segments[id].alive = false;
-        }
-        let points = relationship_points(diagram, &diagram.relationships[slot]);
-        if points.len() < 2 {
-            return;
-        }
-        for (a, b) in segments_of(&points) {
-            let id = self.segments.len();
-            self.segments.push(CtxSegment {
-                rel: slot,
-                a,
-                b,
-                alive: true,
-            });
-            self.rel_segments[slot].push(id);
-            self.segment_index
-                .insert(id, a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y));
-        }
-    }
-
-    fn query_for(&self, diagram: &Diagram, slot: usize) -> RouteQuery {
-        let rel = &diagram.relationships[slot];
-        let mut excluded: Vec<usize> = Vec::new();
-        for end in [&rel.from, &rel.to] {
-            let mut cursor = end.as_str();
-            let mut guard = 0usize;
-            loop {
-                if let Some(index) = self.element_slot.get(cursor) {
-                    if !excluded.contains(index) {
-                        excluded.push(*index);
-                    }
-                }
-                guard += 1;
-                let Some(parent) = diagram
-                    .element(cursor)
-                    .and_then(|element| element.parent.as_deref())
-                else {
-                    break;
-                };
-                if guard > diagram.elements.len() {
-                    break;
-                }
-                cursor = parent;
-            }
-        }
-        let mut zones: std::collections::HashMap<usize, Vec<Rect>> =
-            std::collections::HashMap::new();
-        let ends = [rel.from.as_str(), rel.to.as_str()];
-        for (position, end) in ends.iter().enumerate() {
-            if position == 1 && ends[0] == ends[1] {
-                continue;
-            }
-            for other in self.rels_of_element.get(*end).into_iter().flatten() {
-                if *other == slot {
-                    continue;
-                }
-                if let Some(index) = self.element_slot.get(*end) {
-                    let zone = self.element_rects[*index].inflate(self.node_edge);
-                    zones.entry(*other).or_default().push(zone);
-                }
-            }
-        }
-        RouteQuery {
-            rel: slot,
-            excluded,
-            zones,
-        }
-    }
-
-    fn hits_obstacle(&self, query: &RouteQuery, a: Point, b: Point) -> bool {
-        let candidates =
-            self.obstacle_index
-                .query(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y));
-        candidates.into_iter().any(|slot| {
-            !query.excluded.contains(&slot)
-                && self.obstacles[slot].is_some_and(|rect| segment_intersects_rect(a, b, rect))
-        })
-    }
-
-    /// Penalty for a candidate move against the indexed routes, using the
-    /// checker's rules: the stretch within `node_edge` of a shared node is
-    /// ignored, parallel overlap or closeness costs `ROUTE_PARALLEL_PENALTY`
-    /// and a crossing `ROUTE_CROSSING_PENALTY`.
-    fn penalty(&self, query: &RouteQuery, a: Point, b: Point, margin: f64) -> f64 {
-        let candidates = self.segment_index.query(
-            a.x.min(b.x) - margin,
-            a.y.min(b.y) - margin,
-            a.x.max(b.x) + margin,
-            a.y.max(b.y) + margin,
-        );
-        let mut total = 0.0;
-        for id in candidates {
-            let segment = &self.segments[id];
-            if !segment.alive || segment.rel == query.rel {
-                continue;
-            }
-            let zones: &[Rect] = query
-                .zones
-                .get(&segment.rel)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let mine = trimmed_pair(a, b, zones);
-            let theirs = trimmed_pair(segment.a, segment.b, zones);
-            let mut parallel = false;
-            let mut crossing = false;
-            for (p, q) in &mine {
-                for (c, d) in &theirs {
-                    if parallel_segment_violation(*p, *q, *c, *d, margin, ROUTE_MIN_OVERLAP)
-                        .is_some()
-                    {
-                        parallel = true;
-                    } else if segments_cross(*p, *q, *c, *d) {
-                        crossing = true;
-                    }
-                }
-            }
-            if parallel {
-                total += ROUTE_PARALLEL_PENALTY;
-            } else if crossing {
-                total += ROUTE_CROSSING_PENALTY;
-            }
-        }
-        total
-    }
-}
-
-fn coord_index(coords: &[f64], value: f64) -> Option<usize> {
-    let index = coords.partition_point(|candidate| *candidate < value - 0.05);
-    coords
-        .get(index)
-        .filter(|candidate| (**candidate - value).abs() < 0.05)
-        .map(|_| index)
-}
-
-fn next_coord_index(
-    ix: usize,
-    iy: usize,
-    dir: usize,
-    nx: usize,
-    ny: usize,
-) -> Option<(usize, usize)> {
-    match dir {
-        DIR_RIGHT if ix + 1 < nx => Some((ix + 1, iy)),
-        DIR_LEFT if ix > 0 => Some((ix - 1, iy)),
-        DIR_DOWN if iy + 1 < ny => Some((ix, iy + 1)),
-        DIR_UP if iy > 0 => Some((ix, iy - 1)),
-        _ => None,
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct RouteHeap {
-    f: f64,
-    g: f64,
-    state: usize,
-}
-
-impl PartialEq for RouteHeap {
-    fn eq(&self, other: &Self) -> bool {
-        self.f.total_cmp(&other.f) == std::cmp::Ordering::Equal
-            && self.g.total_cmp(&other.g) == std::cmp::Ordering::Equal
-            && self.state == other.state
-    }
-}
-
-impl Eq for RouteHeap {}
-
-impl PartialOrd for RouteHeap {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for RouteHeap {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // Reverse ordering for a min-heap: lowest f first, then the deepest
-        // (largest g), then the lowest state for determinism.
-        other
-            .f
-            .total_cmp(&self.f)
-            .then_with(|| self.g.total_cmp(&other.g))
-            .then_with(|| other.state.cmp(&self.state))
-    }
-}
-
-/// Penalty for each parallel overlap or closeness with an already routed edge.
-const ROUTE_PARALLEL_PENALTY: f64 = 400.0;
-/// Penalty for each crossing with an already routed edge.
-const ROUTE_CROSSING_PENALTY: f64 = 60.0;
-/// Maximum number of states expanded by one search; a route that needs more is
-/// reported as not found.
-const ROUTE_EXPANSION_LIMIT: usize = 40_000;
-/// Penalty for each bend of a route.
-const ROUTE_BEND_PENALTY: f64 = 12.0;
-/// A route through a hint point wins while it costs at most this factor of the
-/// unconstrained best route.
-const ROUTE_HINT_FACTOR: f64 = 1.5;
-/// Fractions of a side offered as candidate ports, centre first.
-const PORT_FRACTIONS: [f64; 3] = [0.5, 1.0 / 3.0, 2.0 / 3.0];
-
 /// Shapes whose outline is not the bounding rectangle keep midpoint ports.
 fn is_plain_rect(element: &Element) -> bool {
     !matches!(
         element.kind.as_str(),
         "decision_node" | "merge_node" | "actor"
     )
-}
-
-/// Candidate ports of an element. Plain rectangles offer the centre and the
-/// thirds of every side so that several relationships can leave one node
-/// without sharing a single point.
-fn element_ports(element: &Element) -> Vec<(Side, Point)> {
-    if !is_plain_rect(element) {
-        return SIDES
-            .iter()
-            .map(|side| (*side, side_point(element, *side)))
-            .collect();
-    }
-    let rect = Rect::of(element);
-    let mut ports = Vec::with_capacity(SIDES.len() * PORT_FRACTIONS.len());
-    for side in SIDES {
-        for fraction in PORT_FRACTIONS {
-            let point = match side {
-                Side::Left => Point::new(rect.x, rect.y + rect.h * fraction),
-                Side::Right => Point::new(rect.right(), rect.y + rect.h * fraction),
-                Side::Top => Point::new(rect.x + rect.w * fraction, rect.y),
-                Side::Bottom => Point::new(rect.x + rect.w * fraction, rect.bottom()),
-            };
-            ports.push((side, point));
-        }
-    }
-    ports
-}
-
-/// One end of a route. `anchors` are (outward direction, point) candidates: a
-/// route leaves an anchor along its outward direction and arrives at it moving
-/// against that direction. `rect` is the outline the route must not re-enter.
-struct Terminal {
-    anchors: Vec<(usize, Point)>,
-    rect: Option<Rect>,
-}
-
-impl Terminal {
-    fn of_element(element: &Element) -> Self {
-        Self {
-            anchors: element_ports(element)
-                .into_iter()
-                .map(|(side, point)| (outward_dir(side), point))
-                .collect(),
-            rect: Some(Rect::of(element)),
-        }
-    }
-
-    /// A fixed point used as a bend of a hint route: entered and left from any
-    /// direction.
-    fn of_point(point: Point) -> Self {
-        Self {
-            anchors: (0..4).map(|dir| (dir, point)).collect(),
-            rect: None,
-        }
-    }
-}
-
-/// Full polyline of a route, including both terminal anchors, with its cost.
-struct RoutedPath {
-    cost: f64,
-    points: Vec<Point>,
-}
-
-fn step_point(point: Point, dir: usize, distance: f64) -> Point {
-    match dir {
-        DIR_RIGHT => Point::new(point.x + distance, point.y),
-        DIR_LEFT => Point::new(point.x - distance, point.y),
-        DIR_DOWN => Point::new(point.x, point.y + distance),
-        _ => Point::new(point.x, point.y - distance),
-    }
-}
-
-fn shrink_rect(rect: Rect) -> Option<Rect> {
-    if rect.w > 4.0 && rect.h > 4.0 {
-        Some(Rect {
-            x: rect.x + 2.0,
-            y: rect.y + 2.0,
-            w: rect.w - 4.0,
-            h: rect.h - 4.0,
-        })
-    } else {
-        None
-    }
-}
-
-/// Cost-driven orthogonal router: A* over a sparse grid of cell-and-direction
-/// states (grid lines come from obstacle outlines, ports and routed
-/// segments). Obstacles (inflated by `node_edge`) are forbidden; parallel
-/// closeness and crossings with the routes indexed in `ctx` are penalised
-/// with the checker's own rules so that a route is found whenever the
-/// geometry allows one.
-fn route_terminals(
-    source: &Terminal,
-    target: &Terminal,
-    ctx: &RoutingContext,
-    query: &RouteQuery,
-    options: &LayoutOptions,
-) -> Option<RoutedPath> {
-    let grid_margin = options.node_edge + 1.0;
-    let edge_grid_gap = options.edge_edge + 2.0;
-    let edge_check_margin = options.edge_edge + 1.0;
-
-    let source_shrunk = source.rect.and_then(shrink_rect);
-    let target_shrunk = target.rect.and_then(shrink_rect);
-    let hits = |a: Point, b: Point| -> bool {
-        if ctx.hits_obstacle(query, a, b) {
-            return true;
-        }
-        if let Some(rect) = source_shrunk {
-            if segment_intersects_rect(a, b, rect) {
-                return true;
-            }
-        }
-        if let Some(rect) = target_shrunk {
-            if segment_intersects_rect(a, b, rect) {
-                return true;
-            }
-        }
-        false
-    };
-
-    let mut xs: Vec<f64> = ctx.obstacle_xs.clone();
-    let mut ys: Vec<f64> = ctx.obstacle_ys.clone();
-    for terminal in [source, target] {
-        for (dir, point) in &terminal.anchors {
-            xs.push(point.x);
-            ys.push(point.y);
-            let beyond = step_point(*point, *dir, grid_margin);
-            xs.push(beyond.x);
-            ys.push(beyond.y);
-        }
-        if let Some(rect) = terminal.rect {
-            xs.push(rect.x);
-            xs.push(rect.right());
-            ys.push(rect.y);
-            ys.push(rect.bottom());
-        }
-    }
-    // Routed segments contribute grid lines only near the route: far from it
-    // the obstacle outlines already offer every detour.
-    let mut corridor = (
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for terminal in [source, target] {
-        for (_, point) in &terminal.anchors {
-            corridor.0 = corridor.0.min(point.x);
-            corridor.1 = corridor.1.min(point.y);
-            corridor.2 = corridor.2.max(point.x);
-            corridor.3 = corridor.3.max(point.y);
-        }
-    }
-    corridor = (
-        corridor.0 - ROUTE_CORRIDOR,
-        corridor.1 - ROUTE_CORRIDOR,
-        corridor.2 + ROUTE_CORRIDOR,
-        corridor.3 + ROUTE_CORRIDOR,
-    );
-    for (slot, ids) in ctx.rel_segments.iter().enumerate() {
-        if slot == query.rel {
-            continue;
-        }
-        for id in ids {
-            let segment = &ctx.segments[*id];
-            let (a, b) = (segment.a, segment.b);
-            if a.x.max(b.x) < corridor.0
-                || a.x.min(b.x) > corridor.2
-                || a.y.max(b.y) < corridor.1
-                || a.y.min(b.y) > corridor.3
-            {
-                continue;
-            }
-            xs.push(a.x);
-            xs.push(b.x);
-            ys.push(a.y);
-            ys.push(b.y);
-            if (a.y - b.y).abs() < 0.5 {
-                ys.push(a.y - edge_grid_gap);
-                ys.push(a.y + edge_grid_gap);
-            } else if (a.x - b.x).abs() < 0.5 {
-                xs.push(a.x - edge_grid_gap);
-                xs.push(a.x + edge_grid_gap);
-            }
-        }
-    }
-    // Bounds around everything so routing around the outside is always available.
-    let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !min_x.is_finite() || !max_x.is_finite() || !min_y.is_finite() || !max_y.is_finite() {
-        return None;
-    }
-    let outer = grid_margin * 2.0 + edge_grid_gap;
-    xs.push(min_x - outer);
-    xs.push(max_x + outer);
-    ys.push(min_y - outer);
-    ys.push(max_y + outer);
-    xs.sort_by(|a, b| a.total_cmp(b));
-    xs.dedup_by(|a, b| (*a - *b).abs() < 0.05);
-    ys.sort_by(|a, b| a.total_cmp(b));
-    ys.dedup_by(|a, b| (*a - *b).abs() < 0.05);
-    let nx = xs.len();
-    let ny = ys.len();
-    // State index layout: ((ix * ny + iy) * 4 + dir).
-    let state_of = |ix: usize, iy: usize, dir: usize| (ix * ny + iy) * 4 + dir;
-
-    // A target is reached when the route arrives at its anchor moving against
-    // the anchor's outward direction.
-    let target_cells: Vec<(usize, usize, usize, usize)> = target
-        .anchors
-        .iter()
-        .enumerate()
-        .filter_map(|(anchor, (dir, point))| {
-            let ix = coord_index(&xs, point.x)?;
-            let iy = coord_index(&ys, point.y)?;
-            // The last move runs from the neighbouring grid line to the
-            // anchor; when that is blocked the anchor can never be reached.
-            let (nix, niy) = next_coord_index(ix, iy, *dir, nx, ny)?;
-            if hits(Point::new(xs[nix], ys[niy]), *point) {
-                return None;
-            }
-            Some((ix, iy, (*dir + 2) % 4, anchor))
-        })
-        .collect();
-    if target_cells.is_empty() {
-        return None;
-    }
-    // Manhattan distance to the nearest target anchor never exceeds the
-    // remaining cost, so A* returns the same optimum as plain Dijkstra.
-    let heuristic = |point: Point| -> f64 {
-        let mut best = f64::INFINITY;
-        for (_, anchor) in &target.anchors {
-            let distance = (point.x - anchor.x).abs() + (point.y - anchor.y).abs();
-            if distance < best {
-                best = distance;
-            }
-        }
-        if best.is_finite() {
-            best
-        } else {
-            0.0
-        }
-    };
-
-    // state -> (cost so far, parent state, seed anchor)
-    let mut known: FastMap<usize, (f64, usize, usize)> = FastMap::default();
-    let mut heap: std::collections::BinaryHeap<RouteHeap> = std::collections::BinaryHeap::new();
-
-    // Seed moves: leave each source anchor along its outward direction.
-    for (anchor, (dir, point)) in source.anchors.iter().enumerate() {
-        let (Some(ix), Some(iy)) = (coord_index(&xs, point.x), coord_index(&ys, point.y)) else {
-            continue;
-        };
-        let Some((nix, niy)) = next_coord_index(ix, iy, *dir, nx, ny) else {
-            continue;
-        };
-        let next = Point::new(xs[nix], ys[niy]);
-        if hits(*point, next) {
-            continue;
-        }
-        let cost =
-            segment_length(*point, next) + ctx.penalty(query, *point, next, edge_check_margin);
-        let state = state_of(nix, niy, *dir);
-        let better = known.get(&state).is_none_or(|entry| cost < entry.0);
-        if better {
-            known.insert(state, (cost, usize::MAX, anchor));
-            heap.push(RouteHeap {
-                f: cost + heuristic(next),
-                g: cost,
-                state,
-            });
-        }
-    }
-
-    let mut move_costs: FastMap<usize, Option<f64>> = FastMap::default();
-    let mut best_end: Option<(f64, usize, usize)> = None;
-    let mut expanded = 0usize;
-    while let Some(item) = heap.pop() {
-        let Some(entry) = known.get(&item.state) else {
-            continue;
-        };
-        if item.g > entry.0 + 1e-9 {
-            continue;
-        }
-        if let Some((best_cost, ..)) = best_end {
-            if item.f >= best_cost {
-                break;
-            }
-        }
-        expanded += 1;
-        if expanded > ROUTE_EXPANSION_LIMIT {
-            break;
-        }
-        let state = item.state;
-        let dir = state % 4;
-        let cell = state / 4;
-        let ix = cell / ny;
-        let iy = cell % ny;
-        let point = Point::new(xs[ix], ys[iy]);
-        for &(tix, tiy, tdir, anchor) in &target_cells {
-            let arrives = tix == ix && tiy == iy && tdir == dir;
-            if arrives && best_end.is_none_or(|(cost, ..)| item.g < cost) {
-                best_end = Some((item.g, state, anchor));
-            }
-        }
-        for ndir in 0..4 {
-            if ndir == ((dir + 2) % 4) {
-                continue;
-            }
-            let Some((nix, niy)) = next_coord_index(ix, iy, ndir, nx, ny) else {
-                continue;
-            };
-            let next = Point::new(xs[nix], ys[niy]);
-            let length = segment_length(point, next);
-            if length < 0.01 {
-                continue;
-            }
-            // The cost of a grid move does not depend on how it is reached.
-            let move_key = state_of(ix, iy, ndir);
-            let penalty = match move_costs.get(&move_key) {
-                Some(cached) => *cached,
-                None => {
-                    let computed = if hits(point, next) {
-                        None
-                    } else {
-                        Some(ctx.penalty(query, point, next, edge_check_margin))
-                    };
-                    move_costs.insert(move_key, computed);
-                    computed
-                }
-            };
-            let Some(penalty) = penalty else {
-                continue;
-            };
-            let bend = if ndir != dir { ROUTE_BEND_PENALTY } else { 0.0 };
-            let cost = item.g + length + bend + penalty;
-            let next_state = state_of(nix, niy, ndir);
-            let better = known
-                .get(&next_state)
-                .is_none_or(|entry| cost < entry.0 - 1e-9);
-            if better {
-                let seed = known.get(&state).map_or(usize::MAX, |entry| entry.2);
-                known.insert(next_state, (cost, state, seed));
-                heap.push(RouteHeap {
-                    f: cost + heuristic(next),
-                    g: cost,
-                    state: next_state,
-                });
-            }
-        }
-    }
-    let (best_cost, end_state, end_anchor) = best_end?;
-    // Reconstruct states from the end back to the seed.
-    let mut chain: Vec<usize> = Vec::new();
-    let mut cursor = end_state;
-    let mut guard = 0usize;
-    while guard < known.len() + 8 {
-        chain.push(cursor);
-        let entry = known.get(&cursor)?;
-        if entry.1 == usize::MAX {
-            break;
-        }
-        cursor = entry.1;
-        guard += 1;
-    }
-    let seed_state = *chain.last()?;
-    let start_anchor = known.get(&seed_state)?.2;
-    let mut points: Vec<Point> = vec![source.anchors.get(start_anchor)?.1];
-    for state in chain.iter().rev() {
-        let cell = *state / 4;
-        let ix = cell / ny;
-        let iy = cell % ny;
-        points.push(Point::new(xs[ix], ys[iy]));
-    }
-    points.push(target.anchors.get(end_anchor)?.1);
-    let points = simplify_path(points);
-    if points.len() < 2 {
-        return None;
-    }
-    Some(RoutedPath {
-        cost: best_cost,
-        points,
-    })
-}
-
-/// Interior vertices of a full polyline (the two anchors are implied by the
-/// elements). A straight route keeps one midpoint so it is stored explicitly.
-fn interior_waypoints(points: &[Point]) -> Vec<Point> {
-    if points.len() < 2 {
-        return Vec::new();
-    }
-    let first = points[0];
-    let last = points[points.len() - 1];
-    let mut interior = points[1..points.len() - 1].to_vec();
-    if interior.is_empty() {
-        interior.push(Point::new(
-            (first.x + last.x) / 2.0,
-            (first.y + last.y) / 2.0,
-        ));
-    }
-    interior
 }
 
 /// Inflated outlines of the nodes that two relationships share. Segments of
@@ -1283,19 +445,6 @@ fn shared_endpoint_zones(
         .collect()
 }
 
-/// `trimmed_segments` of one segment, without allocating when there is no
-/// zone to cut.
-fn trimmed_pair(a: Point, b: Point, zones: &[Rect]) -> Vec<(Point, Point)> {
-    if zones.is_empty() {
-        return if segment_length(a, b) > 0.5 {
-            vec![(a, b)]
-        } else {
-            Vec::new()
-        };
-    }
-    trimmed_segments(&[a, b], zones)
-}
-
 /// Segments of a polyline with the parts inside `zones` removed.
 fn trimmed_segments(points: &[Point], zones: &[Rect]) -> Vec<(Point, Point)> {
     let mut segments = Vec::new();
@@ -1314,43 +463,6 @@ fn trimmed_segments(points: &[Point], zones: &[Rect]) -> Vec<(Point, Point)> {
         }
     }
     segments
-}
-
-/// Routes one relationship against the routes indexed in `ctx`. With a hint,
-/// the route through the hint point is used while its cost stays within
-/// `ROUTE_HINT_FACTOR`.
-fn compute_route(
-    ctx: &RoutingContext,
-    diagram: &Diagram,
-    slot: usize,
-    hint: Option<Point>,
-    options: &LayoutOptions,
-) -> Option<Vec<Point>> {
-    let rel = &diagram.relationships[slot];
-    let from = diagram.element(&rel.from)?;
-    let to = diagram.element(&rel.to)?;
-    let query = ctx.query_for(diagram, slot);
-    let source = Terminal::of_element(from);
-    let target = Terminal::of_element(to);
-    let direct = route_terminals(&source, &target, ctx, &query, options)?;
-    let mut best = direct;
-    if let Some(point) = hint {
-        let via = Terminal::of_point(point);
-        let first = route_terminals(&source, &via, ctx, &query, options);
-        let second = route_terminals(&via, &target, ctx, &query, options);
-        if let (Some(first), Some(second)) = (first, second) {
-            let cost = first.cost + second.cost;
-            if cost <= best.cost * ROUTE_HINT_FACTOR + 1e-9 {
-                let mut points = first.points;
-                points.extend(second.points.into_iter().skip(1));
-                best = RoutedPath {
-                    cost,
-                    points: simplify_path(points),
-                };
-            }
-        }
-    }
-    Some(interior_waypoints(&best.points))
 }
 
 fn is_routable_kind(diagram: &Diagram) -> bool {
@@ -1384,16 +496,58 @@ pub fn route_relationship(
     if rel.from == rel.to {
         return Some(Vec::new());
     }
-    let ctx = RoutingContext::with_all_routes(diagram, options);
-    compute_route(&ctx, diagram, slot, hint, options)
+    routing::route_batch(diagram, &[slot], hint.map(|point| (slot, point)), options)
+        .into_iter()
+        .next()
+        .map(|(_, points)| points)
 }
 
 /// True when the stored route of a relationship has no through-node,
-/// near-node, overlap or too-close issue.
+/// near-node, overlap, too-close or crossing issue.
 pub fn route_is_clean(diagram: &Diagram, rel_id: &str, options: &LayoutOptions) -> bool {
     !check_layout(diagram, options).iter().any(|issue| {
         is_route_issue(issue.kind) && issue.relationships.iter().any(|id| id == rel_id)
     })
+}
+
+/// Splits `text` into alternating runs of ASCII digits and other characters.
+fn natural_chunks(text: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut previous: Option<bool> = None;
+    for (index, ch) in text.char_indices() {
+        let digit = ch.is_ascii_digit();
+        if previous.is_some_and(|p| p != digit) {
+            chunks.push(&text[start..index]);
+            start = index;
+        }
+        previous = Some(digit);
+    }
+    if start < text.len() {
+        chunks.push(&text[start..]);
+    }
+    chunks
+}
+
+/// Natural string order: digit runs compare by value, so `r2` sorts before
+/// `r10`. Falls back to plain string order for ties. The JS mirror is
+/// `naturalCmp`.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ca, cb) = (natural_chunks(a), natural_chunks(b));
+    for (x, y) in ca.iter().zip(cb.iter()) {
+        let both_digits = x.starts_with(|c: char| c.is_ascii_digit())
+            && y.starts_with(|c: char| c.is_ascii_digit());
+        let order = if both_digits {
+            let (tx, ty) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+            tx.len().cmp(&ty.len()).then_with(|| tx.cmp(ty))
+        } else {
+            x.cmp(y)
+        };
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+    }
+    ca.len().cmp(&cb.len()).then_with(|| a.cmp(b))
 }
 
 fn is_route_issue(kind: LayoutIssueKind) -> bool {
@@ -1403,45 +557,40 @@ fn is_route_issue(kind: LayoutIssueKind) -> bool {
             | LayoutIssueKind::EdgeNearNode
             | LayoutIssueKind::EdgeOverlap
             | LayoutIssueKind::EdgeTooClose
+            | LayoutIssueKind::EdgeCrossing
     )
 }
 
-/// Re-routes the given relationships in id order. Each route sees the routes
-/// already stored, so edges spread apart instead of running together. A
-/// relationship that cannot be routed keeps its previous waypoints. The
-/// obstacle and segment structures are built once for the whole batch.
+/// Re-routes the given relationships together (see `routing::route_batch`):
+/// the result depends on the element geometry and on the routes that are not
+/// re-routed, never on the previous waypoints of the batch. A relationship
+/// that cannot be routed keeps its previous waypoints.
 pub fn reroute_relationships(diagram: &mut Diagram, ids: &[String], options: &LayoutOptions) {
     if !is_routable_kind(diagram) {
         return;
     }
-    let mut ordered: Vec<String> = ids.to_vec();
-    ordered.sort();
-    ordered.dedup();
-    if ordered.is_empty() {
-        return;
-    }
-    let mut ctx = RoutingContext::with_all_routes(diagram, options);
-    for id in ordered {
-        let Some(&slot) = ctx.rel_slot.get(&id) else {
-            continue;
-        };
-        let rel = &diagram.relationships[slot];
-        let points = if rel.from == rel.to {
-            Vec::new()
-        } else {
-            match compute_route(&ctx, diagram, slot, None, options) {
-                Some(points) => points,
-                None => continue,
+    let mut slots: Vec<usize> = Vec::new();
+    for id in ids {
+        if let Some(slot) = diagram.relationships.iter().position(|rel| rel.id == *id) {
+            if !slots.contains(&slot) {
+                slots.push(slot);
             }
-        };
+        }
+    }
+    for slot in &slots {
+        if diagram.relationships[*slot].from == diagram.relationships[*slot].to {
+            diagram.relationships[*slot].waypoints = Vec::new();
+        }
+    }
+    let routed = routing::route_batch(diagram, &slots, None, options);
+    for (slot, points) in routed {
         diagram.relationships[slot].waypoints = points;
-        ctx.refresh_rel(diagram, slot);
     }
 }
 
 /// Re-routes the relationships attached to moved elements (or to their
 /// descendants), plus any relationship that the move left violating a
-/// through-node, near-node, overlap or too-close rule.
+/// through-node, near-node, overlap, too-close or crossing rule.
 pub fn reroute_attached(diagram: &mut Diagram, moved_ids: &[String], options: &LayoutOptions) {
     let dirty: BTreeSet<String> = check_layout(diagram, options)
         .iter()
@@ -1469,17 +618,46 @@ fn is_same_or_ancestor(diagram: &Diagram, ancestor: &str, id: &str) -> bool {
     id == ancestor || is_ancestor_element(diagram, ancestor, id)
 }
 
-fn route_structural_relationships(diagram: &mut Diagram, options: &LayoutOptions) {
-    let total = diagram.relationships.len();
-    // Each relationship only sees the ones before it.
-    let mut ctx = RoutingContext::new(diagram, options);
-    for index in 0..total {
-        let rel = diagram.relationships[index].clone();
-        if rel.from != rel.to {
-            let routed = compute_route(&ctx, diagram, index, None, options);
-            diagram.relationships[index].waypoints = routed.unwrap_or_default();
+/// True when some container holds both ends of the relationship.
+fn is_internal(diagram: &Diagram, rel: &Relationship) -> bool {
+    let mut cursor = diagram.element(&rel.from).and_then(|e| e.parent.as_deref());
+    while let Some(id) = cursor {
+        if is_ancestor_element(diagram, id, &rel.to) {
+            return true;
         }
-        ctx.refresh_rel(diagram, index);
+        cursor = diagram.element(id).and_then(|e| e.parent.as_deref());
+    }
+    false
+}
+
+/// Routes every relationship of a freshly placed diagram. A relationship that
+/// cannot be routed keeps the default orthogonal line; the checker evaluates
+/// that line, so whatever it breaks is still reported.
+fn route_structural_relationships(
+    diagram: &mut Diagram,
+    options: &LayoutOptions,
+    draft: bool,
+    bend: f64,
+) {
+    let slots: Vec<usize> = (0..diagram.relationships.len())
+        .filter(|slot| diagram.relationships[*slot].from != diagram.relationships[*slot].to)
+        .collect();
+    for slot in &slots {
+        diagram.relationships[*slot].waypoints = Vec::new();
+    }
+    // A draft routes only what a container has to hold; the rest keeps the
+    // default line until the final pass.
+    let batch: Vec<usize> = if draft {
+        slots
+            .iter()
+            .copied()
+            .filter(|slot| is_internal(diagram, &diagram.relationships[*slot]))
+            .collect()
+    } else {
+        slots
+    };
+    for (slot, points) in routing::route_batch_with(diagram, &batch, None, options, !draft, bend) {
+        diagram.relationships[slot].waypoints = points;
     }
 }
 
@@ -1568,6 +746,84 @@ fn segments_cross(a1: Point, a2: Point, b1: Point, b2: Point) -> bool {
         && ((d3 > EPS && d4 < -EPS) || (d3 < -EPS && d4 > EPS))
 }
 
+/// Signed distance of `p` from the line through `a`-`b` (0 for a degenerate
+/// line).
+fn line_distance(a: Point, b: Point, p: Point) -> f64 {
+    let length = segment_length(a, b);
+    if length < 1e-12 {
+        0.0
+    } else {
+        orientation(a, b, p) / length
+    }
+}
+
+/// Tolerance, in layout units, for "lies on the line" tests.
+const ON_LINE_TOL: f64 = 0.05;
+
+/// Crossing test for one routing move `a`-`b` against a routed segment
+/// `c`-`d`, with a half-open rule: the move counts when it passes through the
+/// interior of `c`-`d` or when it ENDS on that interior (arriving from one
+/// side); starting on it does not count, so consecutive moves of one route
+/// never count the same crossing twice.
+fn move_crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let da = line_distance(c, d, a);
+    let db = line_distance(c, d, b);
+    let dc = line_distance(a, b, c);
+    let dd = line_distance(a, b, d);
+    let b_straddles_move_line =
+        (dc > ON_LINE_TOL && dd < -ON_LINE_TOL) || (dc < -ON_LINE_TOL && dd > ON_LINE_TOL);
+    if !b_straddles_move_line {
+        return false;
+    }
+    let start_off = da.abs() > ON_LINE_TOL;
+    let passes = (da > ON_LINE_TOL && db < -ON_LINE_TOL) || (da < -ON_LINE_TOL && db > ON_LINE_TOL);
+    passes || (start_off && db.abs() <= ON_LINE_TOL)
+}
+
+/// Crossings between two sets of trimmed segments (each in polyline order):
+/// proper interior crossings, plus vertex crossings where a polyline vertex
+/// lies on the interior of a segment of the other and its two neighbouring
+/// segments are on opposite sides of it.
+fn count_crossings(seg_a: &[(Point, Point)], seg_b: &[(Point, Point)]) -> usize {
+    let mut count = 0;
+    for (a1, a2) in seg_a {
+        for (b1, b2) in seg_b {
+            if segments_cross(*a1, *a2, *b1, *b2) {
+                count += 1;
+            }
+        }
+    }
+    count + vertex_crossings(seg_a, seg_b) + vertex_crossings(seg_b, seg_a)
+}
+
+/// Vertex crossings of the vertices of `mine` over the segments of `other`.
+fn vertex_crossings(mine: &[(Point, Point)], other: &[(Point, Point)]) -> usize {
+    let mut count = 0;
+    for pair in mine.windows(2) {
+        let (p, v) = pair[0];
+        let (n0, n) = pair[1];
+        if segment_length(v, n0) > 1e-6 {
+            continue;
+        }
+        for (c, d) in other {
+            if segments_cross(p, v, *c, *d) || segments_cross(n0, n, *c, *d) {
+                continue;
+            }
+            let length = segment_length(*c, *d);
+            let along = ((v.x - c.x) * (d.x - c.x) + (v.y - c.y) * (d.y - c.y)) / length;
+            if along <= 0.5 || along >= length - 0.5 || line_distance(*c, *d, v).abs() > 1e-3 {
+                continue;
+            }
+            let before = line_distance(*c, *d, p);
+            let after = line_distance(*c, *d, n);
+            if (before > 1e-3 && after < -1e-3) || (before < -1e-3 && after > 1e-3) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 fn segment_length(a: Point, b: Point) -> f64 {
     ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
 }
@@ -1609,8 +865,9 @@ fn parallel_segment_violation(
     if overlap <= min_overlap {
         return None;
     }
-    // Perpendicular distance from b1 to line a.
-    let perp = ((b1.x - a1.x) * -uy + (b1.y - a1.y) * ux).abs();
+    // Perpendicular distance from the line of a to the nearer end of b.
+    let perp_of = |p: Point| ((p.x - a1.x) * -uy + (p.y - a1.y) * ux).abs();
+    let perp = perp_of(b1).min(perp_of(b2));
     if perp <= 1.5 {
         Some((true, perp))
     } else if perp < margin {
@@ -1777,56 +1034,8 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
         }
     }
 
-    // Relationship labels: boxes must not collide with each other or with an
-    // unrelated element.
-    let anchors = label_anchors_for(diagram, &routed);
-    let labels: Vec<(&Relationship, Rect)> = routed
-        .iter()
-        .filter_map(|(rel, _)| {
-            let anchor = anchors.get(&rel.id)?;
-            Some((*rel, label_box(&relationship_label(rel), *anchor)))
-        })
-        .collect();
-    for i in 0..labels.len() {
-        for j in (i + 1)..labels.len() {
-            let (ra, a) = labels[i];
-            let (rb, b) = labels[j];
-            if matches!(rect_relation(a, b), RectRelation::Overlap) {
-                issues.push(LayoutIssue::new(
-                    LayoutIssueKind::LabelOverlap,
-                    format!(
-                        "labels of relationships `{}` and `{}` overlap",
-                        ra.id, rb.id
-                    ),
-                    Vec::new(),
-                    vec![ra.id.clone(), rb.id.clone()],
-                ));
-            }
-        }
-    }
-    for (rel, label) in &labels {
-        for element in &active {
-            if is_ancestor_element(diagram, &element.id, &rel.from)
-                || is_ancestor_element(diagram, &element.id, &rel.to)
-            {
-                continue;
-            }
-            if matches!(
-                rect_relation(*label, Rect::of(element)),
-                RectRelation::Overlap
-            ) {
-                issues.push(LayoutIssue::new(
-                    LayoutIssueKind::LabelOverNode,
-                    format!(
-                        "label of relationship `{}` overlaps element `{}`",
-                        rel.id, element.id
-                    ),
-                    vec![element.id.clone()],
-                    vec![rel.id.clone()],
-                ));
-            }
-        }
-    }
+    // Texts of relationships: labels and multiplicities.
+    issues.extend(texts::text_issues(diagram, &routed));
 
     // Edge / edge overlap, spacing and crossings. Edges sharing an endpoint are
     // compared too, ignoring the stretch within node_edge of the shared node.
@@ -1840,6 +1049,7 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                 (rb.from.as_str(), rb.to.as_str()),
                 options,
             );
+            let mates = bundle::are_mates(ra, rb);
             let seg_a = trimmed_segments(pa, &zones);
             let seg_b = trimmed_segments(pb, &zones);
             let mut reported = false;
@@ -1850,6 +1060,7 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                     }
                     if let Some((overlap, distance)) =
                         parallel_segment_violation(*a1, *a2, *b1, *b2, options.edge_edge, 4.0)
+                            .filter(|_| !mates)
                     {
                         if overlap {
                             issues.push(LayoutIssue::new(
@@ -1876,15 +1087,7 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                     }
                 }
             }
-            let crossings: usize = seg_a
-                .iter()
-                .map(|(a1, a2)| {
-                    seg_b
-                        .iter()
-                        .filter(|(b1, b2)| segments_cross(*a1, *a2, *b1, *b2))
-                        .count()
-                })
-                .sum();
+            let crossings = count_crossings(&seg_a, &seg_b);
             if crossings > 0 {
                 issues.push(LayoutIssue::new(
                     LayoutIssueKind::EdgeCrossing,
@@ -1905,7 +1108,10 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                 .relationships
                 .iter()
                 .any(|rel| rel.from == element.id || rel.to == element.id);
-            if !connected && !contains_other_element(diagram, element) {
+            if !connected
+                && can_connect(diagram, element)
+                && !contains_other_element(diagram, element)
+            {
                 issues.push(LayoutIssue::new(
                     LayoutIssueKind::IsolatedElement,
                     format!(
@@ -1919,7 +1125,44 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
         }
     }
 
+    // Containers must hold their content (children, internal routes and
+    // labels) with padding, and not be much larger than needed.
+    for fit in containers::container_fits(diagram, options) {
+        if fit.too_small() {
+            issues.push(LayoutIssue::new(
+                LayoutIssueKind::ContainerTooSmall,
+                format!(
+                    "container `{}` is too small: its content reaches outside the area inside its padding and title",
+                    fit.id
+                ),
+                vec![fit.id.clone()],
+                Vec::new(),
+            ));
+        } else if fit.too_loose_for_check() {
+            issues.push(LayoutIssue::new(
+                LayoutIssueKind::ContainerTooLoose,
+                format!(
+                    "container `{}` is {:.0} x {:.0} but its content needs only {:.0} x {:.0}",
+                    fit.id, fit.width, fit.height, fit.required.0, fit.required.1
+                ),
+                vec![fit.id.clone()],
+                Vec::new(),
+            ));
+        }
+    }
+
     issues
+}
+
+/// False when the diagram kind offers no relationship that could connect the
+/// element. Kinds whose only relationships are messages (sequence diagrams)
+/// connect lifelines only, so notes, fragments and activations can never be
+/// linked and are not "isolated".
+fn can_connect(diagram: &Diagram, element: &Element) -> bool {
+    let relationships = diagram.kind.spec().relationships;
+    let messages_only =
+        !relationships.is_empty() && relationships.iter().all(|id| id.starts_with("message_"));
+    !messages_only || element.kind.as_str().ends_with("lifeline")
 }
 
 fn contains_other_element(diagram: &Diagram, container: &Element) -> bool {
@@ -1954,6 +1197,7 @@ pub fn isolated_elements(diagram: &Diagram) -> Vec<&Element> {
             !is_back_kind(element.kind.as_str())
                 && !element.parent.is_some()
                 && element.kind.as_str() != "port"
+                && can_connect(diagram, element)
                 && !contains_other_element(diagram, element)
                 && !diagram
                     .relationships
@@ -2053,6 +1297,48 @@ fn rect_free(candidate: Rect, occupied: &[Rect], margin: f64) -> bool {
         })
 }
 
+/// First `x` on the grid `start + k * step` (k >= 0) where a `w` x `h` rect at
+/// height `y` is free of `occupied` with clearance `margin`. Same answer as
+/// stepping one grid point at a time, but a blocked rect is jumped past its
+/// blocker: the candidate stays blocked while its right edge is closer than
+/// `margin` (less the vertical gap) to the blocker's right edge, so every grid
+/// point before that is skipped untested. Each jump takes the candidate past
+/// one blocker for good, which bounds the search by `occupied.len()` jumps.
+fn first_free_x(
+    start: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    occupied: &[Rect],
+    margin: f64,
+    step: f64,
+) -> f64 {
+    let mut x = start;
+    loop {
+        let candidate = Rect { x, y, w, h };
+        let blocker = occupied
+            .iter()
+            .find(|other| match rect_relation(candidate, **other) {
+                RectRelation::Overlap => true,
+                RectRelation::Clearance(distance) => distance < margin,
+            });
+        let Some(blocker) = blocker else {
+            return x;
+        };
+        let gap_y = (candidate.y - blocker.bottom())
+            .max(blocker.y - candidate.bottom())
+            .max(0.0);
+        let reach = (margin * margin - gap_y * gap_y).max(0.0).sqrt();
+        let target = blocker.right() + reach;
+        let next = x + ((target - x) / step).ceil().max(1.0) * step;
+        if next <= x {
+            // The coordinate is too large to move by one step; give up here.
+            return x;
+        }
+        x = next;
+    }
+}
+
 /// Deterministic automatic layout.
 ///
 /// Locked elements keep their coordinates. The function returns a new diagram
@@ -2142,19 +1428,15 @@ fn layout_sequence(diagram: &mut Diagram, options: &LayoutOptions) {
             cursor = cursor.max(el.x + el.width + gap);
             continue;
         }
-        let mut x = cursor;
-        loop {
-            let candidate = Rect {
-                x,
-                y: row_y,
-                w: el.width,
-                h: 60.0,
-            };
-            if rect_free(candidate, &occupied, options.node_node) {
-                break;
-            }
-            x += 40.0;
-        }
+        let x = first_free_x(
+            cursor,
+            row_y,
+            el.width,
+            60.0,
+            &occupied,
+            options.node_node,
+            40.0,
+        );
         el.x = x.round();
         el.y = row_y.round();
         occupied.push(Rect::of(el));
@@ -2327,22 +1609,78 @@ fn place_sequence_timeline(diagram: &mut Diagram, row_y: f64) {
     let note_y = row(rows.len()) - 20.0;
     let lifeline_bottom = row(rows.len()) + 40.0;
     for el in &mut diagram.elements {
+        if !el.locked
+            && matches!(
+                el.kind.as_str(),
+                "lifeline"
+                    | "actor_lifeline"
+                    | "boundary_lifeline"
+                    | "control_lifeline"
+                    | "entity_lifeline"
+            )
+        {
+            el.height = el.height.max(lifeline_bottom - row_y).round();
+        }
+    }
+    stack_sequence_notes(diagram, max_x + 64.0, note_y);
+}
+
+/// Stacks the top-level notes in the free column right of the lifelines, so
+/// they never cover a participant or a message label and never overlap each
+/// other. Notes anchored to a lifeline (`anchor` prop) are ordered by the
+/// position of that lifeline, the rest keep their order. Locked notes stay put
+/// and their space is skipped.
+fn stack_sequence_notes(diagram: &mut Diagram, column_x: f64, start_y: f64) {
+    const NOTE_GAP: f64 = 40.0;
+    let anchor_x = |diagram: &Diagram, el: &Element| -> f64 {
+        el.props
+            .get("anchor")
+            .and_then(|anchor| anchor.split(',').next())
+            .and_then(|id| diagram.element(id))
+            .map_or(f64::MAX, |lifeline| lifeline.x)
+    };
+    let mut notes: Vec<(f64, usize, String)> = diagram
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, el)| el.kind.as_str() == "note" && el.parent.is_none())
+        .map(|(index, el)| (anchor_x(diagram, el), index, el.id.clone()))
+        .collect();
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut occupied: Vec<Rect> = diagram
+        .elements
+        .iter()
+        .filter(|el| el.kind.as_str() == "note" && el.parent.is_none() && el.locked)
+        .map(Rect::of)
+        .collect();
+    let mut y = start_y;
+    for (_, _, id) in notes {
+        let Some(el) = diagram.element_mut(&id) else {
+            continue;
+        };
         if el.locked {
             continue;
         }
-        match el.kind.as_str() {
-            "note" if el.parent.is_none() => {
-                // Notes sit to the right of the lifelines so that they never
-                // cover a participant or a message label.
-                el.x = (max_x + 64.0).round();
-                el.y = note_y.round();
-            }
-            "lifeline" | "actor_lifeline" | "boundary_lifeline" | "control_lifeline"
-            | "entity_lifeline" => {
-                el.height = el.height.max(lifeline_bottom - row_y).round();
-            }
-            _ => {}
+        el.x = column_x.round();
+        let mut attempts = 0;
+        while attempts < 200
+            && !rect_free(
+                Rect {
+                    x: el.x,
+                    y,
+                    w: el.width,
+                    h: el.height,
+                },
+                &occupied,
+                NOTE_GAP,
+            )
+        {
+            y += 20.0;
+            attempts += 1;
         }
+        el.y = y.round();
+        occupied.push(Rect::of(el));
+        y = el.y + el.height + NOTE_GAP;
     }
 }
 
@@ -2412,9 +1750,9 @@ fn layout_timing(diagram: &mut Diagram, options: &LayoutOptions) {
         y_cursor = 60.0;
     }
     for (_, lane_id) in lanes {
-        let (lane_x, lane_y, lane_w, lane_h, locked) = {
+        let (lane_x, lane_y, lane_h, locked) = {
             let lane = diagram.element(&lane_id).expect("indexed");
-            (lane.x, lane.y, lane.width, lane.height, lane.locked)
+            (lane.x, lane.y, lane.height, lane.locked)
         };
         let (new_x, new_y) = if locked {
             (lane_x, lane_y)
@@ -2446,7 +1784,9 @@ fn layout_timing(diagram: &mut Diagram, options: &LayoutOptions) {
         });
         let state_gap = 18.0_f64.max(options.node_node * 0.75);
         let mut cursor_x = new_x + 150.0;
-        let mut max_right = new_x + lane_w;
+        // Lane width comes from the packed states only, never from the
+        // previous width, so applying the layout again changes nothing.
+        let mut max_right = new_x;
         let mut occupied: Vec<Rect> = Vec::new();
         for (_, state_id) in &child_ids {
             let state = diagram.element(state_id).expect("indexed");
@@ -2465,14 +1805,15 @@ fn layout_timing(diagram: &mut Diagram, options: &LayoutOptions) {
                 continue;
             }
             let y = new_y + (lane_h - h) / 2.0;
-            let mut x = cursor_x;
-            loop {
-                let candidate = Rect { x, y, w, h };
-                if rect_free(candidate, &occupied, options.node_node.min(12.0)) {
-                    break;
-                }
-                x += 24.0;
-            }
+            let x = first_free_x(
+                cursor_x,
+                y,
+                w,
+                h,
+                &occupied,
+                options.node_node.min(12.0),
+                24.0,
+            );
             if let Some(state) = diagram.element_mut(state_id) {
                 state.x = x.round();
                 state.y = y.round();
@@ -2483,354 +1824,10 @@ fn layout_timing(diagram: &mut Diagram, options: &LayoutOptions) {
         }
         if !locked {
             if let Some(lane) = diagram.element_mut(&lane_id) {
-                lane.width = lane.width.max(max_right - new_x + 28.0).max(620.0);
+                lane.width = (max_right - new_x + 28.0).max(620.0);
             }
         }
     }
-}
-
-fn layout_structural(diagram: &mut Diagram, options: &LayoutOptions, direction: LayoutDirection) {
-    let nodes: Vec<(usize, String)> = diagram
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(_, el)| !is_exempt_element(el))
-        .map(|(i, el)| (i, el.id.clone()))
-        .collect();
-    if nodes.is_empty() {
-        return;
-    }
-    let node_ids: BTreeSet<String> = nodes.iter().map(|(_, id)| id.clone()).collect();
-
-    // Size elements to their text before placement so spacing uses real widths.
-    let unlocked: Vec<String> = nodes
-        .iter()
-        .filter(|(i, _)| !diagram.elements[*i].locked)
-        .map(|(_, id)| id.clone())
-        .collect();
-    auto_size(diagram, &unlocked, &AutoSizeOptions::default());
-
-    // Kahn topological layering with deterministic ordering.
-    let mut indegree: BTreeMap<String, usize> = node_ids.iter().map(|id| (id.clone(), 0)).collect();
-    let mut adjacency: BTreeMap<String, Vec<String>> =
-        node_ids.iter().map(|id| (id.clone(), Vec::new())).collect();
-    let mut rels: Vec<&Relationship> = diagram
-        .relationships
-        .iter()
-        .filter(|rel| {
-            rel.from != rel.to && node_ids.contains(&rel.from) && node_ids.contains(&rel.to)
-        })
-        .collect();
-    rels.sort_by(|a, b| a.id.cmp(&b.id));
-    for rel in &rels {
-        if let Some(list) = adjacency.get_mut(&rel.from) {
-            if !list.contains(&rel.to) {
-                list.push(rel.to.clone());
-                *indegree.entry(rel.to.clone()).or_insert(0) += 1;
-            }
-        }
-    }
-    let mut ready: Vec<String> = indegree
-        .iter()
-        .filter(|(_, degree)| **degree == 0)
-        .map(|(id, _)| id.clone())
-        .collect();
-    ready.sort();
-    let mut layer: BTreeMap<String, usize> = node_ids.iter().map(|id| (id.clone(), 0)).collect();
-    let mut processed = 0usize;
-    while let Some(id) = ready.first().cloned() {
-        ready.remove(0);
-        processed += 1;
-        let current_layer = *layer.get(&id).unwrap_or(&0);
-        let mut targets = adjacency.get(&id).cloned().unwrap_or_default();
-        targets.sort();
-        for target in targets {
-            let entry = layer.entry(target.clone()).or_insert(0);
-            if *entry < current_layer + 1 {
-                *entry = current_layer + 1;
-            }
-            if let Some(degree) = indegree.get_mut(&target) {
-                if *degree > 0 {
-                    *degree -= 1;
-                }
-                if *degree == 0 && !ready.contains(&target) {
-                    ready.push(target);
-                    ready.sort();
-                }
-            }
-        }
-    }
-    if processed < node_ids.len() {
-        // Cycle leftovers: place them after the deepest processed layer.
-        let base = layer.values().copied().max().unwrap_or(0) + 1;
-        let mut leftovers: Vec<String> = node_ids
-            .iter()
-            .filter(|id| {
-                !adjacency.contains_key(*id) || indegree.get(*id).copied().unwrap_or(0) > 0
-            })
-            .cloned()
-            .collect();
-        leftovers.sort();
-        for (offset, id) in leftovers.into_iter().enumerate() {
-            layer.insert(id, base + offset / 3);
-        }
-    }
-
-    // Group by layer, sort rows by original position for stability.
-    let mut columns: BTreeMap<usize, Vec<(f64, String)>> = BTreeMap::new();
-    for (_, id) in &nodes {
-        let el = diagram.element(id).expect("indexed");
-        let col = *layer.get(id).unwrap_or(&0);
-        columns.entry(col).or_default().push((el.y, id.clone()));
-    }
-    for entries in columns.values_mut() {
-        entries.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.1.cmp(&b.1))
-        });
-    }
-
-    let margin = options.node_node.max(24.0);
-    let sweep_gap = (options.node_node + 48.0).max(72.0);
-    let origin_x = diagram
-        .elements
-        .iter()
-        .filter(|el| !is_exempt_element(el))
-        .map(|el| el.x)
-        .fold(f64::INFINITY, f64::min);
-    let origin_y = diagram
-        .elements
-        .iter()
-        .filter(|el| !is_exempt_element(el))
-        .map(|el| el.y)
-        .fold(f64::INFINITY, f64::min);
-    let origin_x = if origin_x.is_finite() { origin_x } else { 60.0 };
-    let origin_y = if origin_y.is_finite() { origin_y } else { 60.0 };
-
-    // Snapshot original geometry so attached/contained elements can follow
-    // their container when automatic layout moves it.
-    let original: BTreeMap<String, Rect> = diagram
-        .elements
-        .iter()
-        .map(|el| (el.id.clone(), Rect::of(el)))
-        .collect();
-
-    // Locked nodes stay put and reserve space.
-    let mut occupied: Vec<Rect> = diagram
-        .elements
-        .iter()
-        .filter(|el| !is_exempt_element(el) && el.locked)
-        .map(Rect::of)
-        .collect();
-
-    let gap = (options.node_node + 36.0).max(60.0);
-    let mut cursor_primary = match direction {
-        LayoutDirection::LeftToRight => origin_x,
-        LayoutDirection::TopToBottom => origin_y,
-    };
-    let mut lanes: Vec<(usize, Vec<String>)> = columns
-        .into_iter()
-        .map(|(col, entries)| (col, entries.into_iter().map(|(_, id)| id).collect()))
-        .collect();
-    lanes.sort_by_key(|(col, _)| *col);
-    let lane_rels: Vec<&Relationship> = rels.clone();
-    barycenter_sweeps(&mut lanes, &lane_rels, 4);
-
-    // Room for relationship labels: the gap after each lane is at least the
-    // widest label of an edge touching that lane (and its successor).
-    let lane_of: BTreeMap<String, usize> = lanes
-        .iter()
-        .enumerate()
-        .flat_map(|(li, (_, ids))| ids.iter().map(move |id| (id.clone(), li)))
-        .collect();
-    let label_extent = |rel: &Relationship| -> f64 {
-        let text = relationship_label(rel);
-        if text.trim().is_empty() {
-            return 0.0;
-        }
-        match direction {
-            LayoutDirection::LeftToRight => text::text_width(&text, text::LABEL_FONT_SIZE),
-            LayoutDirection::TopToBottom => text::block_height(1, text::LABEL_FONT_SIZE),
-        }
-    };
-    let mut lane_extra = vec![0.0_f64; lanes.len()];
-    for rel in &rels {
-        if let (Some(a), Some(b)) = (lane_of.get(&rel.from), lane_of.get(&rel.to)) {
-            let lo = (*a).min(*b);
-            let hi = (*a).max(*b);
-            for slot in lane_extra.iter_mut().take(hi).skip(lo) {
-                *slot = slot.max(label_extent(rel));
-            }
-        }
-    }
-    let secondary_label = match direction {
-        LayoutDirection::LeftToRight => text::block_height(1, text::LABEL_FONT_SIZE),
-        LayoutDirection::TopToBottom => rels
-            .iter()
-            .map(|rel| text::text_width(&relationship_label(rel), text::LABEL_FONT_SIZE))
-            .fold(0.0_f64, f64::max),
-    };
-    let gap = gap.max(secondary_label + margin);
-
-    for (lane_index, (_, ids)) in lanes.into_iter().enumerate() {
-        let max_primary = ids
-            .iter()
-            .filter_map(|id| diagram.element(id))
-            .map(|el| match direction {
-                LayoutDirection::LeftToRight => el.width,
-                LayoutDirection::TopToBottom => el.height,
-            })
-            .fold(0.0_f64, f64::max);
-        let mut cursor_secondary = match direction {
-            LayoutDirection::LeftToRight => origin_y,
-            LayoutDirection::TopToBottom => origin_x,
-        };
-        // Keep same column aligned even if nodes are locked.
-        for id in ids {
-            let (w, h, locked, current_x, current_y) = {
-                let el = diagram.element(&id).expect("indexed");
-                (el.width, el.height, el.locked, el.x, el.y)
-            };
-            if locked {
-                let primary_end = match direction {
-                    LayoutDirection::LeftToRight => current_x + w,
-                    LayoutDirection::TopToBottom => current_y + h,
-                };
-                let expected_primary = match direction {
-                    LayoutDirection::LeftToRight => cursor_primary,
-                    LayoutDirection::TopToBottom => cursor_primary,
-                };
-                let _ = expected_primary;
-                let _ = primary_end;
-                let secondary_end = match direction {
-                    LayoutDirection::LeftToRight => current_y + h,
-                    LayoutDirection::TopToBottom => current_x + w,
-                };
-                // Both directions advance the secondary cursor identically.
-                cursor_secondary = cursor_secondary.max(secondary_end + gap);
-                continue;
-            }
-            let (mut x, mut y) = match direction {
-                LayoutDirection::LeftToRight => (cursor_primary, cursor_secondary),
-                LayoutDirection::TopToBottom => (cursor_secondary, cursor_primary),
-            };
-            let mut attempts = 0;
-            while !rect_free(Rect { x, y, w, h }, &occupied, margin) && attempts < 400 {
-                match direction {
-                    LayoutDirection::LeftToRight => y += (options.node_node + 24.0).max(48.0),
-                    LayoutDirection::TopToBottom => x += (options.node_node + 24.0).max(48.0),
-                }
-                attempts += 1;
-            }
-            if let Some(el) = diagram.element_mut(&id) {
-                el.x = x.round();
-                el.y = y.round();
-                occupied.push(Rect::of(el));
-                match direction {
-                    LayoutDirection::LeftToRight => {
-                        cursor_secondary = el.y + el.height + gap;
-                    }
-                    LayoutDirection::TopToBottom => {
-                        cursor_secondary = el.x + el.width + gap;
-                    }
-                }
-            }
-        }
-        let lane_gap = if lane_extra[lane_index] > 0.0 {
-            sweep_gap.max(lane_extra[lane_index] + margin)
-        } else {
-            sweep_gap
-        };
-        cursor_primary += max_primary + lane_gap;
-    }
-
-    // Translate parented children and border-attached ports with their
-    // container so nested compositions survive automatic layout.
-    let moved_nodes: Vec<String> = nodes
-        .iter()
-        .map(|(_, id)| id.clone())
-        .filter(|id| {
-            original
-                .get(id)
-                .zip(diagram.element(id).map(Rect::of))
-                .map(|(before, after)| {
-                    (before.x - after.x).abs() > 0.01 || (before.y - after.y).abs() > 0.01
-                })
-                .unwrap_or(false)
-        })
-        .collect();
-    let delta_of = |id: &str| -> (f64, f64) {
-        let Some(before) = original.get(id) else {
-            return (0.0, 0.0);
-        };
-        let Some(el) = diagram.element(id) else {
-            return (0.0, 0.0);
-        };
-        (el.x - before.x, el.y - before.y)
-    };
-    let root_active = |mut id: String| -> Option<String> {
-        let mut guard = 0;
-        while guard < 32 {
-            guard += 1;
-            let parent = diagram.element(&id).and_then(|el| el.parent.clone())?;
-            if node_ids.contains(&parent) {
-                return Some(parent);
-            }
-            diagram.element(&parent)?;
-            id = parent;
-        }
-        None
-    };
-    // Pending (id, dx, dy) so we read original positions consistently.
-    let mut translations: Vec<(String, f64, f64)> = Vec::new();
-    for el in &diagram.elements {
-        if node_ids.contains(&el.id) || el.locked {
-            continue;
-        }
-        if el.parent.is_some() {
-            if let Some(root) = root_active(el.id.clone()) {
-                if moved_nodes.contains(&root) {
-                    let (dx, dy) = delta_of(&root);
-                    if dx.abs() > 0.01 || dy.abs() > 0.01 {
-                        translations.push((el.id.clone(), dx, dy));
-                    }
-                }
-            }
-        } else if el.kind.as_str() == "port" {
-            // Ports drawn on a container border have no parent field in
-            // hand-written files: attach them to the smallest original node
-            // they overlapped.
-            let Some(port_rect) = original.get(&el.id).copied() else {
-                continue;
-            };
-            let owner = nodes
-                .iter()
-                .filter_map(|(_, node_id)| {
-                    let rect = *original.get(node_id)?;
-                    let intersects =
-                        !matches!(rect_relation(port_rect, rect), RectRelation::Clearance(_));
-                    intersects.then_some((rect.w * rect.h, node_id.clone()))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
-                .map(|(_, id)| id);
-            if let Some(owner) = owner {
-                if moved_nodes.contains(&owner) {
-                    let (dx, dy) = delta_of(&owner);
-                    if dx.abs() > 0.01 || dy.abs() > 0.01 {
-                        translations.push((el.id.clone(), dx, dy));
-                    }
-                }
-            }
-        }
-    }
-    for (id, dx, dy) in translations {
-        if let Some(el) = diagram.element_mut(&id) {
-            el.x = (el.x + dx).round();
-            el.y = (el.y + dy).round();
-        }
-    }
-    route_structural_relationships(diagram, options);
 }
 
 // ---------------------------------------------------------------------------
@@ -2960,7 +1957,7 @@ const LABEL_T_STEPS: [f64; 3] = [0.5, 0.25, 0.75];
 /// each point: above the line (dy -9), below (dy +16.2), right of it
 /// (dx +(w/2+8), dy +4), left of it (dx -(w/2+8), dy +4). `w` is the label
 /// text width.
-fn label_candidates(points: &[Point], w: f64) -> Vec<Point> {
+fn label_candidates(points: &[Point], w: f64, fine: bool) -> Vec<Point> {
     let lens: Vec<f64> = points
         .windows(2)
         .map(|pair| segment_length(pair[0], pair[1]))
@@ -2976,12 +1973,31 @@ fn label_candidates(points: &[Point], w: f64) -> Vec<Point> {
     }
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let side = w / 2.0 + 8.0;
+    // The coarse set is tried first; the fine set walks the whole route in 5%
+    // steps with a second ring of offsets (used when a node blocks the rest).
+    let steps: Vec<f64> = if fine {
+        (1..20).map(|k| f64::from(k) / 20.0).collect()
+    } else {
+        LABEL_T_STEPS.to_vec()
+    };
+    let offsets: Vec<(f64, f64)> = if fine {
+        vec![
+            (0.0, -9.0),
+            (0.0, 16.2),
+            (side, 4.0),
+            (-side, 4.0),
+            (0.0, -27.0),
+            (0.0, 34.2),
+        ]
+    } else {
+        vec![(0.0, -9.0), (0.0, 16.2), (side, 4.0), (-side, 4.0)]
+    };
     let mut out = Vec::new();
     for (_, i, _) in order {
         let (p, q) = (points[i], points[i + 1]);
-        for t in LABEL_T_STEPS {
-            let m = lerp_point(p, q, t);
-            for (dx, dy) in [(0.0, -9.0), (0.0, 16.2), (side, 4.0), (-side, 4.0)] {
+        for t in &steps {
+            let m = lerp_point(p, q, *t);
+            for (dx, dy) in &offsets {
                 out.push(Point::new(m.x + dx, m.y + dy));
             }
         }
@@ -3010,66 +2026,13 @@ pub fn relationship_label_anchors(diagram: &Diagram) -> BTreeMap<String, Point> 
     label_anchors_for(diagram, &routed)
 }
 
-fn label_anchors_for(
-    diagram: &Diagram,
-    routed: &[(&Relationship, Vec<Point>)],
-) -> BTreeMap<String, Point> {
-    let mut sorted: Vec<&(&Relationship, Vec<Point>)> = routed.iter().collect();
-    sorted.sort_by(|a, b| a.0.id.cmp(&b.0.id));
-    let rects: Vec<(&Element, Rect)> = diagram
-        .elements
-        .iter()
-        .filter(|el| {
-            !is_exempt_element(el)
-                && finite(el.x)
-                && finite(el.y)
-                && finite(el.width)
-                && finite(el.height)
-        })
-        .map(|el| (el, Rect::of(el)))
-        .collect();
-    let mut placed: Vec<Rect> = Vec::new();
-    let mut anchors = BTreeMap::new();
-    for (rel, points) in sorted {
-        let text = relationship_label(rel);
-        if text.trim().is_empty() {
-            continue;
-        }
-        let width = text::text_width(&text, text::LABEL_FONT_SIZE);
-        let blockers: Vec<Rect> = rects
-            .iter()
-            .filter(|(el, _)| {
-                !is_ancestor_element(diagram, &el.id, &rel.from)
-                    && !is_ancestor_element(diagram, &el.id, &rel.to)
-            })
-            .map(|(_, rect)| *rect)
-            .collect();
-        let free = |anchor: Point| {
-            let boxed = label_box(&text, anchor);
-            !blockers
-                .iter()
-                .chain(placed.iter())
-                .any(|other| matches!(rect_relation(boxed, *other), RectRelation::Overlap))
-        };
-        let anchor = label_candidates(points, width)
-            .into_iter()
-            .find(|candidate| free(*candidate))
-            .unwrap_or_else(|| relationship_label_midpoint(points));
-        placed.push(label_box(&text, anchor));
-        anchors.insert(rel.id.clone(), anchor);
-    }
-    anchors
-}
-
-/// Estimated box of a relationship label drawn at `anchor`.
-fn label_box(text: &str, anchor: Point) -> Rect {
-    let size = text::LABEL_FONT_SIZE;
-    let w = text::text_width(text, size);
-    Rect {
-        x: anchor.x - w / 2.0 - 2.0,
-        y: anchor.y - size * 0.9 - 2.0,
-        w: w + 4.0,
-        h: text::block_height(1, size) + 4.0,
+fn overlap_area(a: Rect, b: Rect) -> f64 {
+    let w = a.right().min(b.right()) - a.x.max(b.x);
+    let h = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    if w > 0.0 && h > 0.0 {
+        w * h
+    } else {
+        0.0
     }
 }
 
@@ -3130,81 +2093,24 @@ pub fn auto_size(diagram: &mut Diagram, ids: &[String], options: &AutoSizeOption
         } else {
             needed.max(current).ceil()
         };
-        if (target - current).abs() > 0.01 {
+        let height_before = element.height;
+        let needed_height = text::content_height(element, target).ceil();
+        let target_height = if height_before.is_finite() {
+            height_before.max(needed_height)
+        } else {
+            height_before
+        };
+        let width_changed = (target - current).abs() > 0.01;
+        let height_changed = (target_height - height_before).abs() > 0.01;
+        if width_changed || height_changed {
             if let Some(element) = diagram.element_mut(&id) {
                 element.width = target;
+                element.height = target_height;
                 changed.push(id.clone());
             }
         }
     }
     changed
-}
-
-/// Lays out nodes of each layer in an order that reduces crossings: a few
-/// deterministic barycenter sweeps down and up the layers.
-fn barycenter_sweeps(lanes: &mut [(usize, Vec<String>)], rels: &[&Relationship], sweeps: usize) {
-    let mut neighbours: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for rel in rels {
-        neighbours
-            .entry(rel.from.clone())
-            .or_default()
-            .push(rel.to.clone());
-        neighbours
-            .entry(rel.to.clone())
-            .or_default()
-            .push(rel.from.clone());
-    }
-    let count = lanes.len();
-    for sweep in 0..sweeps {
-        let downward = sweep % 2 == 0;
-        let order: Vec<usize> = if downward {
-            (0..count).collect()
-        } else {
-            (0..count).rev().collect()
-        };
-        for li in order {
-            let reference = if downward {
-                li.checked_sub(1)
-            } else {
-                (li + 1 < count).then_some(li + 1)
-            };
-            let Some(ri) = reference else {
-                continue;
-            };
-            let keyed: Vec<(f64, usize, String)> = {
-                let pos: BTreeMap<&str, f64> = lanes[ri]
-                    .1
-                    .iter()
-                    .enumerate()
-                    .map(|(i, id)| (id.as_str(), i as f64))
-                    .collect();
-                lanes[li]
-                    .1
-                    .iter()
-                    .enumerate()
-                    .map(|(i, id)| {
-                        let refs: Vec<f64> = neighbours
-                            .get(id)
-                            .map(|ns| {
-                                ns.iter()
-                                    .filter_map(|n| pos.get(n.as_str()).copied())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let key = if refs.is_empty() {
-                            i as f64
-                        } else {
-                            refs.iter().sum::<f64>() / refs.len() as f64
-                        };
-                        (key, i, id.clone())
-                    })
-                    .collect()
-            };
-            let mut keyed = keyed;
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            lanes[li].1 = keyed.into_iter().map(|(_, _, id)| id).collect();
-        }
-    }
 }
 
 /// Places elements that were just added (`new_ids`) near the barycenter of
@@ -3353,12 +2259,11 @@ mod text_fit_tests {
     fn label_overlap_is_reported() {
         let diagram = Diagram::new(DiagramKind::Class, "Labels")
             .with_elements([class("a", "A", 0.0, 0.0), class("b", "B", 400.0, 0.0)])
-            .with_relationships([
-                Relationship::new("r1", "association", "a", "b")
-                    .with_label("a long relationship label"),
-                Relationship::new("r2", "association", "a", "b")
-                    .with_label("another long relationship label"),
-            ]);
+            .with_relationships((0..16).map(|i| {
+                Relationship::new(format!("r{i}"), "association", "a", "b")
+                    .with_label("a long relationship label")
+            }));
+        // More identical routes than free label positions along them.
         assert!(kinds(&diagram).contains(&LayoutIssueKind::LabelOverlap));
     }
 
@@ -3803,7 +2708,8 @@ mod tests {
             ])
             .with_relationships([
                 Relationship::new("r1", "association", "a", "b"),
-                Relationship::new("r2", "association", "a", "c"),
+                // Another kind: bundle mates (same kind, same end) may share a run.
+                Relationship::new("r2", "dependency", "a", "c"),
             ]);
         let centre_y = diagram.elements[0].y + diagram.elements[0].height / 2.0;
         diagram.relationships[1].waypoints = vec![
@@ -3815,6 +2721,29 @@ mod tests {
             .iter()
             .any(|issue| issue.kind == LayoutIssueKind::EdgeOverlap
                 && issue.relationships == vec!["r1".to_owned(), "r2".to_owned()]));
+    }
+
+    #[test]
+    fn bundle_mates_may_share_a_run() {
+        let mut diagram = Diagram::new(DiagramKind::Class, "Bundle")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "A", 0.0, 0.0),
+                Element::with_catalog_size("b", "class", "B", 600.0, 0.0),
+                Element::with_catalog_size("c", "class", "C", 600.0, 300.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "association", "a", "b"),
+                Relationship::new("r2", "association", "a", "c"),
+            ]);
+        let centre_y = diagram.elements[0].y + diagram.elements[0].height / 2.0;
+        diagram.relationships[1].waypoints = vec![
+            Point::new(300.0, centre_y),
+            Point::new(300.0, 300.0 + diagram.elements[2].height / 2.0),
+        ];
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.kind == LayoutIssueKind::EdgeOverlap));
     }
 
     #[test]
@@ -3910,5 +2839,341 @@ mod tests {
         reroute_relationships(&mut first, &ids, &options);
         reroute_relationships(&mut second, &ids, &options);
         assert_eq!(first, second);
+    }
+
+    fn wall_diagram() -> Diagram {
+        // r2 is a vertical wall at x = 300 (-40..400); r1 runs left to right.
+        let mut top = Element::with_catalog_size("top", "class", "T", 0.0, -400.0);
+        let mut bottom = Element::with_catalog_size("bottom", "class", "B", 0.0, 450.0);
+        top.x = 300.0 - top.width / 2.0;
+        bottom.x = 300.0 - bottom.width / 2.0;
+        let mut left = Element::with_catalog_size("left", "class", "L", 0.0, 0.0);
+        let mut right = Element::with_catalog_size("right", "class", "R", 0.0, 0.0);
+        left.x = 150.0 - left.width;
+        left.y = 130.0 - left.height / 2.0;
+        right.x = 450.0;
+        right.y = 130.0 - right.height / 2.0;
+        let mut r2 = Relationship::new("r2", "association", "bottom", "top");
+        r2.waypoints = vec![Point::new(300.0, 400.0), Point::new(300.0, -40.0)];
+        let mut r1 = Relationship::new("r1", "association", "left", "right");
+        r1.waypoints = vec![
+            Point::new(200.0, 130.0),
+            Point::new(300.0, 130.0),
+            Point::new(400.0, 130.0),
+        ];
+        Diagram::new(DiagramKind::Class, "Wall")
+            .with_elements([top, bottom, left, right])
+            .with_relationships([r1, r2])
+    }
+
+    #[test]
+    fn crossing_at_a_polyline_vertex_is_reported() {
+        let diagram = wall_diagram();
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.kind == LayoutIssueKind::EdgeCrossing),
+            "{issues:?}"
+        );
+        // A touch that turns back is not a crossing.
+        let p = |x: f64, y: f64| Point::new(x, y);
+        let wall = [(p(300.0, -40.0), p(300.0, 400.0))];
+        let touch = [
+            (p(200.0, 130.0), p(300.0, 130.0)),
+            (p(300.0, 130.0), p(250.0, 200.0)),
+        ];
+        assert_eq!(count_crossings(&touch, &wall), 0);
+        let pass = [
+            (p(200.0, 130.0), p(300.0, 130.0)),
+            (p(300.0, 130.0), p(400.0, 130.0)),
+        ];
+        assert_eq!(count_crossings(&pass, &wall), 1);
+        assert_eq!(count_crossings(&wall, &pass), 1);
+    }
+
+    #[test]
+    fn far_out_waypoints_are_bounded() {
+        let started = std::time::Instant::now();
+        let mut diagram = wall_diagram();
+        diagram.relationships[0].waypoints =
+            vec![Point::new(300.0, 1e12), Point::new(f64::NAN, 5.0)];
+        let points = relationship_points(&diagram, &diagram.relationships[0]);
+        assert!(points.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        assert_eq!(points.len(), 3);
+        let options = LayoutOptions::default();
+        let _ = check_layout(&diagram, &options);
+        reroute_relationships(&mut diagram, &["r1".to_owned(), "r2".to_owned()], &options);
+        assert!(started.elapsed().as_secs() < 10);
+    }
+
+    #[test]
+    fn metrics_ignore_non_finite_waypoints() {
+        let mut diagram = wall_diagram();
+        diagram.relationships[0].waypoints =
+            vec![Point::new(f64::NAN, 5.0), Point::new(300.0, f64::INFINITY)];
+        let metrics = metrics::layout_metrics(&diagram, &LayoutOptions::default());
+        assert!(metrics.total_edge_length.is_finite());
+        assert!(metrics.max_edge_length.is_finite());
+        assert!(metrics.density.is_finite());
+        assert!(metrics.label_route_distance_mean.is_finite());
+    }
+
+    #[test]
+    fn free_x_search_matches_stepping_and_terminates() {
+        let occupied = [
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 60.0,
+            },
+            Rect {
+                x: 130.0,
+                y: 10.0,
+                w: 50.0,
+                h: 200.0,
+            },
+            Rect {
+                x: 190.0,
+                y: 0.0,
+                w: 80.0,
+                h: 40.0,
+            },
+            Rect {
+                x: 400.0,
+                y: 70.0,
+                w: 30.0,
+                h: 30.0,
+            },
+        ];
+        for (y, margin, step) in [(0.0, 24.0, 40.0), (50.0, 12.0, 24.0), (75.0, 24.0, 40.0)] {
+            for start in [-20.0, 0.0, 37.5, 95.0, 250.0] {
+                let mut stepped = start;
+                while !rect_free(
+                    Rect {
+                        x: stepped,
+                        y,
+                        w: 60.0,
+                        h: 60.0,
+                    },
+                    &occupied,
+                    margin,
+                ) {
+                    stepped += step;
+                }
+                let jumped = first_free_x(start, y, 60.0, 60.0, &occupied, margin, step);
+                assert_eq!(jumped, stepped, "start {start}, y {y}, margin {margin}");
+            }
+        }
+    }
+
+    #[test]
+    fn free_x_search_terminates_at_huge_coordinates() {
+        let occupied = [Rect {
+            x: 1e18,
+            y: 60.0,
+            w: 170.0,
+            h: 540.0,
+        }];
+        let x = first_free_x(1e18, 60.0, 170.0, 60.0, &occupied, 24.0, 40.0);
+        assert!(x.is_finite());
+    }
+
+    #[test]
+    fn sequence_lifelines_far_away_terminate() {
+        let mut a = Element::with_catalog_size("a", "lifeline", "A", 170.0, 540.0);
+        let mut b = Element::with_catalog_size("b", "lifeline", "B", 170.0, 540.0);
+        a.x = 1e18;
+        b.x = 1e18;
+        a.y = 60.0;
+        b.y = 60.0;
+        a.locked = true;
+        let diagram = Diagram::new(DiagramKind::Sequence, "Far")
+            .with_elements([a, b])
+            .with_relationships([]);
+        let laid = auto_layout(
+            &diagram,
+            &LayoutOptions::default(),
+            LayoutDirection::LeftToRight,
+        );
+        assert_eq!(laid.elements.len(), 2);
+    }
+
+    #[test]
+    fn natural_order_sorts_numbers_by_value() {
+        let mut ids = vec!["r10", "r2", "r1", "r02", "a"];
+        ids.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(ids, vec!["a", "r1", "r02", "r2", "r10"]);
+    }
+
+    #[test]
+    fn auto_layout_lifts_nested_endpoints_to_their_container() {
+        let mut inner = Element::with_catalog_size("inner", "class", "In", 20.0, 20.0);
+        inner.parent = Some("box".to_owned());
+        let mut diagram = Diagram::new(DiagramKind::Class, "Nested")
+            .with_elements([
+                Element::with_catalog_size("box", "class", "Box", 0.0, 0.0),
+                inner,
+                Element::with_catalog_size("other", "class", "Other", 0.0, 0.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "association", "inner", "other"),
+                Relationship::new("r2", "association", "inner", "box"),
+            ]);
+        let options = LayoutOptions::default();
+        layout_structural(&mut diagram, &options, LayoutDirection::LeftToRight);
+        let x = |id: &str| diagram.element(id).unwrap().x;
+        // r1 (lifted to box -> other) separates the two layers; r2 is a
+        // self-loop after lifting and is ignored.
+        assert!(
+            x("box") < x("other"),
+            "box {} other {}",
+            x("box"),
+            x("other")
+        );
+    }
+
+    #[test]
+    fn auto_layout_places_top_level_containers_with_their_children() {
+        let mut elements = vec![
+            Element::new("cloud", "graph_group", "Cloud", 0.0, 0.0, 400.0, 200.0),
+            Element::new("edge", "graph_group", "Edge", 0.0, 0.0, 300.0, 200.0),
+        ];
+        for (id, parent, x) in [("api", "cloud", 24.0), ("cam", "edge", 24.0)] {
+            let mut node = Element::with_catalog_size(id, "graph_node", id, x, 40.0);
+            node.parent = Some(parent.to_owned());
+            elements.push(node);
+        }
+        let diagram = Diagram::new(DiagramKind::Graph, "Containers")
+            .with_elements(elements)
+            .with_relationships([Relationship::new("r1", "graph_edge", "cam", "api")]);
+        let laid = auto_layout(
+            &diagram,
+            &LayoutOptions::default(),
+            LayoutDirection::LeftToRight,
+        );
+        let (cloud, edge) = (
+            laid.element("cloud").unwrap(),
+            laid.element("edge").unwrap(),
+        );
+        // The relationship cam -> api lifts to edge -> cloud: edge comes first.
+        assert!(edge.x + edge.width <= cloud.x, "{edge:?} {cloud:?}");
+        // Children moved with their container.
+        let api = laid.element("api").unwrap();
+        assert_eq!(api.x - cloud.x, 24.0);
+        let issues = check_layout(&laid, &LayoutOptions::default());
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn locked_container_does_not_move() {
+        let mut locked = Element::new("cloud", "graph_group", "Cloud", 500.0, 300.0, 400.0, 200.0);
+        locked.locked = true;
+        let mut child = Element::with_catalog_size("api", "graph_node", "api", 524.0, 340.0);
+        child.parent = Some("cloud".to_owned());
+        let diagram = Diagram::new(DiagramKind::Graph, "Locked").with_elements([
+            locked,
+            child,
+            Element::with_catalog_size("other", "graph_node", "other", 0.0, 0.0),
+        ]);
+        let laid = auto_layout(
+            &diagram,
+            &LayoutOptions::default(),
+            LayoutDirection::LeftToRight,
+        );
+        let cloud = laid.element("cloud").unwrap();
+        assert_eq!((cloud.x, cloud.y), (500.0, 300.0));
+        assert_eq!(laid.element("api").unwrap().x, 524.0);
+    }
+
+    #[test]
+    fn sequence_notes_are_not_isolated_but_unlinked_lifelines_are() {
+        let diagram = Diagram::new(DiagramKind::Sequence, "Seq").with_elements([
+            Element::with_catalog_size("a", "lifeline", "A", 0.0, 0.0),
+            Element::with_catalog_size("n", "note", "note", 400.0, 0.0),
+        ]);
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        let isolated: Vec<&str> = issues
+            .iter()
+            .filter(|issue| issue.kind == LayoutIssueKind::IsolatedElement)
+            .flat_map(|issue| issue.elements.iter().map(String::as_str))
+            .collect();
+        assert_eq!(isolated, vec!["a"]);
+        let listed: Vec<&str> = isolated_elements(&diagram)
+            .iter()
+            .map(|el| el.id.as_str())
+            .collect();
+        assert_eq!(listed, vec!["a"]);
+        // A class diagram still reports its note.
+        let class = Diagram::new(DiagramKind::Class, "C")
+            .with_elements([Element::with_catalog_size("n", "note", "note", 0.0, 0.0)]);
+        assert_eq!(isolated_elements(&class).len(), 1);
+    }
+
+    #[test]
+    fn sequence_notes_are_stacked_without_overlap_and_locked_ones_stay() {
+        let mut fixed = Element::with_catalog_size("fixed", "note", "fixed", 900.0, 300.0);
+        fixed.locked = true;
+        let mut elements = vec![
+            Element::with_catalog_size("a", "lifeline", "A", 0.0, 0.0),
+            Element::with_catalog_size("b", "lifeline", "B", 300.0, 0.0),
+            fixed,
+        ];
+        for id in ["n1", "n2", "n3"] {
+            elements.push(Element::with_catalog_size(id, "note", id, 0.0, 0.0));
+        }
+        let diagram = Diagram::new(DiagramKind::Sequence, "Seq")
+            .with_elements(elements)
+            .with_relationships([Relationship::new("m1", "message_sync", "a", "b")]);
+        let laid = auto_layout(
+            &diagram,
+            &LayoutOptions::default(),
+            LayoutDirection::TopToBottom,
+        );
+        let lifeline_right = laid.element("b").map(|el| el.x + el.width).unwrap();
+        let ids = ["fixed", "n1", "n2", "n3"];
+        for (i, a) in ids.iter().enumerate() {
+            let ea = laid.element(a).unwrap();
+            if *a != "fixed" {
+                assert!(ea.x > lifeline_right, "{a} not right of the lifelines");
+            }
+            for b in &ids[i + 1..] {
+                let eb = laid.element(b).unwrap();
+                assert!(
+                    matches!(
+                        rect_relation(Rect::of(ea), Rect::of(eb)),
+                        RectRelation::Clearance(_)
+                    ),
+                    "{a} overlaps {b}"
+                );
+            }
+        }
+        let fixed = laid.element("fixed").unwrap();
+        assert_eq!((fixed.x, fixed.y), (900.0, 300.0));
+        assert!(!laid.element("n1").unwrap().locked);
+    }
+
+    #[test]
+    fn label_avoids_unrelated_nodes_when_coarse_positions_are_blocked() {
+        let mut elements = vec![
+            Element::new("a", "class", "A", 0.0, 0.0, 100.0, 60.0),
+            Element::new("b", "class", "B", 1000.0, 0.0, 100.0, 60.0),
+        ];
+        for (id, x) in [("c1", 170.0), ("c2", 420.0), ("c3", 670.0)] {
+            elements.push(Element::new(id, "class", id, x, -80.0, 160.0, 220.0));
+        }
+        let mut rel = Relationship::new("r1", "association", "a", "b");
+        rel.label = Some("uses".to_owned());
+        let diagram = Diagram::new(DiagramKind::Class, "Labels")
+            .with_elements(elements)
+            .with_relationships([rel]);
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        assert!(
+            !issues
+                .iter()
+                .any(|issue| issue.kind == LayoutIssueKind::LabelOverNode),
+            "{issues:?}"
+        );
     }
 }

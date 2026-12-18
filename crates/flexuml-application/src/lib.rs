@@ -5,7 +5,7 @@ pub mod service;
 
 pub use ports::{
     AppError, DiagramExporter, DiagramImporter, DiagramUseCases, DocumentStore, ExportFormat,
-    ImportFormat, ImportIssue, ImportReport, ImportedDiagram, MarkdownCodec, OpenedDocument,
-    SavedDocument, SavedExport,
+    ExportOptions, ImportFormat, ImportIssue, ImportReport, ImportedDiagram, MarkdownCodec,
+    OpenedDocument, ProfileDefaults, SavedDocument, SavedExport,
 };
 pub use service::DiagramService;

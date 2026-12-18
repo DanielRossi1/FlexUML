@@ -9,8 +9,16 @@ use std::collections::BTreeMap;
 use flexuml_domain::{DiagramKind, Element, ElementKind, Relationship};
 
 use crate::common::{
-    clean_text, find_unquoted, first_word, unquote, Failure, Ids, Line, Outcome, Parse,
+    clean_text, find_unquoted, first_word, split_unquoted, strip_class_shorthand, unquote, Failure,
+    Ids, Line, Outcome, Parse,
 };
+
+/// A multi-line note being collected until `end note`.
+struct PendingNote {
+    targets: Vec<String>,
+    lines: Vec<String>,
+    line: usize,
+}
 
 #[derive(Clone)]
 struct Scope {
@@ -26,7 +34,7 @@ struct State {
     /// Scope (`""` for the root) -> shared initial pseudo-state id.
     pseudo: BTreeMap<(String, bool), String>,
     scopes: Vec<Scope>,
-    in_note: bool,
+    in_note: Option<PendingNote>,
 }
 
 pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
@@ -36,7 +44,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
         states: BTreeMap::new(),
         pseudo: BTreeMap::new(),
         scopes: Vec::new(),
-        in_note: false,
+        in_note: None,
     };
     for line in &lines[1..] {
         state.statement(line)?;
@@ -49,8 +57,8 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
             "composite state is never closed with `}`",
         ));
     }
-    if state.in_note {
-        let line = lines.last().map(|line| line.no).unwrap_or(1);
+    if state.in_note.is_some() {
+        let line = state.in_note.as_ref().map_or(1, |pending| pending.line);
         return Err(Failure::new(
             line,
             "multi-line note is never closed with `end note`",
@@ -67,12 +75,18 @@ impl State {
         if text.is_empty() {
             return Ok(());
         }
-        if self.in_note {
+        if let Some(pending) = self.in_note.as_mut() {
             if text == "end note" {
-                self.in_note = false;
+                if let Some(done) = self.in_note.take() {
+                    self.finish_note(done);
+                }
+            } else {
+                pending.lines.push(text.to_owned());
             }
             return Ok(());
         }
+        let stripped = strip_class_shorthand(text);
+        let text = stripped.trim();
         if text == "}" {
             return self.close_scope(no);
         }
@@ -81,7 +95,7 @@ impl State {
         }
         let (word, rest) = first_word(text);
         match word {
-            "stateDiagram" | "stateDiagram-v2" | "direction" => {}
+            "stateDiagram" | "stateDiagram-v2" | "direction" | "hide" | "scale" => {}
             "title" => self.outcome.title = Some(clean_text(rest)),
             "state" => self.state_statement(rest, no)?,
             "note" => self.note(rest, no)?,
@@ -125,13 +139,17 @@ impl State {
     /// Returns the element id for a state, creating it in the current scope.
     fn ensure_state(&mut self, key: &str, label: Option<String>, kind: &str) -> String {
         if let Some(id) = self.states.get(key) {
-            if let Some(label) = label {
-                let id = id.clone();
-                if let Some(element) = self.outcome.diagram.element_mut(&id) {
+            let id = id.clone();
+            if let Some(element) = self.outcome.diagram.element_mut(&id) {
+                if let Some(label) = label {
                     element.name = label;
                 }
+                // `state x <<fork>>` may come after the first transition.
+                if kind != "state" && element.kind == ElementKind::from("state") {
+                    element.kind = ElementKind::from(kind);
+                }
             }
-            return id.clone();
+            return id;
         }
         let id = self.ids.element(key);
         self.states.insert(key.to_owned(), id.clone());
@@ -247,32 +265,69 @@ impl State {
 
     fn note(&mut self, rest: &str, no: usize) -> Parse<()> {
         let rest = rest.trim();
-        let (target, text) = match find_unquoted(rest, ':') {
-            Some(colon) => {
-                let head = rest[..colon].trim();
-                let target = head
-                    .strip_prefix("right of ")
-                    .or_else(|| head.strip_prefix("left of "))
-                    .map(str::trim)
-                    .unwrap_or(head);
-                (target.to_owned(), clean_text(&rest[colon + 1..]))
+        let (head, text) = match find_unquoted(rest, ':') {
+            Some(colon) => (rest[..colon].trim(), Some(clean_text(&rest[colon + 1..]))),
+            None => (rest, None),
+        };
+        let target = ["right of ", "left of ", "over ", "for "]
+            .iter()
+            .find_map(|prefix| head.strip_prefix(prefix))
+            .unwrap_or(head);
+        let targets: Vec<String> = split_unquoted(target, ',')
+            .iter()
+            .map(|name| unquote(name))
+            .filter(|name| !name.is_empty())
+            .collect();
+        match text {
+            Some(text) => {
+                if text.is_empty() {
+                    return Err(Failure::new(no, "note with empty text"));
+                }
+                self.add_note(&targets, text);
             }
             None => {
-                if rest.is_empty() || rest.starts_with("for ") || rest.contains("right of") {
-                    self.in_note = true;
-                    self.outcome
-                        .warn(no, "multi-line notes are not imported and were skipped");
-                    return Ok(());
-                }
-                return Err(Failure::new(no, "note without `: text`"));
+                self.in_note = Some(PendingNote {
+                    targets,
+                    lines: Vec::new(),
+                    line: no,
+                });
             }
-        };
+        }
+        Ok(())
+    }
+
+    fn finish_note(&mut self, pending: PendingNote) {
+        let text = clean_text(&pending.lines.join(" "));
+        if text.is_empty() {
+            self.outcome.warn(pending.line, "empty note was ignored");
+            return;
+        }
+        self.add_note(&pending.targets, text);
+    }
+
+    /// Adds a note element; a dependency to each target keeps it attached
+    /// (the catalog has no dedicated note link).
+    fn add_note(&mut self, targets: &[String], text: String) {
         let id = self.ids.fresh("note");
         self.outcome
             .diagram
-            .push_element(Element::with_catalog_size(id, "note", text, 0.0, 0.0));
-        let _ = target;
-        Ok(())
+            .push_element(Element::with_catalog_size(
+                id.clone(),
+                "note",
+                text,
+                0.0,
+                0.0,
+            ));
+        for target in targets {
+            let state = self.ensure_state(target, None, "state");
+            let rel = self.ids.fresh("rel");
+            self.outcome.diagram.push_relationship(Relationship::new(
+                rel,
+                "dependency",
+                id.clone(),
+                state,
+            ));
+        }
     }
 
     fn transition(&mut self, text: &str, no: usize) -> Parse<()> {

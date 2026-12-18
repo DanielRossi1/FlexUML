@@ -135,20 +135,24 @@ pub fn format_geometry_issues(issues: &[LayoutIssue]) -> String {
     )
 }
 
+/// `base-N` with N one above the highest number already used with that base.
+/// Taking the maximum instead of the first gap keeps the gaps left by removed
+/// elements from being refilled (the highest number itself is freed again).
+fn next_numbered_id<'a>(base: &str, ids: impl Iterator<Item = &'a str>) -> String {
+    let prefix = format!("{base}-");
+    let highest = ids
+        .filter_map(|id| id.strip_prefix(prefix.as_str())?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("{prefix}{}", highest + 1)
+}
+
 pub fn next_element_id(diagram: &Diagram, kind: &str, explicit: Option<String>) -> String {
     if let Some(id) = explicit {
         return id;
     }
     let base = kind.replace('_', "-");
-    let existing: std::collections::BTreeSet<&str> =
-        diagram.elements.iter().map(|el| el.id.as_str()).collect();
-    for index in 1.. {
-        let candidate = format!("{base}-{index}");
-        if !existing.contains(candidate.as_str()) {
-            return candidate;
-        }
-    }
-    unreachable!()
+    next_numbered_id(&base, diagram.elements.iter().map(|el| el.id.as_str()))
 }
 
 pub fn next_relationship_id(diagram: &Diagram, kind: &str, explicit: Option<String>) -> String {
@@ -160,18 +164,10 @@ pub fn next_relationship_id(diagram: &Diagram, kind: &str, explicit: Option<Stri
     } else {
         kind.replace('_', "-")
     };
-    let existing: std::collections::BTreeSet<&str> = diagram
-        .relationships
-        .iter()
-        .map(|rel| rel.id.as_str())
-        .collect();
-    for index in 1.. {
-        let candidate = format!("{base}-{index}");
-        if !existing.contains(candidate.as_str()) {
-            return candidate;
-        }
-    }
-    unreachable!()
+    next_numbered_id(
+        &base,
+        diagram.relationships.iter().map(|rel| rel.id.as_str()),
+    )
 }
 
 pub fn next_message_order(diagram: &Diagram) -> u32 {
@@ -204,7 +200,32 @@ pub struct RelationshipFields {
     pub stereotype: Option<String>,
     pub order: Option<u32>,
     pub waypoints: Vec<(f64, f64)>,
+    pub color: Option<String>,
+    pub line_weight: Option<flexuml_domain::LineWeight>,
     pub props: BTreeMap<String, String>,
+}
+
+/// Validates a line weight argument: empty means automatic.
+pub fn checked_line_weight(
+    weight: Option<String>,
+) -> Result<Option<flexuml_domain::LineWeight>, String> {
+    match weight.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(text) => flexuml_domain::LineWeight::parse(text)
+            .map(Some)
+            .ok_or_else(|| format!("invalid lineWeight `{text}`: use thin, normal or bold (empty string means automatic)")),
+    }
+}
+
+/// Validates a colour argument: empty clears it, anything else must be a hex
+/// colour (`#rgb`, `#rrggbb`, with optional alpha).
+pub fn checked_color(color: Option<String>) -> Result<Option<String>, String> {
+    match color.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(text) => flexuml_domain::normalize_color(text).map(Some).ok_or_else(|| {
+            format!("invalid color `{text}`: use a hex color such as #4f46e5 (empty string clears it)")
+        }),
+    }
 }
 
 pub fn relationship_from_fields(fields: RelationshipFields) -> Relationship {
@@ -219,6 +240,8 @@ pub fn relationship_from_fields(fields: RelationshipFields) -> Relationship {
         stereotype,
         order,
         waypoints,
+        color,
+        line_weight,
         props,
     } = fields;
     let mut relationship = Relationship::new(id, kind.as_str(), from, to);
@@ -231,6 +254,8 @@ pub fn relationship_from_fields(fields: RelationshipFields) -> Relationship {
         .into_iter()
         .map(|(x, y)| flexuml_domain::Point::new(x, y))
         .collect();
+    relationship.color = non_empty(color);
+    relationship.line_weight = line_weight;
     relationship.props = props;
     relationship
 }
@@ -240,11 +265,13 @@ pub struct ElementFields {
     pub id: String,
     pub kind: String,
     pub name: String,
+    pub text: String,
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
     pub stereotype: Option<String>,
+    pub is_abstract: bool,
     pub attributes: Vec<String>,
     pub methods: Vec<String>,
     pub color: Option<String>,
@@ -258,11 +285,13 @@ pub fn element_from_fields(fields: ElementFields) -> Element {
         id,
         kind,
         name,
+        text,
         x,
         y,
         width,
         height,
         stereotype,
+        is_abstract,
         attributes,
         methods,
         color,
@@ -274,11 +303,13 @@ pub fn element_from_fields(fields: ElementFields) -> Element {
         id,
         kind: kind.as_str().into(),
         name,
+        text: text.trim_end().to_owned(),
         x,
         y,
         width,
         height,
         stereotype: non_empty(stereotype),
+        is_abstract,
         attributes,
         methods,
         color: non_empty(color),
@@ -286,6 +317,18 @@ pub fn element_from_fields(fields: ElementFields) -> Element {
         locked,
         props,
     }
+}
+
+/// Moves the legacy `props` spelling of the abstract flag (`isAbstract`,
+/// `abstract`) out of `props`. Returns the flag when one was present.
+pub fn take_legacy_abstract(props: &mut BTreeMap<String, String>) -> Option<bool> {
+    let mut found = None;
+    for key in ["isAbstract", "abstract"] {
+        if let Some(value) = props.remove(key) {
+            found = Some(value.trim().eq_ignore_ascii_case("true"));
+        }
+    }
+    found
 }
 
 pub fn non_empty(value: Option<String>) -> Option<String> {
@@ -308,6 +351,28 @@ mod tests {
             next_element_id(&diagram, "class", Some("custom".into())),
             "custom"
         );
+    }
+
+    #[test]
+    fn ids_continue_after_the_highest_number_instead_of_filling_gaps() {
+        let diagram = Diagram::new(DiagramKind::Class, "Demo").with_elements([
+            Element::new("class-1", "class", "A", 0.0, 0.0, 100.0, 60.0),
+            Element::new("class-4", "class", "B", 0.0, 0.0, 100.0, 60.0),
+            Element::new("class-x", "class", "C", 0.0, 0.0, 100.0, 60.0),
+        ]);
+        assert_eq!(next_element_id(&diagram, "class", None), "class-5");
+        assert_eq!(next_element_id(&diagram, "interface", None), "interface-1");
+    }
+
+    #[test]
+    fn legacy_abstract_props_are_moved_out_of_props() {
+        let mut props = BTreeMap::from([
+            ("isAbstract".to_owned(), "true".to_owned()),
+            ("owner".to_owned(), "core".to_owned()),
+        ]);
+        assert_eq!(take_legacy_abstract(&mut props), Some(true));
+        assert_eq!(props.len(), 1);
+        assert_eq!(take_legacy_abstract(&mut props), None);
     }
 
     #[test]

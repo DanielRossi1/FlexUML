@@ -83,11 +83,17 @@ pub struct Element {
     pub id: String,
     pub kind: ElementKind,
     pub name: String,
+    /// Multi-line body shown by `note` elements. Empty means "show the name".
+    pub text: String,
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
     pub stereotype: Option<String>,
+    /// Explicit abstract classifier flag (italic name). The stereotype
+    /// `abstract`, the kind `abstract_class` and the legacy property
+    /// `abstract: true` also count (see [`Element::is_abstract`]).
+    pub is_abstract: bool,
     /// Attributes / slots / internal activities, one entry per line.
     pub attributes: Vec<String>,
     /// Operations, one entry per line (class-like elements).
@@ -117,11 +123,13 @@ impl Element {
             id: id.into(),
             kind: kind.into(),
             name: name.into(),
+            text: String::new(),
             x,
             y,
             width,
             height,
             stereotype: None,
+            is_abstract: false,
             attributes: Vec::new(),
             methods: Vec::new(),
             color: None,
@@ -180,6 +188,26 @@ impl Element {
         self
     }
 
+    /// Sets the multi-line body of a `note`.
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        self.text = text.into();
+        self
+    }
+
+    pub fn with_abstract(mut self, is_abstract: bool) -> Self {
+        self.is_abstract = is_abstract;
+        self
+    }
+
+    /// Text a `note` shows: the body when set, otherwise the name (old files).
+    pub fn display_text(&self) -> &str {
+        if self.text.trim().is_empty() {
+            &self.name
+        } else {
+            &self.text
+        }
+    }
+
     pub fn with_locked(mut self, locked: bool) -> Self {
         self.locked = locked;
         self
@@ -190,11 +218,102 @@ impl Element {
         self
     }
 
+    /// UML abstract classifier: an `abstract_class`, a stereotype `abstract`
+    /// or the property `abstract: true`. Rendered with an italic name.
+    pub fn is_abstract(&self) -> bool {
+        self.is_abstract
+            || self.kind.as_str() == "abstract_class"
+            || self.stereotype.as_deref().is_some_and(|s| {
+                s.trim()
+                    .trim_matches(['«', '»'])
+                    .eq_ignore_ascii_case("abstract")
+            })
+            || self
+                .props
+                .get("abstract")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    }
+
     pub fn matches(&self) -> bool {
         self.kind
             .spec()
             .map(|spec| spec.compartments)
             .unwrap_or(false)
+    }
+}
+
+/// Stroke weight of a relationship line. `Normal` is the historical width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineWeight {
+    Thin,
+    Normal,
+    Bold,
+}
+
+impl LineWeight {
+    /// Parses the file and UI spelling (`thin`, `normal`, `bold`, any case).
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "thin" => Some(Self::Thin),
+            "normal" => Some(Self::Normal),
+            "bold" => Some(Self::Bold),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Thin => "thin",
+            Self::Normal => "normal",
+            Self::Bold => "bold",
+        }
+    }
+
+    /// Stroke width in canvas units. Mirrored by `lineWeightStroke` in shapes.js.
+    pub fn stroke_width(self) -> f64 {
+        match self {
+            Self::Thin => 1.0,
+            Self::Normal => 1.6,
+            Self::Bold => 2.6,
+        }
+    }
+
+    /// Multiplier for arrowhead and triangle size. Mirrored in shapes.js.
+    pub fn marker_scale(self) -> f64 {
+        match self {
+            Self::Thin => 0.85,
+            Self::Normal => 1.0,
+            Self::Bold => 1.2,
+        }
+    }
+}
+
+/// Nearest top-level ancestor of an element (the element itself when it has
+/// no parent). `None` when the id is unknown.
+fn top_level_ancestor<'a>(diagram: &'a Diagram, id: &str) -> Option<&'a str> {
+    let mut current = diagram.element(id)?;
+    for _ in 0..diagram.elements.len() {
+        match current.parent.as_deref().and_then(|p| diagram.element(p)) {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    Some(current.id.as_str())
+}
+
+/// Line weight actually drawn: the explicit `line_weight` when set, else
+/// `Thin` when both endpoints share the same top-level container (intra
+/// package) and `Normal` otherwise. Mirrored by `effectiveLineWeight` in shapes.js.
+pub fn effective_line_weight(diagram: &Diagram, rel: &Relationship) -> LineWeight {
+    if let Some(weight) = rel.line_weight {
+        return weight;
+    }
+    match (
+        top_level_ancestor(diagram, &rel.from),
+        top_level_ancestor(diagram, &rel.to),
+    ) {
+        (Some(a), Some(b)) if a == b => LineWeight::Thin,
+        _ => LineWeight::Normal,
     }
 }
 
@@ -213,6 +332,12 @@ pub struct Relationship {
     /// Optional intermediate route points chosen by the user. When empty the
     /// renderer derives an automatic orthogonal route.
     pub waypoints: Vec<Point>,
+    /// Optional line colour (hex string such as `#6366f1`). When absent the
+    /// renderer inherits the colour of the source element.
+    pub color: Option<String>,
+    /// Explicit stroke weight. `None` means automatic (see
+    /// [`effective_line_weight`]).
+    pub line_weight: Option<LineWeight>,
     pub props: BTreeMap<String, String>,
 }
 
@@ -234,8 +359,20 @@ impl Relationship {
             stereotype: None,
             order: None,
             waypoints: Vec::new(),
+            color: None,
+            line_weight: None,
             props: BTreeMap::new(),
         }
+    }
+
+    pub fn with_color(mut self, color: impl Into<String>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+
+    pub fn with_line_weight(mut self, weight: LineWeight) -> Self {
+        self.line_weight = Some(weight);
+        self
     }
 
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
@@ -289,8 +426,48 @@ pub struct Diagram {
     pub kind: DiagramKind,
     /// Free-form Markdown description stored in the body of the `.md` file.
     pub description: String,
+    /// Document metadata and export decoration switches (front matter).
+    pub meta: DiagramMeta,
     pub elements: Vec<Element>,
     pub relationships: Vec<Relationship>,
+}
+
+/// Metadata stored in the front matter and used by the SVG/PNG export to
+/// draw the UML frame, the centred title and the title block. Empty strings
+/// mean "not set"; the three switches default to `true`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramMeta {
+    pub subtitle: String,
+    pub project: String,
+    pub author: String,
+    pub organization: String,
+    pub version: String,
+    pub status: String,
+    /// Free text, normally `YYYY-MM-DD`.
+    pub date: String,
+    /// Draw the UML 2.5 frame with its name tag (`frame`).
+    pub frame: bool,
+    /// Draw the centred title above the diagram (`showTitle`).
+    pub show_title: bool,
+    /// Draw the title block at the bottom right (`titleBlock`).
+    pub title_block: bool,
+}
+
+impl Default for DiagramMeta {
+    fn default() -> Self {
+        Self {
+            subtitle: String::new(),
+            project: String::new(),
+            author: String::new(),
+            organization: String::new(),
+            version: String::new(),
+            status: String::new(),
+            date: String::new(),
+            frame: true,
+            show_title: true,
+            title_block: true,
+        }
+    }
 }
 
 impl Diagram {
@@ -300,6 +477,7 @@ impl Diagram {
             title: title.into(),
             kind,
             description: String::new(),
+            meta: DiagramMeta::default(),
             elements: Vec::new(),
             relationships: Vec::new(),
         }
@@ -394,8 +572,13 @@ impl fmt::Display for ValidationIssue {
 
 impl std::error::Error for ValidationIssue {}
 
-fn finite(value: f64) -> bool {
-    value.is_finite()
+/// Largest absolute coordinate (or size) a diagram may use. Beyond this the
+/// layout arithmetic loses precision and overflows to infinity.
+const COORDINATE_LIMIT: f64 = 1e7;
+
+/// Finite and within `COORDINATE_LIMIT` in absolute value.
+fn coordinate(value: f64) -> bool {
+    value.is_finite() && value.abs() <= COORDINATE_LIMIT
 }
 
 impl Diagram {
@@ -442,16 +625,19 @@ impl Diagram {
                 }
             }
 
-            if !finite(element.x) || !finite(element.y) {
-                issues.push(ValidationIssue::new(&path, "invalid coordinates"));
+            if !coordinate(element.x) || !coordinate(element.y) {
+                issues.push(ValidationIssue::new(
+                    &path,
+                    "invalid coordinates (must be finite and within ±1e7)",
+                ));
             }
-            if !finite(element.width) || element.width < 8.0 || element.width > 20000.0 {
+            if !coordinate(element.width) || element.width < 8.0 || element.width > 20000.0 {
                 issues.push(ValidationIssue::new(
                     &path,
                     "invalid width (minimum 8, maximum 20000)",
                 ));
             }
-            if !finite(element.height) || element.height < 8.0 || element.height > 20000.0 {
+            if !coordinate(element.height) || element.height < 8.0 || element.height > 20000.0 {
                 issues.push(ValidationIssue::new(
                     &path,
                     "invalid height (minimum 8, maximum 20000)",
@@ -548,10 +734,12 @@ impl Diagram {
                 ));
             }
             for (point_index, point) in relationship.waypoints.iter().enumerate() {
-                if !finite(point.x) || !finite(point.y) {
+                if !coordinate(point.x) || !coordinate(point.y) {
                     issues.push(ValidationIssue::new(
                         &path,
-                        format!("waypoint {point_index} has invalid coordinates"),
+                        format!(
+                            "waypoint {point_index} has invalid coordinates (must be finite and within ±1e7)"
+                        ),
                     ));
                 }
             }
@@ -630,6 +818,27 @@ mod tests {
                 .with_source_multiplicity("1")
                 .with_target_multiplicity("0..*")]);
         assert!(diagram.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_coordinates_beyond_the_limit() {
+        let far = Diagram::new(DiagramKind::Class, "Far")
+            .with_elements([Element::with_catalog_size("a", "class", "A", 1e8, 0.0)]);
+        let issues = far.validate().unwrap_err();
+        assert!(issues.iter().any(|issue| issue.message.contains("1e7")));
+
+        let limit = Diagram::new(DiagramKind::Class, "Limit")
+            .with_elements([Element::with_catalog_size("a", "class", "A", 1e7, -1e7)]);
+        assert!(limit.validate().is_ok());
+
+        let mut waypoint = Diagram::new(DiagramKind::Class, "Way")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "A", 0.0, 0.0),
+                Element::with_catalog_size("b", "class", "B", 300.0, 0.0),
+            ])
+            .with_relationships([Relationship::new("r1", "association", "a", "b")]);
+        waypoint.relationships[0].waypoints = vec![Point::new(1e300, 0.0)];
+        assert!(waypoint.validate().is_err());
     }
 
     #[test]
@@ -718,5 +927,29 @@ mod tests {
             }
             assert!(spec.relationships.contains(&spec.default_relationship));
         }
+    }
+
+    #[test]
+    fn effective_line_weight_is_thin_inside_one_container_only() {
+        let d = Diagram::new(DiagramKind::Component, "t").with_elements([
+            Element::new("a", "package", "A", 0.0, 0.0, 300.0, 200.0),
+            Element::new("a1", "component", "A1", 10.0, 10.0, 80.0, 40.0).with_parent("a"),
+            Element::new("a2", "component", "A2", 10.0, 60.0, 80.0, 40.0).with_parent("a1"),
+            Element::new("b", "package", "B", 400.0, 0.0, 300.0, 200.0),
+            Element::new("b1", "component", "B1", 410.0, 10.0, 80.0, 40.0).with_parent("b"),
+            Element::new("top", "component", "Top", 800.0, 0.0, 80.0, 40.0),
+        ]);
+        let inside = Relationship::new("r1", "dependency", "a1", "a2");
+        let across = Relationship::new("r2", "dependency", "a1", "b1");
+        let to_root = Relationship::new("r3", "dependency", "a", "a2");
+        let loose = Relationship::new("r4", "dependency", "top", "a1");
+        assert_eq!(effective_line_weight(&d, &inside), LineWeight::Thin);
+        assert_eq!(effective_line_weight(&d, &across), LineWeight::Normal);
+        assert_eq!(effective_line_weight(&d, &to_root), LineWeight::Thin);
+        assert_eq!(effective_line_weight(&d, &loose), LineWeight::Normal);
+        let explicit = inside.clone().with_line_weight(LineWeight::Bold);
+        assert_eq!(effective_line_weight(&d, &explicit), LineWeight::Bold);
+        assert_eq!(LineWeight::parse(" Thin "), Some(LineWeight::Thin));
+        assert_eq!(LineWeight::parse("heavy"), None);
     }
 }

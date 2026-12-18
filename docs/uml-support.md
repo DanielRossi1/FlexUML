@@ -101,9 +101,10 @@ Default relationship in the palette: `association`.
 
 | `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `component` | Component | `Component` | 230×100 | no | foreground |
-| `provided_interface` | Provided interface | `Interface` | 110×96 | no | foreground |
-| `required_interface` | Required interface | `Interface` | 110×96 | no | foreground |
+| `component` | Component | `Component` | 230×100 | yes (details) | foreground |
+| `interface` | Interface | `Interface` | 220×130 | yes | foreground |
+| `provided_interface` | Provided interface | `Interface` | 110×96 | no (label under circle) | foreground |
+| `required_interface` | Required interface | `Interface` | 110×96 | no (label under circle) | foreground |
 | `port` | Port | `port` | 54×54 | no | foreground |
 | `artifact` | Artifact | `Artifact` | 180×90 | no | foreground |
 | `package` | Package | `Package` | 200×120 | no | foreground |
@@ -119,11 +120,14 @@ Default relationship in the palette: `association`.
 | `composition` | Composition | — | yes |
 | `dependency` | Dependency | — | yes |
 | `realization` | Realization | — | no |
+| `generalization` | Generalization | — | no |
 | `usage` | Usage | `«use»` | yes |
 | `connector` | Connector | — | yes |
 | `interface_provided` | Provided interface | — | no |
 | `interface_required` | Required interface | — | no |
 
+> **Details:** a `component` with `attributes` shows them in a compartment under the name, separated by a line (for example file or module, owner). Without attributes the component is a plain box. Provided and required interfaces print their name in a wrapped label under the circle; grow the element height when the label has more lines.
+>
 > **On canvas:** Components with ports and provided/required interfaces (`interface_provided`, `interface_required`); connectors link ports or components. Architectural boundaries (`architecture_boundary`) and system boundaries (`system_boundary`) are background layers, and packages or components nest through `parent`.
 
 ### Composite structure (`composite`)
@@ -164,6 +168,8 @@ Default relationship in the palette: `dependency`.
 | --- | --- | --- | --- | --- | --- |
 | `package` | Package | `Package` | 200×120 | no | foreground |
 | `class` | Class | `NewClass` | 230×150 | yes | foreground |
+| `interface` | Interface | `Interface` | 220×130 | yes | foreground |
+| `abstract_class` | Abstract class | `AbstractClass` | 230×150 | yes | foreground |
 | `note` | Note | `Note` | 200×100 | no | foreground |
 
 **Relationships**
@@ -196,7 +202,7 @@ Default relationship in the palette: `association`.
 | `container` | Deployment container | `Container` | 260×170 | no | foreground |
 | `process` | Process | `Process` | 200×130 | no | foreground |
 | `artifact` | Artifact | `Artifact` | 180×90 | no | foreground |
-| `component` | Component | `Component` | 230×100 | no | foreground |
+| `component` | Component | `Component` | 230×100 | yes (details) | foreground |
 | `architecture_boundary` | Architectural boundary | `Boundary` | 560×380 | no | background |
 | `note` | Note | `Note` | 200×100 | no | foreground |
 
@@ -501,7 +507,7 @@ Default relationship in the palette: `c4_uses`.
 | --- | --- | --- | --- | --- | --- |
 | `c4_person` | Person | `Person` | 220×120 | no | foreground |
 | `c4_container` | C4 container | `Container` | 250×130 | no | foreground |
-| `c4_component` | C4 component | `Component` | 230×110 | no | foreground |
+| `c4_component` | C4 component | `Component` | 230×110 | yes | foreground |
 | `c4_database` | Database / data store | `Database` | 220×120 | no | foreground |
 | `c4_external_system` | External system | `External System` | 240×120 | no | foreground |
 | `system_boundary` | System boundary | `System` | 480×340 | no | background |
@@ -527,7 +533,7 @@ Default relationship in the palette: `c4_uses`.
 
 | `kind` | Label | Default name | Default size | Compartments | Layer |
 | --- | --- | --- | --- | --- | --- |
-| `c4_component` | C4 component | `Component` | 230×110 | no | foreground |
+| `c4_component` | C4 component | `Component` | 230×110 | yes | foreground |
 | `c4_code` | C4 code element | `CodeElement` | 230×130 | yes | foreground |
 | `class` | Class | `NewClass` | 230×150 | yes | foreground |
 | `interface` | Interface | `Interface` | 220×130 | yes | foreground |
@@ -623,7 +629,7 @@ Default relationship in the palette: `graph_edge`.
 ## Canvas and Export Notes
 
 - **Canvas**: rendering is vector SVG with pan/zoom viewport; background elements (`architecture_boundary`, `system_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`, `state_region`) are drawn below other elements and relationships; relationship labels live on a top layer so they stay readable above shapes.
-- **Layout guardrails**: nodes keep at least 24 units from each other, relationships keep 16 units from unrelated nodes and never pass through them, parallel relationship segments keep 12 units apart, and crossings are reported as warnings. Containers, background layers, children (`parent`) and `port` elements are exempt. See [mcp.md](mcp.md) and the README for the `validate`/`layout` commands.
+- **Layout guardrails**: nodes keep at least 24 units from each other, relationships keep 24 units from unrelated nodes and never pass through them, parallel relationship segments keep 16 units apart, and crossings are reported as warnings. Containers, background layers, children (`parent`) and `port` elements are exempt. See [mcp.md](mcp.md) and the README for the `validate`/`layout` commands.
 - **Locked elements and waypoints**: `locked: true` protects an element from moves, resizes and auto-layout; `waypoints` store user-edited route points for a relationship.
 - **Containment**: an element's `parent` field binds it to a container (boundary, partition, composite state, fragment, timing lane, C4 boundary, graph group). Moving the container also moves its children.
 - **Combined fragments**: sequence diagrams draw the fragment with the chosen operator (`alt`, `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict`). Mermaid and PlantUML exports emit the matching block (`alt`/`opt`/`loop`/`par`/... ending with `end`), with branch labels as guards.

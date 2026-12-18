@@ -60,8 +60,18 @@ impl HttpResponse {
 }
 
 async fn raw_post(server: &TestServer, headers: &[(&str, &str)], body: &str) -> HttpResponse {
+    raw_request(server, "POST", "/mcp", headers, body).await
+}
+
+async fn raw_request(
+    server: &TestServer,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> HttpResponse {
     let mut request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
         server.port,
         body.len()
     );
@@ -409,7 +419,7 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
     let (error, created) = client
         .call_tool(
             "create_diagram",
-            json!({"kind": "class", "title": "Agent demo", "sync": false}),
+            json!({"kind": "class", "title": "Agent demo", "sync": false, "includeDocument": true}),
         )
         .await;
     assert!(!error, "{created}");
@@ -502,7 +512,7 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
     let (error, laid_out) = client
         .call_tool(
             "layout_diagram",
-            json!({"direction": "top-to-bottom", "sync": false}),
+            json!({"direction": "top-to-bottom", "sync": false, "includeDocument": true}),
         )
         .await;
     assert!(!error, "{laid_out}");
@@ -531,6 +541,17 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
         .await;
     assert!(!error, "{svg}");
     assert!(svg["text"].as_str().unwrap().contains("<svg"));
+    assert!(svg["text"].as_str().unwrap().contains("title-block"));
+
+    let (error, bare) = client
+        .call_tool(
+            "export_diagram",
+            json!({"format": "svg", "frame": false, "showTitle": false, "titleBlock": false}),
+        )
+        .await;
+    assert!(!error, "{bare}");
+    let bare_text = bare["text"].as_str().unwrap();
+    assert!(!bare_text.contains("title-block") && !bare_text.contains("font-size=\"20\""));
 
     let (error, png) = client
         .call_tool("export_diagram", json!({"format": "png"}))
@@ -551,7 +572,10 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
     assert!(markdown.contains("type: class"));
 
     let (error, opened) = client
-        .call_tool("open_document", json!({"path": path_text, "sync": false}))
+        .call_tool(
+            "open_document",
+            json!({"path": path_text, "sync": false, "includeDocument": true}),
+        )
         .await;
     assert!(!error, "{opened}");
     assert_eq!(opened["diagram"]["elements"].as_array().unwrap().len(), 2);
@@ -568,7 +592,7 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
     let (error, markdown_applied) = client
         .call_tool(
             "apply_markdown",
-            json!({"markdown": markdown, "sync": false}),
+            json!({"markdown": markdown, "sync": false, "includeDocument": true}),
         )
         .await;
     assert!(!error, "{markdown_applied}");
@@ -595,6 +619,7 @@ async fn tools_bridge_live_frontend_and_fall_back_when_detached() {
             title: "Live".to_owned(),
             kind: "class".to_owned(),
             description: String::new(),
+            meta: Default::default(),
             elements: Vec::new(),
             relationships: Vec::new(),
         },
@@ -974,9 +999,10 @@ async fn apply_batch_commits_many_items_in_one_call() {
         300
     );
     assert_eq!(result["validation"]["semanticValid"], true);
-    // The 2 s target applies to optimized builds; debug builds get a looser bound.
+    // The 2 s target applies to optimized builds; unoptimized layout and
+    // routing run about 7x slower, so debug builds only catch gross regressions.
     let limit = if cfg!(debug_assertions) {
-        Duration::from_secs(5)
+        Duration::from_secs(30)
     } else {
         Duration::from_secs(2)
     };
@@ -1020,7 +1046,7 @@ async fn apply_batch_without_coordinates_ends_with_no_blocking_issues() {
     let (error, result) = client
         .call_tool(
             "apply_batch",
-            json!({"operations": operations, "sync": false}),
+            json!({"operations": operations, "sync": false, "includeDocument": true}),
         )
         .await;
     assert!(!error, "{result}");
@@ -1107,11 +1133,993 @@ async fn import_mermaid_tool_returns_markdown_and_opens_first_diagram() {
         )
         .await;
     assert!(!error, "{opened}");
-    assert_eq!(opened["diagram"]["kind"], "sequence");
+    assert_eq!(opened["documentIncluded"], false);
+    assert!(opened["counts"]["elements"].as_u64().unwrap() >= 2);
+    assert_eq!(opened["synced"], false);
     assert_eq!(opened["validation"]["semanticValid"], true);
 
     let (error, failed) = client
         .call_tool("import_mermaid", json!({"source": "pie\n  title Pets\n"}))
         .await;
     assert!(error, "{failed}");
+}
+
+#[tokio::test]
+async fn only_mcp_route_requires_auth_and_other_paths_are_404() {
+    let server = TestServer::start(manager(), "secret-token").await;
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server",
+        "/register",
+        "/",
+    ] {
+        let response = raw_request(&server, "GET", path, &[], "").await;
+        assert_eq!(response.status, 404, "{path} must be a plain 404");
+        assert!(!response.headers.contains_key("www-authenticate"));
+    }
+    let unauthenticated = raw_post(&server, &[], "{}").await;
+    assert_eq!(unauthenticated.status, 401);
+    assert!(unauthenticated.json()["error"].is_string());
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn bearer_scheme_is_case_insensitive() {
+    let server = TestServer::start(manager(), "secret-token").await;
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"ping"}).to_string();
+    for value in [
+        "bearer secret-token",
+        "BEARER secret-token",
+        "Bearer secret-token",
+    ] {
+        let response = raw_post(&server, &[("Authorization", value)], &body).await;
+        assert_ne!(response.status, 401, "{value} must pass authentication");
+    }
+    let basic = raw_post(&server, &[("Authorization", "Basic secret-token")], &body).await;
+    assert_eq!(basic.status, 401);
+    server.stop().await;
+}
+
+#[test]
+fn sync_defaults_to_false_only_when_a_diagram_is_supplied() {
+    use super::server::effective_sync;
+    assert!(effective_sync(None, false));
+    assert!(!effective_sync(None, true));
+    assert!(effective_sync(Some(true), true));
+    assert!(!effective_sync(Some(false), false));
+}
+
+#[tokio::test]
+async fn tools_carry_annotations() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-1").await;
+    let tools = client.rpc("tools/list", json!({})).await;
+    for tool in tools["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let annotations = &tool["annotations"];
+        assert!(annotations.is_object(), "{name} has no annotations");
+        let read_only = [
+            "get_catalog",
+            "get_example",
+            "get_document",
+            "list_elements",
+            "list_relationships",
+            "validate_diagram",
+            "render_diagram",
+            "preview_batch",
+            "diff_document",
+        ]
+        .contains(&name);
+        assert_eq!(annotations["readOnlyHint"], json!(read_only), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn attached_editor_that_does_not_answer_is_an_error_not_stale_data() {
+    let manager = manager();
+    let (sender, _receiver) = mpsc::unbounded_channel::<BridgeRequest>();
+    manager.set_emitter(Arc::new(move |request| {
+        let _ = sender.send(request);
+    }));
+    manager.attach();
+    manager.record_document(
+        None,
+        String::new(),
+        DiagramDto::from(
+            &build_service()
+                .new_diagram(flexuml_domain::DiagramKind::Class, None)
+                .unwrap(),
+        ),
+    );
+    let error = manager.load_document(None).await.unwrap_err();
+    assert!(error.contains("did not answer"), "{error}");
+    manager.detach();
+    assert!(manager.load_document(None).await.is_ok());
+}
+
+#[tokio::test]
+async fn concurrent_edits_are_serialized_by_the_edit_lock() {
+    let manager = manager();
+    let guard = manager.lock_edit().await;
+    let second = {
+        let manager = manager.clone();
+        tokio::spawn(async move {
+            let _guard = manager.lock_edit().await;
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!second.is_finished());
+    drop(guard);
+    second.await.unwrap();
+}
+
+fn tool_result_blocks(result: &Value) -> Vec<Value> {
+    result["content"].as_array().cloned().unwrap_or_default()
+}
+
+async fn create_class_with(client: &mut McpClient, names: &[&str]) {
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "title": "History"}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    let operations: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"op": "add_element", "kind": "class", "id": name, "name": name}))
+        .collect();
+    let (error, result) = client
+        .call_tool("apply_batch", json!({"operations": operations}))
+        .await;
+    assert!(!error, "{result}");
+}
+
+fn element_ids(document: &Value) -> Vec<String> {
+    document["diagram"]["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|element| element["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn export_and_render_expose_decoration_switches_as_plain_booleans() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    for name in ["export_diagram", "render_diagram"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        for key in ["frame", "showTitle", "titleBlock"] {
+            assert_eq!(schema["properties"][key]["type"], "boolean", "{name}.{key}");
+        }
+        let text = schema.to_string();
+        for forbidden in ["$ref", "anyOf", "oneOf", "\"null\""] {
+            assert!(!text.contains(forbidden), "{name} contains {forbidden}");
+        }
+    }
+}
+
+#[test]
+fn new_tool_schemas_are_strict_and_typed() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    let find = |name: &str| tools.iter().find(|tool| tool.name == name).unwrap();
+    for name in [
+        "render_diagram",
+        "preview_batch",
+        "diff_document",
+        "apply_palette",
+        "update_document",
+        "undo",
+        "redo",
+    ] {
+        let schema = Value::Object(find(name).input_schema.as_ref().clone());
+        assert_eq!(schema["type"], "object", "{name}");
+        assert!(schema["properties"].is_object(), "{name}");
+        let text = schema.to_string();
+        for forbidden in ["$ref", "anyOf", "oneOf", "\"null\""] {
+            assert!(
+                !text.contains(forbidden),
+                "{name} contains {forbidden}: {text}"
+            );
+        }
+    }
+    assert_eq!(
+        find("preview_batch").input_schema["required"],
+        json!(["operations"])
+    );
+    assert!(find("render_diagram")
+        .input_schema
+        .get("required")
+        .is_none());
+    assert_eq!(
+        find("render_diagram").input_schema["properties"]["diagram"]["type"],
+        "object"
+    );
+    for name in ["undo", "redo"] {
+        let annotations = find(name).annotations.clone().unwrap();
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(false));
+    }
+}
+
+#[tokio::test]
+async fn preview_batch_reports_changes_without_mutating() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-preview").await;
+    create_class_with(&mut client, &["alpha"]).await;
+    let (_, before) = client.call_tool("get_document", json!({})).await;
+    let depth_before = manager.history_depths();
+
+    let (error, preview) = client
+        .call_tool(
+            "preview_batch",
+            json!({"operations": [
+                {"op": "add_element", "kind": "class", "id": "beta", "name": "Beta"},
+                {"op": "add_relationship", "kind": "association", "from": "alpha", "to": "beta"},
+                {"op": "update_element", "id": "alpha", "name": "Alpha"},
+            ]}),
+        )
+        .await;
+    assert!(!error, "{preview}");
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["committed"], false);
+    assert_eq!(preview["applied"]["elementsAdded"], 1);
+    assert_eq!(preview["changes"]["elements"]["added"], json!(["beta"]));
+    assert_eq!(preview["changes"]["summary"]["relationshipsAdded"], 1);
+    assert_eq!(preview["changes"]["elements"]["updated"][0]["id"], "alpha");
+    assert!(preview["validation"]["semanticValid"].as_bool().unwrap());
+
+    let (_, after) = client.call_tool("get_document", json!({})).await;
+    assert_eq!(element_ids(&after), element_ids(&before));
+    assert_eq!(after["markdown"], before["markdown"]);
+    assert_eq!(manager.history_depths(), depth_before);
+
+    let (error, failed) = client
+        .call_tool(
+            "preview_batch",
+            json!({"operations": [{"op": "remove_element", "id": "missing"}]}),
+        )
+        .await;
+    assert!(error);
+    assert!(failed.as_str().unwrap().contains("operation 0"));
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn undo_and_redo_round_trip_through_the_commit_path() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-undo").await;
+    create_class_with(&mut client, &["alpha"]).await;
+    // create_diagram resets the history; the batch above is the first entry.
+    assert_eq!(manager.history_depths(), (1, 0));
+
+    let (error, added) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "class", "id": "beta", "name": "Beta", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{added}");
+    assert_eq!(manager.history_depths(), (2, 0));
+    assert_eq!(element_ids(&added), ["alpha", "beta"]);
+
+    let (error, undone) = client
+        .call_tool("undo", json!({"includeDocument": true}))
+        .await;
+    assert!(!error, "{undone}");
+    assert_eq!(undone["undone"], "add_element");
+    assert_eq!(element_ids(&undone), ["alpha"]);
+    assert_eq!(undone["redoDepth"], 1);
+    let (_, current) = client.call_tool("get_document", json!({})).await;
+    assert_eq!(element_ids(&current), ["alpha"]);
+
+    let (error, redone) = client
+        .call_tool("redo", json!({"includeDocument": true}))
+        .await;
+    assert!(!error, "{redone}");
+    assert_eq!(redone["redone"], "add_element");
+    assert_eq!(element_ids(&redone), ["alpha", "beta"]);
+    assert_eq!(redone["redoDepth"], 0);
+
+    // Undo, then a new mutation drops the redo branch.
+    client.call_tool("undo", json!({})).await;
+    let (error, _) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "class", "id": "gamma", "name": "Gamma"}),
+        )
+        .await;
+    assert!(!error);
+    let (error, message) = client.call_tool("redo", json!({})).await;
+    assert!(error);
+    assert!(message.as_str().unwrap().contains("nothing to redo"));
+
+    // Walk back to the start, then there is nothing left to undo.
+    for _ in 0..2 {
+        let (error, result) = client.call_tool("undo", json!({})).await;
+        assert!(!error, "{result}");
+    }
+    let (error, message) = client.call_tool("undo", json!({})).await;
+    assert!(error);
+    assert!(message.as_str().unwrap().contains("nothing to undo"));
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn scratch_edits_and_new_documents_do_not_pollute_history() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-scratch").await;
+    create_class_with(&mut client, &["alpha"]).await;
+    let (_, document) = client.call_tool("get_document", json!({})).await;
+    let (error, _) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "class", "id": "scratch", "diagram": document["diagram"]}),
+        )
+        .await;
+    assert!(!error);
+    assert_eq!(manager.history_depths(), (1, 0));
+    client
+        .call_tool("create_diagram", json!({"kind": "class"}))
+        .await;
+    assert_eq!(manager.history_depths(), (0, 0));
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn diff_document_compares_with_snapshots_and_disk() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-diff").await;
+    create_class_with(&mut client, &["alpha"]).await;
+    let dir = std::env::temp_dir().join(format!("flexuml-mcp-diff-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("diff.md");
+    let (error, saved) = client
+        .call_tool("save_document", json!({"path": path.to_string_lossy()}))
+        .await;
+    assert!(!error, "{saved}");
+    let (error, _) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "class", "id": "beta", "name": "Beta"}),
+        )
+        .await;
+    assert!(!error);
+
+    let (error, diff) = client.call_tool("diff_document", json!({})).await;
+    assert!(!error, "{diff}");
+    assert_eq!(diff["baseline"]["type"], "disk");
+    assert_eq!(diff["changed"], true);
+    assert_eq!(diff["elements"]["added"], json!(["beta"]));
+
+    let snapshot = diff["availableSnapshots"][0]["id"].as_u64().unwrap();
+    let (error, from_snapshot) = client
+        .call_tool("diff_document", json!({"snapshotId": snapshot}))
+        .await;
+    assert!(!error, "{from_snapshot}");
+    assert_eq!(from_snapshot["baseline"]["type"], "snapshot");
+    assert_eq!(from_snapshot["elements"]["added"], json!(["beta"]));
+
+    let (error, message) = client
+        .call_tool("diff_document", json!({"snapshotId": 9999}))
+        .await;
+    assert!(error);
+    assert!(message.as_str().unwrap().contains("unknown snapshot"));
+    let _ = std::fs::remove_dir_all(&dir);
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn render_diagram_returns_png_image_content_and_svg_text() {
+    use base64::Engine as _;
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-render").await;
+    create_class_with(&mut client, &["alpha", "beta"]).await;
+
+    let result = client
+        .rpc(
+            "tools/call",
+            json!({"name": "render_diagram", "arguments": {}}),
+        )
+        .await;
+    assert_ne!(result["isError"], json!(true), "{result}");
+    let blocks = tool_result_blocks(&result);
+    assert_eq!(blocks[0]["type"], "image");
+    assert_eq!(blocks[0]["mimeType"], "image/png");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(blocks[0]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let meta: Value = serde_json::from_str(blocks[1]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(meta["byteLength"], bytes.len());
+
+    // The dimension bound lowers the scale instead of producing a huge image.
+    let bounded = client
+        .rpc(
+            "tools/call",
+            json!({"name": "render_diagram", "arguments": {"scale": 4, "maxDimension": 128}}),
+        )
+        .await;
+    let meta: Value =
+        serde_json::from_str(tool_result_blocks(&bounded)[1]["text"].as_str().unwrap()).unwrap();
+    assert!(meta["width"].as_f64().unwrap() <= 129.0);
+    assert!(meta["height"].as_f64().unwrap() <= 129.0);
+
+    let svg = client
+        .rpc(
+            "tools/call",
+            json!({"name": "render_diagram", "arguments": {"format": "svg"}}),
+        )
+        .await;
+    let blocks = tool_result_blocks(&svg);
+    assert!(blocks[0]["text"].as_str().unwrap().contains("<svg"));
+
+    let bad = client
+        .rpc(
+            "tools/call",
+            json!({"name": "render_diagram", "arguments": {"format": "gif"}}),
+        )
+        .await;
+    assert_eq!(bad["isError"], json!(true));
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn prompts_are_listed_and_rendered() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-prompts").await;
+    let listed = client.rpc("prompts/list", json!({})).await;
+    let names: Vec<&str> = listed["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|prompt| prompt["name"].as_str().unwrap())
+        .collect();
+    for expected in super::prompts::PROMPT_NAMES {
+        assert!(names.contains(expected), "missing prompt {expected}");
+    }
+    assert!(names.contains(&"model_codebase_c4"));
+    assert!(names.contains(&"fix_validation_issues"));
+    assert!(names.contains(&"import_mermaid_docs"));
+
+    let c4 = client
+        .rpc(
+            "prompts/get",
+            json!({"name": "model_codebase_c4", "arguments": {"scope": "the billing service"}}),
+        )
+        .await;
+    let text = c4["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("the billing service"));
+    assert!(text.contains("preview_batch"));
+
+    let fix = client
+        .rpc("prompts/get", json!({"name": "fix_validation_issues"}))
+        .await;
+    assert!(fix["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("validate_diagram"));
+
+    let missing = client
+        .post_raw(
+            &json!({"jsonrpc":"2.0","id":501,"method":"prompts/get","params":{"name":"model_codebase_c4"}}),
+            None,
+            None,
+        )
+        .await;
+    assert!(missing.body.contains("error"), "{}", missing.body);
+    let initialize_capabilities = manager_capabilities();
+    assert!(initialize_capabilities.prompts.is_some());
+    client.server.stop().await;
+}
+
+fn manager_capabilities() -> rmcp::model::ServerCapabilities {
+    use rmcp::ServerHandler;
+    super::server::FlexUmlServer::new(manager())
+        .get_info()
+        .capabilities
+}
+
+fn relationship_waypoints(document: &Value, id: &str) -> Value {
+    document["diagram"]["relationships"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|rel| rel["id"] == id)
+        .unwrap()["waypoints"]
+        .clone()
+}
+
+fn kinds(document: &Value) -> Vec<String> {
+    document["validation"]["layoutIssues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["kind"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn batch_move_reroutes_attached_relationships_even_with_override() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-reroute").await;
+    let (error, created) = client
+        .call_tool("create_diagram", json!({"kind": "class", "sync": false}))
+        .await;
+    assert!(!error, "{created}");
+    let setup = json!([
+        {"op": "add_element", "kind": "class", "id": "a", "name": "A", "x": 0, "y": 0},
+        {"op": "add_element", "kind": "class", "id": "b", "name": "B", "x": 600, "y": 0},
+        {"op": "add_element", "kind": "class", "id": "m", "name": "M", "x": 280, "y": 400},
+        {"op": "add_relationship", "kind": "association", "id": "r1", "from": "a", "to": "b"},
+    ]);
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": setup, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{result}");
+    let before = relationship_waypoints(&result, "r1");
+
+    let moves = json!([
+        {"op": "update_element", "id": "b", "x": 600, "y": 420, "override": true},
+    ]);
+    let (error, moved) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": moves, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{moved}");
+    let after = relationship_waypoints(&moved, "r1");
+    assert_ne!(before, after, "route must follow the moved element");
+    assert!(
+        !kinds(&moved).iter().any(|kind| kind == "edge_through_node"),
+        "{:?}",
+        kinds(&moved)
+    );
+
+    // Explicit waypoints given in the same batch are kept.
+    let pinned = json!([
+        {"op": "update_relationship", "id": "r1", "waypoints": [{"x": 80, "y": 200}]},
+        {"op": "update_element", "id": "b", "x": 600, "y": 0, "override": true},
+    ]);
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": pinned, "includeDocument": true, "override": true}),
+        )
+        .await;
+    assert!(!error, "{result}");
+    assert_eq!(
+        relationship_waypoints(&result, "r1"),
+        json!([{"x": 80.0, "y": 200.0}])
+    );
+
+    // A single update_element re-routes as well, override or not.
+    let (error, single) = client
+        .call_tool(
+            "update_element",
+            json!({"id": "b", "x": 600, "y": 420, "override": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{single}");
+    assert_ne!(
+        relationship_waypoints(&single, "r1"),
+        json!([{"x": 80.0, "y": 200.0}])
+    );
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn mutating_tools_return_compact_results_unless_the_document_is_requested() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-compact").await;
+    create_class_with(&mut client, &["alpha", "beta"]).await;
+
+    let (error, compact) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "add_relationship", "kind": "association", "id": "r1", "from": "alpha", "to": "beta"},
+            ]}),
+        )
+        .await;
+    assert!(!error, "{compact}");
+    assert_eq!(compact["ok"], true);
+    assert_eq!(compact["changed"], true);
+    assert_eq!(compact["documentIncluded"], false);
+    assert!(compact.get("diagram").is_none() && compact.get("markdown").is_none());
+    assert_eq!(
+        compact["counts"],
+        json!({"elements": 2, "relationships": 1})
+    );
+    assert_eq!(compact["createdIds"]["relationships"], json!(["r1"]));
+    assert_eq!(compact["validation"]["semanticValid"], true);
+    assert_eq!(compact["validation"]["errorCount"], 0);
+    assert!(compact["validation"]["byKind"].is_object());
+    // No editor is attached in this test: the canvas was not updated.
+    assert_eq!(compact["synced"], false);
+    assert!(compact["syncReason"].is_string());
+
+    let (error, full) = client
+        .call_tool(
+            "layout_diagram",
+            json!({"includeDocument": true, "sync": false}),
+        )
+        .await;
+    assert!(!error, "{full}");
+    assert!(full["diagram"]["elements"].is_array());
+    assert!(full["markdown"].is_string());
+    assert_eq!(full["synced"], false);
+
+    let (_, summary) = client
+        .call_tool("get_document", json!({"summary": true}))
+        .await;
+    assert!(summary.get("diagram").is_none());
+    assert_eq!(summary["counts"]["elements"], 2);
+    let (_, whole) = client.call_tool("get_document", json!({})).await;
+    assert!(whole["diagram"]["elements"].is_array());
+
+    let (_, single) = client
+        .call_tool("add_element", json!({"kind": "class", "id": "gamma"}))
+        .await;
+    assert!(single.get("diagram").is_none());
+    assert_eq!(single["elementId"], "gamma");
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn validate_diagram_lists_each_issue_once_with_counts() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-validate").await;
+    create_class_with(&mut client, &["alpha", "beta"]).await;
+    let (error, report) = client.call_tool("validate_diagram", json!({})).await;
+    assert!(!error, "{report}");
+    assert!(report.get("warnings").is_none());
+    assert_eq!(report["counts"]["isolated"], 2);
+    assert_eq!(report["counts"]["byKind"]["isolated_element"], 2);
+    assert_eq!(report["counts"]["warnings"], 0);
+    client.server.stop().await;
+}
+
+#[test]
+fn colour_fields_and_apply_palette_schemas_are_typed() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    let find = |name: &str| tools.iter().find(|tool| tool.name == name).unwrap();
+    assert_eq!(
+        find("apply_palette").input_schema["required"],
+        json!(["palette"])
+    );
+    for name in ["add_relationship", "update_relationship", "apply_batch"] {
+        let text = Value::Object(find(name).input_schema.as_ref().clone()).to_string();
+        assert!(text.contains("\"color\""), "{name} lacks color");
+        assert!(
+            !text.contains("anyOf") && !text.contains("\"null\""),
+            "{name}"
+        );
+    }
+    let annotations = find("apply_palette").annotations.as_ref().unwrap();
+    assert_eq!(annotations.read_only_hint, Some(false));
+    assert_eq!(annotations.destructive_hint, Some(false));
+    assert_eq!(annotations.idempotent_hint, Some(true));
+}
+
+#[tokio::test]
+async fn catalog_lists_palettes() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-pal-cat").await;
+    let (error, catalog) = client.call_tool("get_catalog", json!({})).await;
+    assert!(!error);
+    let palettes = catalog["palettes"].as_array().unwrap();
+    assert!(palettes.iter().any(|p| p["id"] == "colorblind"));
+    assert!(palettes[0]["colors"].as_array().unwrap().len() >= 8);
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn apply_palette_colours_containers_and_undoes() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-palette").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "component", "title": "Pal"}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "add_element", "kind": "package", "id": "p1", "name": "P1"},
+                {"op": "add_element", "kind": "package", "id": "p2", "name": "P2", "color": "#111111"},
+                {"op": "add_element", "kind": "component", "id": "c1", "name": "C1", "parent": "p1"},
+                {"op": "add_element", "kind": "component", "id": "c2", "name": "C2", "parent": "p2"},
+                {"op": "add_relationship", "kind": "dependency", "from": "c1", "to": "c2", "id": "d1"}
+            ]}),
+        )
+        .await;
+    assert!(!error, "{result}");
+    let depth = manager.history_depths();
+
+    let (error, applied) = client
+        .call_tool(
+            "apply_palette",
+            json!({"palette": "vivid", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{applied}");
+    assert_eq!(applied["assignments"], json!({"p1": "#2563eb"}));
+    assert_eq!(manager.history_depths().0, depth.0 + 1);
+    let colour_of = |doc: &Value, id: &str| -> Value {
+        doc["diagram"]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == id)
+            .unwrap()["color"]
+            .clone()
+    };
+    assert_eq!(colour_of(&applied, "p1"), "#2563eb");
+    assert_eq!(colour_of(&applied, "p2"), "#111111");
+    assert!(colour_of(&applied, "c1").is_null());
+
+    let (error, bad) = client
+        .call_tool("apply_palette", json!({"palette": "nope"}))
+        .await;
+    assert!(error);
+    assert!(bad.as_str().unwrap().contains("unknown palette"));
+
+    let (error, undone) = client
+        .call_tool("undo", json!({"includeDocument": true}))
+        .await;
+    assert!(!error, "{undone}");
+    assert_eq!(undone["undone"], "apply_palette");
+    assert!(colour_of(&undone, "p1").is_null());
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn relationship_colour_can_be_set_validated_and_cleared() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-rel-colour").await;
+    create_class_with(&mut client, &["a", "b"]).await;
+    let (error, added) = client
+        .call_tool(
+            "add_relationship",
+            json!({"kind": "association", "from": "a", "to": "b", "id": "r1",
+                   "color": "#d97706", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{added}");
+    let rel_colour = |doc: &Value| doc["diagram"]["relationships"][0]["color"].clone();
+    assert_eq!(rel_colour(&added), "#d97706");
+    assert!(added["markdown"].as_str().unwrap().contains("#d97706"));
+
+    let (error, bad) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "color": "orange"}),
+        )
+        .await;
+    assert!(error);
+    assert!(bad.as_str().unwrap().contains("invalid color"));
+
+    let (error, cleared) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "color": "", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{cleared}");
+    assert!(rel_colour(&cleared).is_null());
+
+    let (error, batched) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [{"op": "update_relationship", "id": "r1", "color": "#0891b2"}],
+                   "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{batched}");
+    assert_eq!(rel_colour(&batched), "#0891b2");
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn update_document_sets_meta_and_description_partially_and_undoes() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-meta").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "title": "Meta", "author": "Ada Example", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    assert_eq!(created["diagram"]["meta"]["author"], "Ada Example");
+
+    let depth = manager.history_depths();
+    let (error, updated) = client
+        .call_tool(
+            "update_document",
+            json!({"subtitle": "Sub", "project": "Atlas", "version": "1.2", "showTitle": false,
+                   "description": "Free text.", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{updated}");
+    assert_eq!(updated["diagram"]["meta"]["subtitle"], "Sub");
+    assert_eq!(
+        updated["diagram"]["meta"]["author"], "Ada Example",
+        "untouched"
+    );
+    assert_eq!(updated["diagram"]["meta"]["showTitle"], false);
+    assert_eq!(updated["diagram"]["meta"]["titleBlock"], true);
+    assert_eq!(updated["diagram"]["description"], "Free text.");
+    assert!(updated["markdown"].as_str().unwrap().contains("Atlas"));
+    assert_eq!(manager.history_depths().0, depth.0 + 1);
+
+    let (error, compact) = client
+        .call_tool("update_document", json!({"author": ""}))
+        .await;
+    assert!(!error, "{compact}");
+    assert_eq!(compact["documentIncluded"], false);
+    let (_, doc) = client.call_tool("get_document", json!({})).await;
+    assert_eq!(doc["diagram"]["meta"]["author"], "");
+    assert_eq!(doc["diagram"]["meta"]["project"], "Atlas");
+
+    let (error, undone) = client
+        .call_tool("undo", json!({"includeDocument": true}))
+        .await;
+    assert!(!error, "{undone}");
+    assert_eq!(undone["diagram"]["meta"]["author"], "Ada Example");
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn export_with_path_is_compact_and_large_inline_exports_are_refused() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-export-compact").await;
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "class", "title": "Big"}))
+        .await;
+    assert!(!error);
+    let operations: Vec<Value> = (0..120)
+        .map(|i| json!({"op": "add_element", "kind": "class", "id": format!("c{i}"), "name": format!("Class{i}")}))
+        .collect();
+    let (error, result) = client
+        .call_tool("apply_batch", json!({"operations": operations}))
+        .await;
+    assert!(!error, "{result}");
+
+    let (error, refused) = client
+        .call_tool("export_diagram", json!({"format": "svg"}))
+        .await;
+    assert!(error, "inline SVG over the limit must be refused");
+    assert!(refused.as_str().unwrap().contains("path"));
+
+    let dir = std::env::temp_dir().join(format!("flexuml-mcp-export-{}", std::process::id()));
+    let path = dir.join("big.svg");
+    let (error, saved) = client
+        .call_tool(
+            "export_diagram",
+            json!({"format": "svg", "path": path.to_string_lossy()}),
+        )
+        .await;
+    assert!(!error, "{saved}");
+    assert!(saved.get("text").is_none());
+    assert!(saved["savedTo"].is_string());
+    assert!(saved["byteLength"].as_u64().unwrap() > 32 * 1024);
+    assert!(saved["width"].as_u64().unwrap() > 0 && saved["height"].as_u64().unwrap() > 0);
+    assert!(saved.to_string().len() < 1024);
+    let _ = std::fs::remove_dir_all(&dir);
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn relationship_line_weight_is_strict_settable_and_clearable() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    for name in ["add_relationship", "update_relationship"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        assert_eq!(
+            schema["properties"]["lineWeight"]["type"], "string",
+            "{name}"
+        );
+        let text = schema.to_string();
+        for forbidden in ["$ref", "anyOf", "oneOf", "\"null\""] {
+            assert!(!text.contains(forbidden), "{name} contains {forbidden}");
+        }
+    }
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-line-weight").await;
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "class", "title": "LW"}))
+        .await;
+    assert!(!error);
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "add_element", "kind": "class", "id": "a", "name": "A"},
+                {"op": "add_element", "kind": "class", "id": "b", "name": "B"},
+                {"op": "add_relationship", "kind": "association", "id": "r1", "from": "a", "to": "b", "lineWeight": "bold"}
+            ], "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{result}");
+    let weight = |doc: &Value| doc["diagram"]["relationships"][0]["lineWeight"].clone();
+    assert_eq!(weight(&result), "bold");
+    let (error, updated) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "lineWeight": "thin", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{updated}");
+    assert_eq!(weight(&updated), "thin");
+    let (error, bad) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "lineWeight": "huge"}),
+        )
+        .await;
+    assert!(error);
+    assert!(bad.as_str().unwrap().contains("lineWeight"));
+    let (error, cleared) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "lineWeight": "", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{cleared}");
+    assert!(weight(&cleared).is_null());
+    client.server.stop().await;
+}
+
+mod items;
+
+#[test]
+fn corrupt_mcp_settings_are_moved_aside_and_replaced() {
+    use super::McpSettings;
+    let dir = std::env::temp_dir().join(format!("flexuml-mcp-corrupt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mcp.json");
+    let corrupt = dir.join("mcp.json.corrupt");
+    std::fs::write(&path, "{ not json").unwrap();
+    std::fs::write(&corrupt, "older junk").unwrap();
+
+    let manager = manager();
+    manager.configure_settings_path(path.clone());
+
+    assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), "{ not json");
+    let loaded = McpSettings::load(&path).expect("a new valid settings file is written");
+    assert_eq!(loaded.token, manager.settings().token);
+    assert_ne!(loaded.token, "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_only_write_replaces_a_stale_temp_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("flexuml-mcp-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mcp.json");
+    let temp = dir.join(format!(".mcp.json.{}.tmp", std::process::id()));
+    std::fs::write(&temp, "stale").unwrap();
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    super::write_owner_only(&path, b"{}").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert!(!temp.exists());
+    let _ = std::fs::remove_dir_all(dir);
 }

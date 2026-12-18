@@ -64,18 +64,16 @@ relationships:
   from: controller
   to: metaclass
   waypoints:
-  - x: 456.66666666666663
-    y: 370.0
-  - x: 453.3333333333333
-    y: 370.0
+  - x: 464.0
+    y: 295.0
 - id: e2
   kind: extension
   from: service
   to: metaclass
   waypoints:
-  - x: 627.0
+  - x: 635.0
     y: 163.33333333333331
-  - x: 627.0
+  - x: 635.0
     y: 420.0
 - id: e3
   kind: extension
@@ -84,14 +82,14 @@ relationships:
   label: defines
   waypoints:
   - x: 320.0
-    y: 116.66666666666666
+    y: 109.0
 - id: e4
   kind: dependency
   from: order_controller
   to: controller
   waypoints:
-  - x: 363.0
+  - x: 355.0
     y: 420.0
-  - x: 363.0
+  - x: 355.0
     y: 163.33333333333331
 ```

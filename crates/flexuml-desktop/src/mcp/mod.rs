@@ -6,9 +6,14 @@
 //! frontend through Tauri events; when no frontend is attached (for example in
 //! tests or CLI-like usage) the server falls back to its own document cache.
 
+pub mod diff;
+pub mod history;
 pub mod ops;
+pub mod prompts;
 pub mod schema;
 pub mod server;
+pub mod sync;
+pub use sync::SyncOutcome;
 
 #[cfg(test)]
 mod tests;
@@ -17,14 +22,15 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use std::time::Instant;
 
 use flexuml_application::DiagramUseCases;
 use flexuml_domain::Diagram;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::dto::{DiagramDto, LayoutOptionsDto, LayoutReportDto, ValidationReportDto};
@@ -56,7 +62,13 @@ impl McpSettings {
         let raw = std::fs::read_to_string(path).ok()?;
         #[cfg(unix)]
         restrict_existing_permissions(path);
-        let mut settings: Self = serde_json::from_str(&raw).ok()?;
+        let mut settings: Self = match serde_json::from_str(&raw) {
+            Ok(settings) => settings,
+            Err(error) => {
+                quarantine_corrupt(path, &error.to_string());
+                return None;
+            }
+        };
         if settings.port == 0 {
             settings.port = DEFAULT_PORT;
         }
@@ -89,6 +101,26 @@ impl McpSettings {
             std::fs::write(path, json)
                 .map_err(|error| format!("cannot write `{}`: {error}", path.display()))
         }
+    }
+}
+
+/// Moves an unparsable settings file to `<name>.corrupt` (replacing an older
+/// one) so that the next save does not silently discard its contents.
+pub(crate) fn quarantine_corrupt(path: &Path, reason: &str) {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".corrupt");
+    let target = path.with_file_name(name);
+    let _ = std::fs::remove_file(&target);
+    match std::fs::rename(path, &target) {
+        Ok(()) => eprintln!(
+            "FlexUML MCP settings `{}` are corrupt ({reason}); moved to `{}` and using defaults",
+            path.display(),
+            target.display()
+        ),
+        Err(error) => eprintln!(
+            "FlexUML MCP settings `{}` are corrupt ({reason}) and cannot be moved aside: {error}",
+            path.display()
+        ),
     }
 }
 
@@ -135,17 +167,22 @@ fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         std::process::id()
     ));
     let result = (|| {
+        // A stale temp file from an interrupted save may have other
+        // permissions, so remove it and always create a fresh one.
+        match std::fs::remove_file(&temp) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut file = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&temp)?;
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
-        // The creation mode is filtered by the umask and ignored for a
-        // pre-existing temp file, so set the permissions explicitly.
+        // The creation mode is filtered by the umask, so set it explicitly.
         std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&temp, path)
     })();
@@ -220,6 +257,9 @@ pub struct BridgeResponse {
     pub error: Option<String>,
 }
 
+/// How long an attachment stays valid without a heartbeat from the frontend.
+const ATTACH_TTL: Duration = Duration::from_secs(20);
+
 type Emitter = Arc<dyn Fn(BridgeRequest) + Send + Sync>;
 
 /// Request/response bridge between MCP tools (async tasks) and the Tauri
@@ -228,6 +268,7 @@ pub struct LiveBridge {
     pending: Mutex<HashMap<u64, oneshot::Sender<BridgeResponse>>>,
     counter: AtomicU64,
     attached: AtomicBool,
+    last_seen: Mutex<Option<Instant>>,
     emitter: Mutex<Option<Emitter>>,
 }
 
@@ -237,16 +278,28 @@ impl LiveBridge {
             pending: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(1),
             attached: AtomicBool::new(false),
+            last_seen: Mutex::new(None),
             emitter: Mutex::new(None),
         }
     }
 
     pub fn set_emitter(&self, emitter: Emitter) {
-        *self.emitter.lock().unwrap() = Some(emitter);
+        *self.emitter.lock().unwrap_or_else(PoisonError::into_inner) = Some(emitter);
     }
 
+    /// Marks the frontend as attached. The frontend repeats this call as a
+    /// heartbeat; an attachment not refreshed within `ATTACH_TTL` (webview
+    /// reload or crash) stops counting as attached.
     pub fn attach(&self) {
+        self.touch();
         self.attached.store(true, Ordering::SeqCst);
+    }
+
+    fn touch(&self) {
+        *self
+            .last_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
     }
 
     pub fn detach(&self) {
@@ -254,7 +307,18 @@ impl LiveBridge {
     }
 
     pub fn is_attached(&self) -> bool {
-        self.attached.load(Ordering::SeqCst) && self.emitter.lock().unwrap().is_some()
+        let fresh = self
+            .last_seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|seen| seen.elapsed() < ATTACH_TTL);
+        fresh
+            && self.attached.load(Ordering::SeqCst)
+            && self
+                .emitter
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
     }
 
     /// Sends a request to the frontend. `None` means the frontend is not
@@ -268,10 +332,17 @@ impl LiveBridge {
         if !self.is_attached() {
             return None;
         }
-        let emitter = self.emitter.lock().unwrap().clone()?;
+        let emitter = self
+            .emitter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
         let id = self.counter.fetch_add(1, Ordering::SeqCst);
         let (sender, receiver) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, sender);
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, sender);
         emitter(BridgeRequest {
             id,
             action: action.to_owned(),
@@ -289,14 +360,25 @@ impl LiveBridge {
             }
             Ok(Err(_)) => None,
             Err(_) => {
-                self.pending.lock().unwrap().remove(&id);
+                self.pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&id);
                 None
             }
         }
     }
 
     pub fn resolve(&self, response: BridgeResponse) {
-        if let Some(sender) = self.pending.lock().unwrap().remove(&response.id) {
+        if self.attached.load(Ordering::SeqCst) {
+            self.touch();
+        }
+        if let Some(sender) = self
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&response.id)
+        {
             let _ = sender.send(response);
         }
     }
@@ -321,6 +403,7 @@ pub struct McpStatusDto {
     pub error: Option<String>,
     pub tools: Vec<&'static str>,
     pub resources: Vec<&'static str>,
+    pub prompts: Vec<&'static str>,
 }
 
 /// Owner of the embedded MCP server lifecycle and shared state.
@@ -331,7 +414,10 @@ pub struct McpManager {
     runtime: Mutex<Option<RunningServer>>,
     bridge: Arc<LiveBridge>,
     document: Mutex<Option<LiveDocument>>,
+    edit_lock: AsyncMutex<()>,
+    history: Mutex<history::History>,
     last_error: Mutex<Option<String>>,
+    app_settings: Arc<crate::settings::SettingsState>,
 }
 
 impl McpManager {
@@ -343,8 +429,16 @@ impl McpManager {
             runtime: Mutex::new(None),
             bridge: Arc::new(LiveBridge::new()),
             document: Mutex::new(None),
+            edit_lock: AsyncMutex::new(()),
+            history: Mutex::new(history::History::default()),
             last_error: Mutex::new(None),
+            app_settings: Arc::new(crate::settings::SettingsState::default()),
         }
+    }
+
+    /// Persisted user settings shared with the Tauri commands.
+    pub fn app_settings(&self) -> &Arc<crate::settings::SettingsState> {
+        &self.app_settings
     }
 
     pub fn service(&self) -> &Arc<dyn DiagramUseCases> {
@@ -374,21 +468,31 @@ impl McpManager {
     /// Loads persisted settings (if any) and prepares autostart.
     pub fn configure_settings_path(&self, path: PathBuf) {
         let loaded = McpSettings::load(&path);
-        let mut settings = self.settings.lock().unwrap();
+        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(loaded) = loaded {
             *settings = loaded;
         } else {
             let _ = settings.save(&path);
         }
-        *self.settings_path.lock().unwrap() = Some(path);
+        *self
+            .settings_path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(path);
     }
 
     pub fn settings(&self) -> McpSettings {
-        self.settings.lock().unwrap().clone()
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn persist_settings(&self, settings: &McpSettings) -> Result<(), String> {
-        let path = self.settings_path.lock().unwrap().clone();
+        let path = self
+            .settings_path
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         if let Some(path) = path {
             settings.save(&path)?;
         }
@@ -397,8 +501,16 @@ impl McpManager {
 
     pub fn status(&self) -> McpStatusDto {
         let settings = self.settings();
-        let running = self.runtime.lock().unwrap().is_some();
-        let error = self.last_error.lock().unwrap().clone();
+        let running = self
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        let error = self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         McpStatusDto {
             enabled: settings.enabled,
             running,
@@ -410,11 +522,15 @@ impl McpManager {
             error,
             tools: server::TOOL_NAMES.to_vec(),
             resources: server::RESOURCE_NAMES.to_vec(),
+            prompts: prompts::PROMPT_NAMES.to_vec(),
         }
     }
 
     fn is_running(&self) -> bool {
-        self.runtime.lock().unwrap().is_some()
+        self.runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     /// Starts the HTTP server if enabled. Any previous instance is stopped.
@@ -422,13 +538,19 @@ impl McpManager {
         self.stop();
         let settings = self.settings();
         if !settings.enabled {
-            *self.last_error.lock().unwrap() = None;
+            *self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
             return Ok(());
         }
         match bind_loopback(settings.port) {
             Ok(listener) => self.serve(listener, settings.port, settings.token),
             Err(message) => {
-                *self.last_error.lock().unwrap() = Some(message.clone());
+                *self
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(message.clone());
                 Err(message)
             }
         }
@@ -443,7 +565,10 @@ impl McpManager {
     ) -> Result<(), String> {
         if let Err(error) = std_listener.set_nonblocking(true) {
             let message = format!("cannot configure listener: {error}");
-            *self.last_error.lock().unwrap() = Some(message.clone());
+            *self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(message.clone());
             return Err(message);
         }
 
@@ -462,13 +587,22 @@ impl McpManager {
                 .with_graceful_shutdown(async move { cancellation.cancelled_owned().await })
                 .await;
         });
-        *self.runtime.lock().unwrap() = Some(RunningServer { port, shutdown });
-        *self.last_error.lock().unwrap() = None;
+        *self.runtime.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(RunningServer { port, shutdown });
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         Ok(())
     }
 
     pub fn stop(&self) {
-        if let Some(running) = self.runtime.lock().unwrap().take() {
+        if let Some(running) = self
+            .runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
             let _ = running.port;
             running.shutdown.cancel();
         }
@@ -476,7 +610,7 @@ impl McpManager {
 
     pub fn set_enabled(self: &Arc<Self>, enabled: bool) -> Result<McpStatusDto, String> {
         {
-            let mut settings = self.settings.lock().unwrap();
+            let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
             settings.enabled = enabled;
             let snapshot = settings.clone();
             drop(settings);
@@ -486,7 +620,10 @@ impl McpManager {
             self.start()?;
         } else {
             self.stop();
-            *self.last_error.lock().unwrap() = None;
+            *self
+                .last_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
         }
         Ok(self.status())
     }
@@ -508,7 +645,7 @@ impl McpManager {
         };
         self.stop();
         let persisted = {
-            let mut settings = self.settings.lock().unwrap();
+            let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
             settings.port = port;
             let snapshot = settings.clone();
             drop(settings);
@@ -529,7 +666,7 @@ impl McpManager {
 
     pub fn regenerate_token(self: &Arc<Self>) -> Result<McpStatusDto, String> {
         {
-            let mut settings = self.settings.lock().unwrap();
+            let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
             settings.token = generate_token();
             let snapshot = settings.clone();
             drop(settings);
@@ -544,19 +681,28 @@ impl McpManager {
     /// Updates the doc cache from desktop commands (open/save) so headless MCP
     /// calls always see the latest document.
     pub fn record_document(&self, path: Option<String>, markdown: String, diagram: DiagramDto) {
-        *self.document.lock().unwrap() = Some(LiveDocument {
+        *self.document.lock().unwrap_or_else(PoisonError::into_inner) = Some(LiveDocument {
             path,
             markdown,
             diagram,
         });
     }
 
+    /// Serializes load-edit-commit cycles so concurrent tool calls cannot
+    /// overwrite each other's changes. Hold the guard for the whole cycle.
+    pub async fn lock_edit(&self) -> AsyncMutexGuard<'_, ()> {
+        self.edit_lock.lock().await
+    }
+
     pub fn cached_document(&self) -> Option<LiveDocument> {
-        self.document.lock().unwrap().clone()
+        self.document
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn forget_document(&self) {
-        *self.document.lock().unwrap() = None;
+        *self.document.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Fetches the live document from the frontend, falling back to the cache.
@@ -575,20 +721,24 @@ impl McpManager {
                 diagram,
             });
         }
-        if let Some(result) = self
+        let attached = self.bridge.is_attached();
+        let reply = self
             .bridge
             .request("get_document", Value::Null, Duration::from_millis(1200))
-            .await
-        {
-            match result {
-                Ok(value) => {
-                    if let Ok(document) = serde_json::from_value::<LiveDocument>(value) {
-                        *self.document.lock().unwrap() = Some(document.clone());
-                        return Ok(document);
-                    }
-                }
-                Err(error) => return Err(format!("live document error: {error}")),
+            .await;
+        match reply {
+            Some(Ok(value)) => {
+                let document = serde_json::from_value::<LiveDocument>(value)
+                    .map_err(|error| format!("live document is unreadable: {error}"))?;
+                *self.document.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(document.clone());
+                return Ok(document);
             }
+            Some(Err(error)) => return Err(format!("live document error: {error}")),
+            None if attached || self.bridge.is_attached() => {
+                return Err("the open editor did not answer in time; retry in a moment (the server will not edit a possibly stale copy)".to_owned());
+            }
+            None => {}
         }
         self.cached_document().ok_or_else(|| {
             "No diagram is open. Call create_diagram or open_document first.".to_owned()
@@ -596,14 +746,35 @@ impl McpManager {
     }
 
     /// Validates and encodes the document, mirrors it to the live frontend,
-    /// and refreshes the server cache. Returns a warning when an attached
-    /// editor did not confirm the update in time; the cache is updated anyway.
+    /// and refreshes the server cache. The outcome says whether the editor
+    /// confirmed the update; the cache is updated anyway.
     pub async fn commit_document(
         &self,
         document: &mut LiveDocument,
         sync: bool,
         dirty: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<SyncOutcome, String> {
+        self.commit_document_as(document, sync, dirty, false).await
+    }
+
+    /// Like `commit_document`, but tells the editor the document is a newly
+    /// opened one (create/open/import): it replaces whatever is shown, also
+    /// from the welcome screen.
+    pub async fn commit_opened_document(
+        &self,
+        document: &mut LiveDocument,
+        sync: bool,
+    ) -> Result<SyncOutcome, String> {
+        self.commit_document_as(document, sync, false, true).await
+    }
+
+    async fn commit_document_as(
+        &self,
+        document: &mut LiveDocument,
+        sync: bool,
+        dirty: bool,
+        open: bool,
+    ) -> Result<SyncOutcome, String> {
         let domain = document.domain()?;
         self.service
             .validate(&domain)
@@ -612,13 +783,14 @@ impl McpManager {
             .service
             .encode_markdown(&domain)
             .map_err(|error| error.to_string())?;
-        let mut sync_warning = None;
+        let mut outcome = SyncOutcome::skipped();
         if sync {
             let payload = serde_json::json!({
                 "path": document.path,
                 "markdown": document.markdown,
                 "diagram": document.diagram,
                 "dirty": dirty,
+                "open": open,
             });
             match self
                 .bridge
@@ -628,18 +800,17 @@ impl McpManager {
                 Some(Err(error)) => {
                     return Err(format!("frontend could not apply the document: {error}"));
                 }
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => outcome = SyncOutcome::confirmed(),
                 None if self.bridge.is_attached() => {
-                    sync_warning = Some(
-                        "the open editor did not confirm the update in time; it may show a stale diagram"
-                            .to_owned(),
+                    outcome = SyncOutcome::unconfirmed(
+                        "the open editor did not confirm the update in time; it may show a stale diagram",
                     );
                 }
-                None => {}
+                None => outcome = SyncOutcome::detached(),
             }
         }
-        *self.document.lock().unwrap() = Some(document.clone());
-        Ok(sync_warning)
+        *self.document.lock().unwrap_or_else(PoisonError::into_inner) = Some(document.clone());
+        Ok(outcome)
     }
 
     /// Computes a validation + layout report for a domain diagram.
@@ -662,6 +833,23 @@ mod unit_tests {
         let second = generate_token();
         assert_eq!(first.len(), 64);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn attachment_expires_without_heartbeat_and_renews_on_attach() {
+        let bridge = LiveBridge::new();
+        bridge.set_emitter(Arc::new(|_| {}));
+        assert!(!bridge.is_attached(), "never attached");
+        bridge.attach();
+        assert!(bridge.is_attached());
+        // Simulate a silent frontend: last heartbeat older than the TTL.
+        *bridge.last_seen.lock().unwrap() =
+            Some(Instant::now() - ATTACH_TTL - Duration::from_secs(1));
+        assert!(!bridge.is_attached(), "expired without heartbeat");
+        bridge.attach();
+        assert!(bridge.is_attached(), "heartbeat renews the attachment");
+        bridge.detach();
+        assert!(!bridge.is_attached());
     }
 
     #[test]

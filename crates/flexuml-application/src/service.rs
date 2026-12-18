@@ -8,8 +8,8 @@ use flexuml_domain::{auto_layout, Diagram, DiagramKind, LayoutDirection, LayoutO
 
 use crate::ports::{
     AppError, DiagramExporter, DiagramImporter, DiagramUseCases, DocumentStore, ExportFormat,
-    ImportFormat, ImportIssue, ImportReport, ImportedDiagram, MarkdownCodec, OpenedDocument,
-    SavedDocument, SavedExport,
+    ExportOptions, ImportFormat, ImportIssue, ImportReport, ImportedDiagram, MarkdownCodec,
+    OpenedDocument, SavedDocument, SavedExport,
 };
 
 /// Use-case interactor. It orchestrates domain validation and the driven
@@ -110,6 +110,28 @@ impl DiagramUseCases for DiagramService {
     fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
         self.ensure_valid(diagram)?;
         self.exporter.export_bytes(diagram, format)
+    }
+
+    fn export_bytes_with(
+        &self,
+        diagram: &Diagram,
+        format: ExportFormat,
+        options: &ExportOptions,
+    ) -> Result<Vec<u8>, AppError> {
+        self.ensure_valid(diagram)?;
+        self.exporter.export_bytes_with(diagram, format, options)
+    }
+
+    fn save_export_with(
+        &self,
+        location: &str,
+        diagram: &Diagram,
+        format: ExportFormat,
+        options: &ExportOptions,
+    ) -> Result<String, AppError> {
+        let bytes = self.export_bytes_with(diagram, format, options)?;
+        self.store.write_bytes(location, &bytes)?;
+        Ok(location.to_owned())
     }
 
     fn save_export(

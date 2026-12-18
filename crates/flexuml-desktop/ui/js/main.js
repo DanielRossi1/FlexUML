@@ -3,22 +3,19 @@
 // delegated to the backend through the bridge (Tauri commands or mock).
 
 import { applyIcons, icon, escapeHtml as esc } from "./icons.js";
+import { livePathFor } from "./live-document.js";
 import { welcomeThumb } from "./thumbs.js";
 import {
   BACK_LAYER_KINDS, isLifeline, isMessage, elementById, selectionRect,
   anchorPoint, diagramBounds, elementFrontMarkup, elementBackMarkup,
   relationshipMarkup, relationshipLabelMarkup, sequenceLayout, paletteGlyph,
-  relationshipGlyph, lifelineHeaderHeight, relationshipPolyline,
+  effectiveElementColor, effectiveRelationshipColor, effectiveLineWeight,
+  relationshipGlyph, lifelineHeaderHeight, relationshipPolyline, noteLines,
 } from "./shapes.js";
 import {
   api, runtime, chooseOpenPath, chooseImportPath, chooseSavePath, copyToClipboard, fileNameOf,
-  baseNameOf, onMcpRequest,
+  baseNameOf, onMcpRequest, appVersion,
 } from "./bridge.js";
-import {
-  DEFAULT_LAYOUT_OPTIONS, checkLayout, findFreePosition, isBlockingIssue, isExemptElement,
-  relationshipLabelAnchors,
-  rerouteAttached, routeRelationship, semanticErrors,
-} from "./layout.js";
 
 // ---------------------------------------------------------------------------
 // DOM references & state
@@ -34,6 +31,8 @@ const els = {
   recentList: $("#recent-list"),
   welcomeOpen: $("#welcome-open"),
   welcomeTheme: $("#welcome-theme"),
+  welcomeProfile: $("#welcome-profile"),
+  settingsProfile: $("#settings-profile"),
   btnHome: $("#btn-home"),
   btnNew: $("#btn-new"),
   btnOpen: $("#btn-open"),
@@ -140,8 +139,11 @@ const S = {
   interaction: null,
   lastPointerWorld: null,
   warnings: { items: [], elements: new Set(), relationships: new Set(), blocking: 0 },
-  // Persisted per device (localStorage `flexuml.settings`), loaded at boot.
+  // Relationship label anchors chosen by the backend (id -> point), refreshed with the warnings.
+  labelAnchors: new Map(),
+  // View of the persisted editor settings (see `S.store`), loaded at boot.
   settings: { smartLayout: true, countCrossingsAsErrors: false },
+  store: null,
 };
 
 const WARNING_LABELS = {
@@ -154,6 +156,109 @@ const WARNING_LABELS = {
 };
 
 const SETTINGS_KEY = "flexuml.settings";
+const THEME_KEY = "flexuml.theme";
+const RECENT_KEY = "flexuml.recent";
+const MAX_RECENTS = 6;
+
+// Everything that must survive a restart lives in `settings.json` in the app
+// config folder (Tauri) and is mirrored here; the browser mock keeps it in localStorage.
+function defaultStore() {
+  return {
+    profile: { author: "", organization: "", project: "" },
+    export: { format: "svg", scale: 2, folder: "" },
+    palette: "", theme: "", layoutDirection: "",
+    smartLayout: true, countCrossingsAsErrors: false,
+    panels: {}, recents: [],
+  };
+}
+
+function mergeStore(remote) {
+  const base = defaultStore();
+  const r = remote && typeof remote === "object" ? remote : {};
+  const text = (value) => (typeof value === "string" ? value : "");
+  return {
+    ...base,
+    profile: {
+      author: text(r.profile?.author), organization: text(r.profile?.organization), project: text(r.profile?.project),
+    },
+    export: {
+      format: ["mermaid", "plantuml", "svg", "png"].includes(r.export?.format) ? r.export.format : base.export.format,
+      scale: Number.isFinite(r.export?.scale) && r.export.scale > 0 ? r.export.scale : base.export.scale,
+      folder: text(r.export?.folder),
+    },
+    palette: text(r.palette),
+    theme: r.theme === "dark" || r.theme === "light" ? r.theme : "",
+    layoutDirection: r.layoutDirection === "TB" || r.layoutDirection === "LR" ? r.layoutDirection : "",
+    smartLayout: r.smartLayout !== false,
+    countCrossingsAsErrors: r.countCrossingsAsErrors === true,
+    panels: r.panels && typeof r.panels === "object" ? { ...r.panels } : {},
+    recents: Array.isArray(r.recents) ? r.recents.filter((item) => item && item.path).slice(0, MAX_RECENTS) : [],
+  };
+}
+
+let storeTimer = null;
+// False until settings.json has been read: defaults must never overwrite a file that failed to load.
+let storeLoaded = false;
+
+function persistStore() {
+  if (!storeLoaded) return;
+  clearTimeout(storeTimer);
+  storeTimer = setTimeout(flushStore, 250);
+}
+
+function flushStore() {
+  clearTimeout(storeTimer);
+  storeTimer = null;
+  if (!storeLoaded) return Promise.resolve(false);
+  return api.settingsSave(S.store).then(() => true, () => false);
+}
+
+function readLocal(key) {
+  try { return JSON.parse(localStorage.getItem(key) || "null"); } catch { return null; }
+}
+
+// One-time move of the old per-device localStorage values into the settings file.
+function migrateLocalStorage(store, remote) {
+  let moved = false;
+  const oldRecents = readLocal(RECENT_KEY);
+  if (!store.recents.length && Array.isArray(oldRecents)) {
+    store.recents = oldRecents.filter((item) => item && item.path).slice(0, MAX_RECENTS);
+    moved = true;
+  }
+  // Only a settings file that never had a theme key takes the legacy value: an explicit "" means "follow system".
+  const oldTheme = localStorage.getItem(THEME_KEY);
+  if (!("theme" in remote) && !store.theme && (oldTheme === "dark" || oldTheme === "light")) {
+    store.theme = oldTheme;
+    moved = true;
+  }
+  const oldSettings = readLocal(SETTINGS_KEY);
+  if (oldSettings && typeof oldSettings === "object") {
+    store.smartLayout = oldSettings.smartLayout !== false;
+    store.countCrossingsAsErrors = oldSettings.countCrossingsAsErrors === true;
+    moved = true;
+  }
+  if (moved) {
+    flushStore().then((saved) => {
+      if (!saved) return;
+      for (const key of [RECENT_KEY, SETTINGS_KEY]) localStorage.removeItem(key);
+    });
+  }
+}
+
+async function loadStore() {
+  let remote = {};
+  try {
+    remote = await api.settingsGet();
+    storeLoaded = true;
+  } catch {
+    remote = {};
+    storeLoaded = false;
+  }
+  if (remote === null || typeof remote !== "object") remote = {};
+  S.store = mergeStore(remote);
+  migrateLocalStorage(S.store, remote);
+  S.settings = { smartLayout: S.store.smartLayout, countCrossingsAsErrors: S.store.countCrossingsAsErrors };
+}
 
 const PRESET_COLORS = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#ef4444", "#64748b"];
 
@@ -182,6 +287,19 @@ function currentSpec() {
   return S.diagram ? S.kindMap[S.diagram.kind] : null;
 }
 
+const META_TEXT_FIELDS = [
+  ["subtitle", "Subtitle"], ["project", "Project"], ["author", "Author"], ["organization", "Organization"],
+  ["version", "Version"], ["status", "Status"], ["date", "Date"],
+];
+
+// Front matter metadata and export decoration switches (frame, title, title block).
+function normalizeMeta(meta) {
+  const m = meta && typeof meta === "object" ? meta : {};
+  const out = { frame: m.frame !== false, showTitle: m.showTitle !== false, titleBlock: m.titleBlock !== false };
+  for (const [key] of META_TEXT_FIELDS) out[key] = String(m[key] ?? "");
+  return out;
+}
+
 function normalizeDiagram(d) {
   const out = d && typeof d === "object" ? d : {};
   return {
@@ -189,11 +307,13 @@ function normalizeDiagram(d) {
     title: String(out.title ?? ""),
     kind: String(out.kind || ""),
     description: String(out.description ?? ""),
+    meta: normalizeMeta(out.meta),
     elements: Array.isArray(out.elements)
       ? out.elements.map((el) => ({
           id: String(el.id),
           kind: String(el.kind),
           name: String(el.name ?? ""),
+          text: String(el.text ?? ""),
           x: Number(el.x) || 0,
           y: Number(el.y) || 0,
           width: Number(el.width) || 10,
@@ -204,6 +324,7 @@ function normalizeDiagram(d) {
           color: el.color != null && String(el.color).trim() !== "" ? String(el.color) : null,
           parent: el.parent != null && String(el.parent).trim() !== "" ? String(el.parent) : null,
           locked: el.locked === true,
+          isAbstract: el.isAbstract === true,
           props: el.props && typeof el.props === "object" ? { ...el.props } : {},
         }))
       : [],
@@ -223,6 +344,8 @@ function normalizeDiagram(d) {
                 .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
                 .map((p) => ({ x: Number(p.x), y: Number(p.y) }))
             : [],
+          color: rel.color != null && String(rel.color).trim() !== "" ? String(rel.color) : null,
+          lineWeight: rel.lineWeight != null && String(rel.lineWeight).trim() !== "" ? String(rel.lineWeight) : null,
           props: rel.props && typeof rel.props === "object" ? { ...rel.props } : {},
         }))
       : [],
@@ -242,60 +365,59 @@ function issueKey(issue) {
   return `${issue.kind}|${[...issue.elements].sort().join(",")}|${[...issue.relationships].sort().join(",")}`;
 }
 
-// Layout issues that involve at least one of the moved element ids.
-// With smart routing on, only node spacing blocks a move: arrows are re-routed
-// when the move is dropped (see rerouteAfterMove). With it off nothing blocks.
-function guardIssues(ids) {
-  if (!S.diagram || !smartLayoutOn()) return [];
-  const moved = new Set(ids);
-  return checkLayout(S.diagram, layoutOptions()).filter((issue) =>
-    (issue.kind === "node_overlap" || issue.kind === "node_too_close")
-    && issue.elements.some((id) => moved.has(id)));
-}
+// Layout checks and routing run in the backend only. While a move is dragged
+// the elements follow the pointer and the arrows are drawn from their stored
+// route; when the move ends the backend re-routes the attached arrows and
+// reports node spacing conflicts (see settleGeometryChange).
 
-function guardKeySet(ids) {
-  return new Set(guardIssues(ids).map(issueKey));
-}
-
-// New violations introduced by a move (issues already present before the move are tolerated).
-function newGuardConflicts(ids, baseline) {
-  return guardIssues(ids).filter((issue) => !baseline.has(issueKey(issue)));
-}
-
-function captureGeometry(ids) {
-  const map = new Map();
-  for (const id of ids) {
-    const el = elementById(S.diagram, id);
-    if (el) map.set(id, { x: el.x, y: el.y, width: el.width, height: el.height });
-  }
-  return map;
-}
-
-function applyGeometry(map) {
-  for (const [id, geom] of map) {
-    const el = elementById(S.diagram, id);
-    if (!el) continue;
-    el.x = geom.x;
-    el.y = geom.y;
-    el.width = geom.width;
-    el.height = geom.height;
+// Keys of the node spacing conflicts that already involve `ids` (baseline of a move).
+async function conflictKeys(ids) {
+  if (!S.diagram || !smartLayoutOn()) return new Set();
+  try {
+    const result = await api.settleMove(S.diagram, ids, false, layoutOptions());
+    return new Set(result.conflicts.map(issueKey));
+  } catch {
+    return new Set();
   }
 }
 
-// Keeps the interaction on the last valid geometry unless the move is bypassed with Alt.
-function applyGuardedGeometry(it, ids, bypass) {
-  if (bypass) {
-    it.blocked = false;
-    it.lastGood = captureGeometry(ids);
-    return;
+// Finishes a move, resize or nudge of `ids`. With smart routing on, the backend
+// re-routes the attached arrows and reports node spacing conflicts; a move that
+// introduces new conflicts is undone unless `bypass` (Alt) is set.
+async function settleGeometryChange(ids, { baseline, snapshot, bypass }) {
+  const diagram = S.diagram;
+  if (!diagram) return;
+  let settled = null;
+  if (smartLayoutOn()) {
+    try {
+      settled = await api.settleMove(diagram, ids, true, layoutOptions());
+    } catch (error) {
+      toast(String(error), "error");
+    }
   }
-  if (newGuardConflicts(ids, it.baseline).length) {
-    applyGeometry(it.lastGood);
-    it.blocked = true;
-    return;
+  const known = settled ? await baseline : new Set();
+  if (S.diagram !== diagram) return; // replaced meanwhile (undo, open, MCP)
+  if (settled) {
+    const fresh = settled.conflicts.filter((issue) => !known.has(issueKey(issue)));
+    if (fresh.length && !bypass) {
+      S.diagram = normalizeDiagram(JSON.parse(snapshot));
+      if (S.undo[S.undo.length - 1] === snapshot) S.undo.pop();
+      updateUndoButtons();
+      ensureValidSelection();
+      renderInspector();
+      renderCanvas();
+      toast("Move blocked by the layout guardrails (hold Alt to bypass)", "error");
+      return;
+    }
+    const routed = new Map(settled.diagram.relationships.map((rel) => [rel.id, rel.waypoints]));
+    for (const rel of diagram.relationships) {
+      const waypoints = routed.get(rel.id);
+      if (waypoints) rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+    }
   }
-  it.blocked = false;
-  it.lastGood = captureGeometry(ids);
+  markDirty();
+  scheduleMdRefresh();
+  renderCanvas();
 }
 
 function childIdsOf(id) {
@@ -315,6 +437,16 @@ function issueDisplay(issue) {
       return { dataKind: "overlap", label: "Label overlap" };
     case "label_over_node":
       return { dataKind: "overlap", label: "Label over node" };
+    case "label_over_own_endpoint":
+      return { dataKind: "overlap", label: "Label over endpoint" };
+    case "label_over_title":
+      return { dataKind: "overlap", label: "Label over title" };
+    case "edge_over_text":
+      return { dataKind: "overlap", label: "Line over text" };
+    case "container_too_small":
+      return { dataKind: "overlap", label: "Container too small" };
+    case "container_too_loose":
+      return { dataKind: "margin", label: "Container too large" };
     case "text_truncated":
       return { dataKind: "margin", label: "Truncated text" };
     case "isolated_element":
@@ -324,37 +456,38 @@ function issueDisplay(issue) {
   }
 }
 
-function collectWarnings() {
+// Warning items for the panel from a backend analysis (see `analyze_layout`).
+function warningItems(analysis) {
   const items = [];
-  if (!S.diagram) return items;
-  const options = layoutOptions();
-  for (const issue of checkLayout(S.diagram, options)) {
+  for (const issue of analysis.issues) {
     const display = issueDisplay(issue);
     items.push({
       dataKind: display.dataKind,
       label: display.label,
-      blocking: isBlockingIssue(issue, options),
+      blocking: issue.blocking,
       message: issue.message,
       elements: issue.elements,
       relationships: issue.relationships,
     });
   }
-  for (const error of semanticErrors(S.diagram)) {
-    const relMatch = error.match(/\(([^()]+)\)\.?$/);
-    const isLinkError = /does not exist/.test(error);
+  for (const error of analysis.errors) {
     items.push({
-      dataKind: isLinkError ? "missing-link" : "invalid",
+      dataKind: error.missingLink ? "missing-link" : "invalid",
       blocking: true,
-      message: error,
-      elements: [],
-      relationships: isLinkError && relMatch ? [relMatch[1]] : [],
+      message: error.message,
+      elements: error.elements,
+      relationships: error.relationships,
     });
   }
   return items;
 }
 
-function refreshWarnings() {
-  const items = collectWarnings();
+const WARNING_DEBOUNCE_MS = 120;
+let warningTimer = null;
+let warningToken = 0;
+let lastAnalysisError = "";
+
+function setWarnings(items, labelAnchors) {
   const elements = new Set();
   const relationships = new Set();
   for (const item of items) {
@@ -365,8 +498,39 @@ function refreshWarnings() {
   }
   const blocking = items.filter((item) => item.blocking).length;
   S.warnings = { items, elements, relationships, blocking };
+  S.labelAnchors = labelAnchors;
   renderWarnings();
   requestRender();
+}
+
+// Recomputes the warnings and the label anchors in the backend after a short
+// debounce, so a burst of edits costs one round trip.
+function refreshWarnings() {
+  clearTimeout(warningTimer);
+  if (!S.diagram) {
+    warningToken += 1;
+    setWarnings([], new Map());
+    return;
+  }
+  warningTimer = setTimeout(runAnalysis, WARNING_DEBOUNCE_MS);
+}
+
+async function runAnalysis() {
+  const diagram = S.diagram;
+  if (!diagram) return;
+  const token = ++warningToken;
+  let analysis;
+  try {
+    analysis = await api.analyzeLayout(diagram, layoutOptions());
+  } catch (error) {
+    // Report a failure once, not on every edit.
+    if (token === warningToken && lastAnalysisError !== String(error)) toast(String(error), "error");
+    lastAnalysisError = String(error);
+    return;
+  }
+  lastAnalysisError = "";
+  if (token !== warningToken || S.diagram !== diagram) return; // a newer analysis is on its way
+  setWarnings(warningItems(analysis), new Map(Object.entries(analysis.labelAnchors)));
 }
 
 function renderWarnings() {
@@ -462,7 +626,7 @@ async function runAutoLayout() {
   renderCanvas();
   fitView();
   scheduleMdRefresh();
-  const issues = S.warnings.items.filter((item) => item.dataKind !== "isolated").length;
+  const issues = result.report.issues.filter((issue) => issue.kind !== "isolated_element").length;
   if (!result.changed) {
     toast("The diagram was already laid out", "info");
   } else if (issues) {
@@ -613,10 +777,12 @@ function showScreen(name) {
 // Theme
 // ---------------------------------------------------------------------------
 
-function applyTheme(theme) {
+function applyTheme(theme, persist = true) {
   const resolved = theme === "dark" ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", resolved);
-  localStorage.setItem("flexuml.theme", resolved);
+  if (!persist) return;
+  localStorage.setItem(THEME_KEY, resolved); // paint cache only; settings.json is authoritative
+  if (S.store && S.store.theme !== resolved) { S.store.theme = resolved; persistStore(); }
   for (const btn of [els.btnTheme, els.welcomeTheme]) {
     if (!btn) continue;
     btn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 18);
@@ -630,21 +796,17 @@ function toggleTheme() {
 }
 
 // ---------------------------------------------------------------------------
-// Settings (saved per device in localStorage)
+// Settings (saved in settings.json in the app config folder)
 // ---------------------------------------------------------------------------
 
 function loadSettings() {
-  let stored = {};
-  try { stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {}; } catch { stored = {}; }
-  S.settings = {
-    smartLayout: stored.smartLayout !== false,
-    countCrossingsAsErrors: stored.countCrossingsAsErrors === true,
-  };
   syncSettingsControls();
 }
 
 function saveSettings() {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(S.settings));
+  S.store.smartLayout = !!S.settings.smartLayout;
+  S.store.countCrossingsAsErrors = !!S.settings.countCrossingsAsErrors;
+  persistStore();
 }
 
 function syncSettingsControls() {
@@ -656,11 +818,26 @@ function smartLayoutOn() {
   return !!S.settings.smartLayout;
 }
 
+// Spacing margins use the backend defaults; only the crossing rule is a setting.
 function layoutOptions() {
-  return { ...DEFAULT_LAYOUT_OPTIONS, countCrossingsAsErrors: !!S.settings.countCrossingsAsErrors };
+  return { countCrossingsAsErrors: !!S.settings.countCrossingsAsErrors };
+}
+
+function rememberPanel(name, open) {
+  if (!S.store || !!S.store.panels[name] === open) return;
+  S.store.panels = { ...S.store.panels, [name]: open };
+  persistStore();
+}
+
+// Re-opens the side panel (settings or MCP) that was open at the last exit.
+function restorePanels() {
+  const panels = S.store.panels || {};
+  if (panels.settings) setSettingsPanelOpen(true);
+  else if (panels.mcp) setMcpPanelOpen(true);
 }
 
 function setSettingsPanelOpen(open) {
+  rememberPanel("settings", open);
   if (open) setMcpPanelOpen(false);
   els.settingsPanel.classList.toggle("hidden", !open);
   els.btnSettings.setAttribute("aria-expanded", open ? "true" : "false");
@@ -673,20 +850,31 @@ function onSettingChange(key, value) {
   refreshWarnings();
 }
 
-// Smart routing: re-routes the arrows attached to moved elements, plus any arrow
-// the move left violating a route rule. Callers push undo first, so the move and
-// its re-routing undo together.
-function rerouteAfterMove(ids) {
-  if (!S.diagram || !smartLayoutOn()) return;
-  rerouteAttached(S.diagram, ids, layoutOptions());
+// Asks the backend for the route of one relationship, optionally bent through
+// a dropped point. Resolves to the waypoints, or null when no route was found
+// (the caller then keeps the user's own points).
+async function requestRoute(rel, hint = null) {
+  if (!rel || !S.diagram) return null;
+  try {
+    const points = await api.routeRelationship(S.diagram, rel.id, hint, layoutOptions());
+    return points ? points.map((p) => ({ x: p.x, y: p.y })) : null;
+  } catch (error) {
+    toast(String(error), "error");
+    return null;
+  }
 }
 
-// Re-routes one relationship (optionally through a dropped point). Keeps the
-// user's own points when no route can be found.
-function routeOne(rel, hint = null) {
-  if (!rel || !S.diagram) return;
-  const points = routeRelationship(S.diagram, rel.id, hint, layoutOptions());
-  if (points) rel.waypoints = points;
+// Routes a relationship in the background and applies the result unless the
+// diagram was replaced (undo, open) or the relationship removed meanwhile.
+async function routeInBackground(rel, hint = null) {
+  const diagram = S.diagram;
+  const points = await requestRoute(rel, hint);
+  if (!points || S.diagram !== diagram || !diagram.relationships.includes(rel)) return;
+  rel.waypoints = points;
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
 }
 
 // ---------------------------------------------------------------------------
@@ -768,17 +956,14 @@ function renderWelcome() {
     </article>`).join("");
 }
 
-const RECENT_KEY = "flexuml.recent";
-
 function readRecents() {
-  try {
-    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
-    return Array.isArray(list) ? list.filter((item) => item && item.path) : [];
-  } catch { return []; }
+  return (S.store?.recents || []).filter((item) => item && item.path);
 }
 
 function writeRecents(list) {
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
+  if (!S.store) return;
+  S.store.recents = list.slice(0, MAX_RECENTS);
+  persistStore();
 }
 
 function rememberRecent() {
@@ -902,6 +1087,7 @@ function showMdError(message) {
 
 function loadIntoEditor({ diagram, markdown, path = null, dirty = false, modifiedMs = null }) {
   S.diagram = normalizeDiagram(diagram);
+  S.labelAnchors = new Map();
   S.lastMarkdown = markdown || "";
   S.filePath = path;
   S.dirty = dirty;
@@ -1295,17 +1481,36 @@ function renderCanvas() {
     selected: S.selection,
     defaultLabels: defaultLabelsMap(),
     sequenceLayout: seqLayout,
+    diagram,
   };
   const back = diagram.elements
     .filter((el) => BACK_LAYER_KINDS.has(el.kind) || isLifeline(el))
     .sort((a, b) => (b.width * b.height) - (a.width * a.height));
+  // Containers (elements holding children) sit under the edges, outer first,
+  // so their opaque fill never hides routes drawn inside them.
+  const parentIds = new Set(diagram.elements.map((el) => el.parent).filter(Boolean));
+  const depthOf = (el) => {
+    let depth = 0;
+    let parent = el.parent;
+    while (parent && depth <= diagram.elements.length) {
+      depth += 1;
+      parent = diagram.elements.find((other) => other.id === parent)?.parent;
+    }
+    return depth;
+  };
   const front = diagram.elements.filter((el) => !BACK_LAYER_KINDS.has(el.kind));
-  const labelAnchors = relationshipLabelAnchors(diagram);
+  const containers = front.filter((el) => parentIds.has(el.id))
+    .map((el, index) => ({ el, index, depth: depthOf(el) }))
+    .sort((a, b) => a.depth - b.depth || a.index - b.index)
+    .map((entry) => entry.el);
+  const leaves = front.filter((el) => !parentIds.has(el.id));
+  const labelAnchors = S.labelAnchors;
   const edgeCtx = { ...ctx, skipLabels: true, labelAnchors };
   let markup = SVG_DEFS;
   markup += `<g class="layer-back">${back.map((el) => decorateNodeMarkup(el, elementBackMarkup(el, ctx))).join("")}</g>`;
+  markup += `<g class="layer-containers">${containers.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
   markup += `<g class="layer-edges">${diagram.relationships.map((rel) => decorateEdgeMarkup(rel, relationshipMarkup(rel, diagram, edgeCtx))).join("")}</g>`;
-  markup += `<g class="layer-nodes">${front.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
+  markup += `<g class="layer-nodes">${leaves.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
   markup += `<g class="layer-labels">${diagram.relationships.map((rel) => relationshipLabelMarkup(rel, diagram, { ...ctx, labelAnchors })).join("")}</g>`;
   markup += `<g class="layer-marks">${lockBadgesMarkup()}</g>`;
   markup += selectionOverlayMarkup();
@@ -1358,8 +1563,7 @@ function selectionOverlayMarkup() {
     if (el) {
       const r = selectionRect(el);
       const p = 4 / zoom;
-      const blocked = !!(S.interaction && S.interaction.blocked);
-      out += `<rect class="sel-outline${blocked ? " is-blocked" : ""}" x="${r.x - p}" y="${r.y - p}" width="${r.w + 2 * p}" height="${r.h + 2 * p}" rx="8"/>`;
+      out += `<rect class="sel-outline" x="${r.x - p}" y="${r.y - p}" width="${r.w + 2 * p}" height="${r.h + 2 * p}" rx="8"/>`;
       if (!isLifeline(el) && !el.locked) {
         const hs = 4.2 / zoom;
         const handles = [
@@ -1547,7 +1751,7 @@ function updateInspectorGeometry(el) {
   set("f-h", el.height);
 }
 
-function addElement(kind, drop = null, { bypassGuard = false } = {}) {
+async function addElement(kind, drop = null, { bypassGuard = false } = {}) {
   if (!S.diagram) return null;
   const spec = currentSpec();
   const es = S.elementSpecs[kind];
@@ -1600,12 +1804,20 @@ function addElement(kind, drop = null, { bypassGuard = false } = {}) {
     }
   }
   // Free placement: new nodes never land on top of existing ones (Alt bypasses).
-  const autoPlace = !bypassGuard && !parent && !isExemptElement({ kind, parent })
+  // The backend keeps background layers and ports where they were dropped.
+  const autoPlace = !bypassGuard && !parent
     && S.diagram.kind !== "sequence" && S.diagram.kind !== "timing";
   if (autoPlace) {
-    const free = findFreePosition(S.diagram, es.width, es.height, Math.round(x), Math.round(y), DEFAULT_LAYOUT_OPTIONS);
-    x = free.x;
-    y = free.y;
+    try {
+      const free = await api.findFreePosition(
+        S.diagram, kind, es.width, es.height, Math.round(x), Math.round(y), layoutOptions(),
+      );
+      x = free.x;
+      y = free.y;
+    } catch (error) {
+      toast(String(error), "error");
+    }
+    if (!S.diagram) return null;
   }
   pushUndo();
   const existing = new Set(S.diagram.elements.map((el) => el.id));
@@ -1654,7 +1866,7 @@ function createRelationship(kind, fromId, toId) {
     stereotype: null, order, waypoints: [], props: {},
   };
   S.diagram.relationships.push(rel);
-  if (smartLayoutOn()) routeOne(rel);
+  if (smartLayoutOn()) routeInBackground(rel);
   S.connectMode = null;
   S.connectPointer = null;
   S.hoverTargetId = null;
@@ -1727,7 +1939,7 @@ function duplicateSelected() {
   scheduleMdRefresh();
 }
 
-function nudgeSelected(event) {
+async function nudgeSelected(event) {
   if (!S.diagram || S.selection.type !== "element") return;
   const el = elementById(S.diagram, S.selection.id);
   if (!el) return;
@@ -1745,23 +1957,18 @@ function nudgeSelected(event) {
   }
   const ids = [el.id, ...childIdsOf(el.id).filter((childId) => !elementById(S.diagram, childId)?.locked)];
   const snapshot = snapshotDiagram();
-  const before = captureGeometry(ids);
-  const baseline = guardKeySet(ids);
+  const baseline = conflictKeys(ids);
+  const bypass = event.altKey;
   for (const id of ids) {
     const moved = elementById(S.diagram, id);
     if (moved) { moved.x += dx; moved.y += dy; }
   }
-  if (!event.altKey && newGuardConflicts(ids, baseline).length) {
-    applyGeometry(before);
-    toast("Move blocked by the layout guardrails (hold Alt to bypass)", "error");
-    return;
-  }
-  rerouteAfterMove(ids);
   pushUndo(snapshot);
   markDirty();
   renderCanvas();
   updateInspectorGeometry(el);
   scheduleMdRefresh();
+  await settleGeometryChange(ids, { baseline, snapshot, bypass });
 }
 
 function undo() {
@@ -1878,9 +2085,11 @@ function waypointHandlesMarkup() {
 }
 
 // Smart routing recomputes the route; without it the bends are simply cleared.
-function resetRelationshipRoute(rel) {
+async function resetRelationshipRoute(rel) {
   if (!rel || !canEditWaypoints(rel)) return;
-  const routed = smartLayoutOn() ? routeRelationship(S.diagram, rel.id, null, layoutOptions()) : null;
+  const diagram = S.diagram;
+  const routed = smartLayoutOn() ? await requestRoute(rel) : null;
+  if (S.diagram !== diagram || !diagram.relationships.includes(rel)) return;
   if (!routed && !rel.waypoints.length) return;
   pushUndo();
   rel.waypoints = routed || [];
@@ -1977,9 +2186,8 @@ function onCanvasPointerDown(event) {
       startWorld: world,
       orig: { x: el.x, y: el.y, w: el.width, h: el.height },
       snapshot: snapshotDiagram(),
-      baseline: guardKeySet([el.id]),
-      lastGood: captureGeometry([el.id]),
-      blocked: false,
+      baseline: null,
+      bypass: false,
       changed: false,
     };
     return;
@@ -2003,9 +2211,8 @@ function onCanvasPointerDown(event) {
       type: "drag", id, startWorld: world,
       snapshot: snapshotDiagram(), origins, changed: false,
       ids,
-      baseline: guardKeySet(ids),
-      lastGood: captureGeometry(ids),
-      blocked: false,
+      baseline: null,
+      bypass: false,
     };
     return;
   }
@@ -2057,6 +2264,7 @@ function onWindowPointerMove(event) {
     const dy = world.y - it.startWorld.y;
     if (!it.changed) {
       if (Math.hypot(dx, dy) * S.view.zoom < 2.5) return;
+      it.baseline = conflictKeys(it.ids); // spacing conflicts before the first move
       pushUndo(it.snapshot);
       it.changed = true;
     }
@@ -2066,7 +2274,7 @@ function onWindowPointerMove(event) {
       el.x = Math.round(origin.x + dx);
       el.y = Math.round(origin.y + dy);
     }
-    applyGuardedGeometry(it, it.ids, event.altKey);
+    it.bypass = event.altKey;
     const primary = elementById(S.diagram, it.id);
     if (primary) updateInspectorGeometry(primary);
     requestRender();
@@ -2079,6 +2287,7 @@ function onWindowPointerMove(event) {
     const dy = world.y - it.startWorld.y;
     if (!it.changed) {
       if (Math.hypot(dx, dy) * S.view.zoom < 1.5) return;
+      it.baseline = conflictKeys([it.id]);
       pushUndo(it.snapshot);
       it.changed = true;
     }
@@ -2095,7 +2304,7 @@ function onWindowPointerMove(event) {
     el.y = Math.round(y);
     el.width = Math.max(8, Math.round(w));
     el.height = Math.max(8, Math.round(h));
-    applyGuardedGeometry(it, [el.id], event.altKey);
+    it.bypass = event.altKey;
     updateInspectorGeometry(el);
     requestRender();
     return;
@@ -2126,7 +2335,7 @@ function onWindowPointerMove(event) {
   }
 }
 
-function onWindowPointerUp() {
+function onWindowPointerUp(event) {
   const it = S.interaction;
   if (!it) return;
   S.interaction = null;
@@ -2137,10 +2346,10 @@ function onWindowPointerUp() {
   }
   if (it.type === "drag" || it.type === "resize") {
     if (it.changed) {
-      rerouteAfterMove(it.type === "drag" ? it.ids : [it.id]);
-      markDirty();
-      scheduleMdRefresh();
-      renderCanvas();
+      const ids = it.type === "drag" ? it.ids : [it.id];
+      const bypass = !!(it.bypass || (event && event.altKey));
+      settleGeometryChange(ids, { baseline: it.baseline, snapshot: it.snapshot, bypass })
+        .catch((error) => toast(String(error), "error"));
     }
     return;
   }
@@ -2148,10 +2357,11 @@ function onWindowPointerUp() {
     if (it.moved || it.inserted) {
       const rel = S.diagram.relationships.find((item) => item.id === it.relId);
       const wp = rel && rel.waypoints[it.index];
-      if (wp && smartLayoutOn()) routeOne(rel, { x: wp.x, y: wp.y });
       pushUndo(it.snapshot);
       markDirty();
       scheduleMdRefresh();
+      // The backend bends the route through the dropped point.
+      if (wp && smartLayoutOn()) routeInBackground(rel, { x: wp.x, y: wp.y });
     }
     renderCanvas();
     return;
@@ -2216,7 +2426,7 @@ function onCanvasDoubleClick(event) {
     selectElement(node.getAttribute("data-el-id"));
     setActiveTab("props");
     requestAnimationFrame(() => {
-      const input = document.getElementById("f-name");
+      const input = document.getElementById("f-text") || document.getElementById("f-name");
       if (input) { input.focus(); input.select(); }
     });
     return;
@@ -2455,6 +2665,8 @@ function renderDiagramInspector(panel) {
           <textarea id="f-description" class="textarea" rows="3" placeholder="Add a Markdown description of the diagram…">${esc(d.description || "")}</textarea>
         </div>
       </div>
+      ${documentInfoMarkup(d)}
+      ${paletteSectionMarkup()}
       <div class="summary-stats">
         <div class="summary-stat"><strong>${d.elements.length}</strong><span>elements</span></div>
         <div class="summary-stat"><strong>${d.relationships.length}</strong><span>relationships</span></div>
@@ -2482,14 +2694,97 @@ function renderDiagramInspector(panel) {
     </div>`;
   const desc = panel.querySelector("#f-description");
   bindLive(desc, (input) => { d.description = input.value; });
+  bindDocumentInfo(panel, d);
+  panel.querySelector("#btn-apply-palette")?.addEventListener("click", () => {
+    applyPaletteFromInspector(
+      panel.querySelector("#f-palette").value,
+      panel.querySelector("#f-palette-overwrite").checked,
+    );
+  });
   panel.querySelector("#btn-export-insp")?.addEventListener("click", () => openExportModal());
 }
 
-function colorPickerMarkup(current) {
+// Front matter metadata: shown in the title block of SVG/PNG exports.
+function documentInfoMarkup(d) {
+  const meta = d.meta || (d.meta = normalizeMeta(null));
+  const profile = S.store.profile;
+  const hints = { author: profile.author, organization: profile.organization, project: profile.project };
+  const fields = META_TEXT_FIELDS.map(([key, label]) => `
+        <div class="field" style="margin:0">
+          <label for="f-meta-${key}">${label}</label>
+          <input id="f-meta-${key}" class="input" data-meta="${key}" value="${esc(meta[key])}" placeholder="${esc(hints[key] ? `${hints[key]} (profile)` : key === "date" ? "export date" : "")}" />
+        </div>`).join("");
+  const toggles = [["frame", "Frame"], ["showTitle", "Title"], ["titleBlock", "Title block"]].map(([key, label]) =>
+    `<label class="check-row"><input type="checkbox" data-meta-flag="${key}" ${meta[key] ? "checked" : ""} /> ${label}</label>`).join("");
+  return `
+      <div class="summary-card">
+        <div class="sc-label">Document info</div>
+        <div class="sc-desc">Shown in the frame, title and title block of SVG and PNG exports. Empty fields use your profile.</div>
+        <div class="meta-grid">${fields}</div>
+        <div class="meta-flags">${toggles}</div>
+      </div>`;
+}
+
+function bindDocumentInfo(panel, d) {
+  panel.querySelectorAll("[data-meta]").forEach((input) => {
+    bindLive(input, (el) => { d.meta[el.dataset.meta] = el.value; });
+  });
+  panel.querySelectorAll("[data-meta-flag]").forEach((box) => {
+    bindLive(box, (el) => { d.meta[el.dataset.metaFlag] = el.checked; }, { event: "change", coalesce: false });
+  });
+}
+
+function paletteSectionMarkup() {
+  const palettes = S.catalog?.palettes || [];
+  if (!palettes.length) return "";
+  const options = palettes.map((p) => `<option value="${esc(p.id)}"${p.id === S.store.palette ? " selected" : ""}>${esc(p.label)}</option>`).join("");
+  const swatches = palettes.map((p) => `<div class="palette-row" title="${esc(p.label)}">${p.colors.map((c) => `<span class="color-dot inline" style="background:${c}"></span>`).join("")}</div>`).join("");
+  return `
+      <div class="summary-card">
+        <div class="sc-label">Palette</div>
+        <div class="field" style="margin:8px 0 0">
+          <select id="f-palette" class="select">${options}</select>
+        </div>
+        <div class="palette-previews">${swatches}</div>
+        <label class="check-row"><input type="checkbox" id="f-palette-overwrite" /> Replace colors already set</label>
+        <span class="hint">Colors the top-level containers; their content and arrows inherit. Colors you pick always win.</span>
+        <div class="insp-actions"><button class="btn btn-outline btn-small" id="btn-apply-palette">Apply palette</button></div>
+      </div>`;
+}
+
+async function applyPaletteFromInspector(paletteId, overwrite) {
+  if (!S.diagram) return;
+  if (S.store.palette !== paletteId) { S.store.palette = paletteId; persistStore(); }
+  const before = S.diagram;
+  let result;
+  try {
+    result = await api.applyPalette(before, paletteId, overwrite);
+  } catch (error) {
+    toast(String(error), "error");
+    return;
+  }
+  if (S.diagram !== before) return;
+  if (!result.assignments.length) {
+    toast("No element to color (colors already set are kept)", "info");
+    return;
+  }
+  pushUndo();
+  S.diagram = normalizeDiagram(result.diagram);
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+  toast(`Palette applied to ${result.assignments.length} element${result.assignments.length === 1 ? "" : "s"}`, "info");
+}
+
+function colorPickerMarkup(current, { label = "Accent color", inherited = null } = {}) {
   const value = current || "";
+  const hint = !value && inherited
+    ? `<span class="hint">Inherited: <span class="color-dot inline" style="background:${inherited}"></span> ${esc(inherited)}</span>`
+    : "";
   return `
     <div class="field">
-      <label>Accent color</label>
+      <label>${esc(label)}</label>${hint}
       <div class="color-row">
         <input type="color" class="color-swatch" id="f-color" value="${/^#[0-9a-fA-F]{6}$/.test(value) ? value : "#4f46e5"}" title="Pick color" />
         <div class="color-presets">
@@ -2542,7 +2837,8 @@ function renderElementInspector(panel, el) {
   const fields = [];
   if (!noName) {
     if (isNote) {
-      fields.push(`<div class="field"><label for="f-name">Note text</label><textarea id="f-name" class="textarea" rows="4" placeholder="Write a note…">${esc(el.name || "")}</textarea></div>`);
+      fields.push(`<div class="field"><label for="f-name">Name (identifier)</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="Note name" /></div>`);
+      fields.push(`<div class="field"><label for="f-text">Note text</label><textarea id="f-text" class="textarea" rows="5" placeholder="Write a note (several lines allowed)…">${esc(el.text || "")}</textarea><span class="hint">Shown in the note; when empty the name is shown. The note grows to fit the text.</span></div>`);
     } else {
       fields.push(`<div class="field"><label for="f-name">Name</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="${esc(isFragment ? "Guard (e.g. [payment succeeded])" : "Element name")}" /></div>`);
     }
@@ -2552,6 +2848,12 @@ function renderElementInspector(panel, el) {
     fields.push(`<div class="field"><label for="f-operator">Fragment operator</label>
       <select id="f-operator" class="select">${FRAGMENT_OPERATORS.map((o) => `<option value="${o}"${o === op ? " selected" : ""}>${o}</option>`).join("")}</select></div>`);
   }
+  if (showCompartments && el.kind !== "abstract_class") {
+    fields.push(`<label class="switch-row" for="f-abstract">
+      <span><strong>Abstract</strong><small>Draws the name in italic</small></span>
+      <input id="f-abstract" class="switch" type="checkbox"${el.isAbstract ? " checked" : ""} />
+    </label>`);
+  }
   if (showStereotype) {
     fields.push(`<div class="field"><label for="f-stereotype">Stereotype</label><input id="f-stereotype" class="input" type="text" value="${esc(el.stereotype || "")}" placeholder="e.g. «entity»" /></div>`);
   }
@@ -2560,7 +2862,7 @@ function renderElementInspector(panel, el) {
       <select id="f-parent" class="select">${laneOptions.map((lane) => `<option value="${esc(lane.id)}"${lane.id === el.parent ? " selected" : ""}>${esc(lane.name || lane.id)}</option>`).join("")}</select>
       <span class="hint">The lane determines the area where the state is drawn.</span></div>`);
   }
-  fields.push(colorPickerMarkup(el.color));
+  fields.push(colorPickerMarkup(el.color, { inherited: effectiveElementColor(S.diagram, { ...el, color: null }) }));
   fields.push(`<div class="field"><label for="f-props">Properties</label>
       <textarea id="f-props" class="textarea" rows="3" placeholder="key: value">${esc(propsTextareaValue(el.props))}</textarea>
       <span class="hint">One <code>key: value</code> per line.</span></div>`);
@@ -2638,6 +2940,21 @@ function renderElementInspector(panel, el) {
     renderCanvas();
     scheduleMdRefresh();
   });
+  bindLive(panel.querySelector("#f-text"), (input) => {
+    el.text = input.value;
+    // Grow (never shrink) the note so all the wrapped lines stay visible.
+    const needed = Math.ceil(20 + 16.5 * Math.max(1, noteLines(el, el.width).length));
+    if (!el.locked && needed > el.height) el.height = needed;
+  });
+  panel.querySelector("#f-abstract")?.addEventListener("change", (event) => {
+    pushUndo();
+    el.isAbstract = event.target.checked;
+    if (el.props) { delete el.props.abstract; delete el.props.isAbstract; }
+    markDirty();
+    renderInspector();
+    renderCanvas();
+    scheduleMdRefresh();
+  });
   bindLive(panel.querySelector("#f-props"), (input) => {
     el.props = propsFromText(input.value);
   });
@@ -2686,6 +3003,16 @@ function isBackElementKind(kind) {
   return BACK_LAYER_KINDS.has(kind) || kind === "timing_lifeline";
 }
 
+// Line weight select: automatic (thin inside one container, normal otherwise) or fixed.
+function lineWeightFieldMarkup(rel) {
+  const automatic = effectiveLineWeight(S.diagram, { ...rel, lineWeight: null });
+  const options = [["auto", `Auto (${automatic})`], ["thin", "Thin"], ["normal", "Normal"], ["bold", "Bold"]];
+  const current = rel.lineWeight || "auto";
+  return `<div class="field"><label for="f-rel-weight">Line weight</label>
+      <select id="f-rel-weight" class="select">${options.map(([value, label]) =>
+        `<option value="${value}"${value === current ? " selected" : ""}>${label}</option>`).join("")}</select></div>`;
+}
+
 function renderRelationshipInspector(panel, rel) {
   const rs = S.relSpecs[rel.kind] || {};
   const isMsg = rel.kind.startsWith("message_");
@@ -2723,6 +3050,11 @@ function renderRelationshipInspector(panel, rel) {
       <div class="field"><label for="f-rel-to">To</label><select id="f-rel-to" class="select">${toOptions}</select></div>
     </div>`);
   }
+  fields.push(colorPickerMarkup(rel.color, {
+    label: "Line color",
+    inherited: effectiveRelationshipColor(S.diagram, { ...rel, color: null }),
+  }));
+  fields.push(lineWeightFieldMarkup(rel));
   fields.push(`<div class="field"><label for="f-rel-props">Properties</label>
       <textarea id="f-rel-props" class="textarea" rows="3" placeholder="key: value">${esc(propsTextareaValue(rel.props))}</textarea>
       <span class="hint">One <code>key: value</code> per line.</span></div>`);
@@ -2758,6 +3090,10 @@ function renderRelationshipInspector(panel, rel) {
   bindLive(panel.querySelector("#f-rel-stereotype"), (input) => {
     rel.stereotype = input.value.trim() || null;
   });
+  bindColorControls(panel, (color) => { rel.color = color; });
+  bindLive(panel.querySelector("#f-rel-weight"), (select) => {
+    rel.lineWeight = select.value === "auto" ? null : select.value;
+  }, { event: "change", coalesce: false });
   bindLive(panel.querySelector("#f-rel-props"), (input) => {
     rel.props = propsFromText(input.value);
   });
@@ -2873,6 +3209,60 @@ function setActiveTab(tab, { refresh = true } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Profile and preferences dialog (saved in settings.json)
+// ---------------------------------------------------------------------------
+
+function openProfileModal() {
+  const store = S.store;
+  const palettes = S.catalog?.palettes || [];
+  const option = (value, label, current) => `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(label)}</option>`;
+  const modal = openModal(`
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+      <div class="modal-head">
+        <div>
+          <h2 id="profile-title">Profile and preferences</h2>
+          <p>Saved on this device. The profile fills empty title block fields in exports; it is never written into your files.</p>
+        </div>
+        <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="field"><label for="p-author">Author</label><input id="p-author" class="input" value="${esc(store.profile.author)}" /></div>
+        <div class="field"><label for="p-org">Organization</label><input id="p-org" class="input" value="${esc(store.profile.organization)}" /></div>
+        <div class="field"><label for="p-project">Project</label><input id="p-project" class="input" value="${esc(store.profile.project)}" /></div>
+        <div class="field-row">
+          <div class="field"><label for="p-theme">Theme</label>
+            <select id="p-theme" class="select">${option("", "Follow system", store.theme)}${option("light", "Light", store.theme)}${option("dark", "Dark", store.theme)}</select></div>
+          <div class="field"><label for="p-direction">Auto-layout direction</label>
+            <select id="p-direction" class="select">${option("LR", "Left to right", store.layoutDirection || "LR")}${option("TB", "Top to bottom", store.layoutDirection || "LR")}</select></div>
+        </div>
+        <div class="field"><label for="p-palette">Preferred palette</label>
+          <select id="p-palette" class="select">${option("", "None", store.palette)}${palettes.map((p) => option(p.id, p.label, store.palette)).join("")}</select></div>
+      </div>
+      <div class="modal-foot">
+        <span class="spacer"></span>
+        <button class="btn btn-ghost" data-modal-close>Cancel</button>
+        <button class="btn btn-primary" id="profile-save">Save</button>
+      </div>
+    </div>`);
+  const root = modal.backdrop;
+  const value = (id) => root.querySelector(id).value.trim();
+  root.querySelectorAll("[data-modal-close]").forEach((btn) => btn.addEventListener("click", () => modal.close()));
+  root.querySelector("#profile-save").addEventListener("click", () => {
+    store.profile = { author: value("#p-author"), organization: value("#p-org"), project: value("#p-project") };
+    store.palette = value("#p-palette");
+    store.layoutDirection = value("#p-direction");
+    els.layoutDirection.value = store.layoutDirection;
+    const theme = value("#p-theme");
+    if (theme) applyTheme(theme);
+    else { store.theme = ""; localStorage.removeItem(THEME_KEY); }
+    persistStore();
+    modal.close();
+    toast("Profile saved", "success");
+    if (S.screen === "editor") renderInspector();
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Export modal
 // ---------------------------------------------------------------------------
 
@@ -2896,9 +3286,25 @@ function base64ToText(base64) {
   return new TextDecoder().decode(bytes);
 }
 
+function joinPath(folder, name) {
+  if (!folder) return name;
+  const sep = folder.includes("\\") && !folder.includes("/") ? "\\" : "/";
+  return folder.endsWith(sep) ? `${folder}${name}` : `${folder}${sep}${name}`;
+}
+
+function dirNameOf(path) {
+  const text = String(path || "");
+  const index = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"));
+  return index > 0 ? text.slice(0, index) : "";
+}
+
 function openExportModal() {
   if (!S.diagram) return;
-  let format = "mermaid";
+  const prefs = S.store.export;
+  let format = prefs.format;
+  const meta = S.diagram.meta || normalizeMeta(null);
+  const decor = { frame: meta.frame, showTitle: meta.showTitle, titleBlock: meta.titleBlock };
+  const exportOptions = () => ({ ...decor, sourcePath: S.filePath || null, scale: Number(prefs.scale) || 2 });
   const modal = openModal(`
     <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="export-title">
       <div class="modal-head">
@@ -2910,10 +3316,15 @@ function openExportModal() {
       </div>
       <div class="modal-body">
         <div class="export-tabs" role="tablist">
-          <button class="export-tab active" data-format="mermaid">${icon("code", 15)}<span>Mermaid</span></button>
-          <button class="export-tab" data-format="plantuml">${icon("code", 15)}<span>PlantUML</span></button>
-          <button class="export-tab" data-format="svg">${icon("code", 15)}<span>SVG</span></button>
-          <button class="export-tab" data-format="png">${icon("code", 15)}<span>PNG</span></button>
+          ${["mermaid", "plantuml", "svg", "png"].map((id) => `<button class="export-tab${id === format ? " active" : ""}" data-format="${id}">${icon("code", 15)}<span>${{ mermaid: "Mermaid", plantuml: "PlantUML", svg: "SVG", png: "PNG" }[id]}</span></button>`).join("")}
+        </div>
+        <div class="export-decor${EXPORT_BYTE_FORMATS.has(format) ? "" : " hidden"}" id="export-decor">
+          <label class="check-row"><input type="checkbox" data-decor="frame" ${decor.frame ? "checked" : ""} /> Frame</label>
+          <label class="check-row"><input type="checkbox" data-decor="showTitle" ${decor.showTitle ? "checked" : ""} /> Title</label>
+          <label class="check-row"><input type="checkbox" data-decor="titleBlock" ${decor.titleBlock ? "checked" : ""} /> Title block</label>
+          <label class="check-row export-scale${format === "png" ? "" : " hidden"}" id="export-scale-row">Scale
+            <select class="select" id="export-scale">${[1, 2, 3, 4].map((n) => `<option value="${n}"${Number(prefs.scale) === n ? " selected" : ""}>${n}x</option>`).join("")}</select>
+          </label>
         </div>
         <pre class="export-preview" id="export-preview">Generating…</pre>
         <div class="export-image checker hidden" id="export-image"></div>
@@ -2949,7 +3360,7 @@ function openExportModal() {
     bytesInfo.classList.add("hidden");
     note.textContent = "Rendering…";
     try {
-      const bytes = await api.exportDiagramBytes(S.diagram, format);
+      const bytes = await api.exportDiagramBytes(S.diagram, format, exportOptions());
       if (request !== latestRequest) return;
       imageBox.innerHTML = `<img alt="${esc(S.diagram.title)} (${format.toUpperCase()})" src="data:${esc(bytes.mimeType)};base64,${bytes.base64}" />`;
       imageBox.classList.remove("hidden");
@@ -2976,7 +3387,7 @@ function openExportModal() {
     preview.textContent = "Generating…";
     note.textContent = "";
     try {
-      const text = await api.exportDiagram(S.diagram, format);
+      const text = await api.exportDiagram(S.diagram, format, exportOptions());
       if (request !== latestRequest) return;
       lastText = text;
       hasContent = true;
@@ -3004,9 +3415,26 @@ function openExportModal() {
   modal.backdrop.querySelectorAll("[data-format]").forEach((btn) => {
     btn.addEventListener("click", () => {
       format = btn.dataset.format;
+      prefs.format = format;
+      persistStore();
       modal.backdrop.querySelectorAll("[data-format]").forEach((b) => b.classList.toggle("active", b === btn));
+      syncDecorControls();
       load();
     });
+  });
+  const decorBox = modal.backdrop.querySelector("#export-decor");
+  const scaleRow = modal.backdrop.querySelector("#export-scale-row");
+  const syncDecorControls = () => {
+    decorBox.classList.toggle("hidden", !EXPORT_BYTE_FORMATS.has(format));
+    scaleRow.classList.toggle("hidden", format !== "png");
+  };
+  decorBox.querySelectorAll("[data-decor]").forEach((box) => {
+    box.addEventListener("change", () => { decor[box.dataset.decor] = box.checked; load(); });
+  });
+  decorBox.querySelector("#export-scale").addEventListener("change", (event) => {
+    prefs.scale = Number(event.target.value) || 2;
+    persistStore();
+    load();
   });
   modal.backdrop.querySelectorAll("[data-modal-close]").forEach((btn) => btn.addEventListener("click", () => modal.close()));
   modal.backdrop.querySelector("#export-copy").addEventListener("click", async () => {
@@ -3020,9 +3448,11 @@ function openExportModal() {
   modal.backdrop.querySelector("#export-save").addEventListener("click", async () => {
     if (!hasContent) { toast("Nothing to save", "error"); return; }
     try {
-      const path = await chooseSavePath(exportDefaultName(format), format);
+      const path = await chooseSavePath(joinPath(prefs.folder, exportDefaultName(format)), format);
       if (!path) return;
-      const saved = await api.saveExportFile(path, S.diagram, format);
+      const saved = await api.saveExportFile(path, S.diagram, format, exportOptions());
+      prefs.folder = dirNameOf(saved);
+      persistStore();
       toast(`Exported to ${fileNameOf(saved)}`, "success");
     } catch (error) {
       toast(String(error), "error");
@@ -3218,6 +3648,7 @@ async function loadMcpGuide() {
 }
 
 function setMcpPanelOpen(open) {
+  rememberPanel("mcp", open);
   if (open) setSettingsPanelOpen(false);
   els.mcpPanel.classList.toggle("hidden", !open);
   els.btnMcp.setAttribute("aria-expanded", open ? "true" : "false");
@@ -3276,6 +3707,14 @@ async function copyMcpText(text, label) {
 // MCP bridge: the embedded server reads and edits the open document here
 // ---------------------------------------------------------------------------
 
+// Heartbeat: the server treats the editor as detached when this stops (webview
+// reload or crash), so it never edits a stale copy.
+// It runs for as long as the window is alive, welcome screen included, so MCP
+// tools can open a document in an editor that has no diagram yet.
+setInterval(() => {
+  api.mcpAttach().catch(() => {});
+}, 5000);
+
 // Response of the `get_document` action: LiveDocument { path, markdown, diagram }.
 async function currentLiveDocument() {
   if (!S.diagram) throw "No diagram is open in the editor";
@@ -3283,17 +3722,51 @@ async function currentLiveDocument() {
   return { path: S.filePath, markdown, diagram: S.diagram };
 }
 
-// Payload of the `apply_document` action: { path, markdown, diagram, dirty }.
+function incomingKind(payload) {
+  return payload.diagram?.kind;
+}
+
+// Payload of the `apply_document` action: { path, markdown, diagram, dirty, open }.
 function applyLiveDocument(payload) {
-  if (!S.diagram) throw "No diagram is open in the editor";
+  const opensDocument = payload.open === true;
+  if (!S.diagram || (opensDocument && incomingKind(payload) !== S.diagram.kind)) {
+    // Welcome screen, or a new document of another kind: open it in the editor.
+    if (S.diagram && S.dirty) {
+      throw "The editor has unsaved changes: save or discard them before opening another document";
+    }
+    loadIntoEditor({
+      diagram: payload.diagram,
+      markdown: String(payload.markdown ?? ""),
+      path: payload.path ?? null,
+      dirty: Boolean(payload.dirty),
+    });
+    toast("Diagram opened through MCP", "info");
+    return;
+  }
   const incoming = normalizeDiagram(payload.diagram);
   if (!incoming.id) incoming.id = S.diagram.id;
   if (incoming.kind !== S.diagram.kind) {
     throw `Diagram type mismatch: the editor holds «${S.diagram.kind}», received «${incoming.kind}»`;
   }
-  pushUndo();
+  if (opensDocument) {
+    if (S.dirty) {
+      throw "The editor has unsaved changes: save or discard them before opening another document";
+    }
+    // A different document: the history of the old one must not be undone into it.
+    S.undo = [];
+    S.redo = [];
+    S.dirty = false;
+  } else {
+    pushUndo();
+  }
   S.diagram = incoming;
   S.lastMarkdown = String(payload.markdown ?? "");
+  const livePath = livePathFor(S.filePath, payload);
+  if (livePath !== S.filePath) {
+    S.filePath = livePath;
+    if (livePath) startWatch(livePath, null);
+    else stopWatch();
+  }
   ensureValidSelection();
   S.connectMode = null;
   S.connectPointer = null;
@@ -3369,6 +3842,12 @@ function wireEvents() {
   });
   els.welcomeOpen.addEventListener("click", () => openFileFlow());
   els.welcomeTheme.addEventListener("click", () => toggleTheme());
+  els.welcomeProfile.addEventListener("click", () => openProfileModal());
+  els.settingsProfile.addEventListener("click", () => openProfileModal());
+  els.layoutDirection.addEventListener("change", () => {
+    S.store.layoutDirection = els.layoutDirection.value;
+    persistStore();
+  });
 
   // Topbar
   els.btnHome.addEventListener("click", () => goHome());
@@ -3526,10 +4005,12 @@ function handleHashRoute() {
 }
 
 async function boot() {
+  await loadStore();
   loadSettings();
-  const storedTheme = localStorage.getItem("flexuml.theme");
+  // The local paint cache is only a fallback when settings.json could not be read.
+  const storedTheme = S.store.theme || (storeLoaded ? "" : localStorage.getItem(THEME_KEY));
   const preferred = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  applyTheme(storedTheme || preferred);
+  applyTheme(storedTheme || preferred, false);
   applyIcons(document);
   wireEvents();
 
@@ -3550,6 +4031,7 @@ async function boot() {
   els.statElements.textContent = String(S.catalog?.elementCount ?? Object.keys(S.elementSpecs).length);
   els.statRelationships.textContent = String(S.catalog?.relationshipCount ?? Object.keys(S.relSpecs).length);
 
+  if (S.store.layoutDirection) els.layoutDirection.value = S.store.layoutDirection;
   renderWelcome();
   renderRecent();
   updateUndoButtons();
@@ -3559,6 +4041,8 @@ async function boot() {
   applyIcons(document);
   refreshMcpStatus();
   onMcpRequest(handleMcpRequest).catch(() => {});
+  restorePanels();
+  window.addEventListener("beforeunload", () => { if (storeTimer) flushStore(); });
 
   // Debug / automation hooks (used by headless UI checks)
   window.__flexuml = {
@@ -3574,15 +4058,22 @@ async function boot() {
     openMcp: () => setMcpPanelOpen(true),
     openSettings: () => setSettingsPanelOpen(true),
     settings: () => ({ ...S.settings }),
+    store: () => S.store,
+    openProfile: () => openProfileModal(),
     exportBytes: (format) => api.exportDiagramBytes(S.diagram, format),
   };
 
-  if (!handleHashRoute() && runtime.isTauri) {
-    // Desktop: start from the welcome screen.
-  }
+  handleHashRoute();
   if (!runtime.isTauri) {
     document.documentElement.dataset.runtime = "mock";
   }
+  appVersion().then((version) => {
+    const pill = document.getElementById("app-version");
+    if (pill && version) {
+      pill.textContent = `v${version}`;
+      pill.hidden = false;
+    }
+  });
 }
 
 boot();

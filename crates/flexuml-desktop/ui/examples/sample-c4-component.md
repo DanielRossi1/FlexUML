@@ -22,7 +22,7 @@ elements:
   kind: c4_component
   name: Order Controller
   x: 90.0
-  y: 120.0
+  y: 210.0
   width: 230.0
   height: 120.0
   attributes:
@@ -31,7 +31,7 @@ elements:
   kind: c4_component
   name: Order Service
   x: 478.0
-  y: 120.0
+  y: 210.0
   width: 230.0
   height: 120.0
   attributes:
@@ -71,7 +71,7 @@ relationships:
   label: Invokes
   waypoints:
   - x: 399.0
-    y: 160.0
+    y: 244.0
   props:
     technology: in-process
 - id: u2
@@ -81,7 +81,7 @@ relationships:
   label: Persists via
   waypoints:
   - x: 801.0
-    y: 160.0
+    y: 225.0
   props:
     technology: interface
 - id: u3
@@ -91,7 +91,7 @@ relationships:
   label: Reads/writes
   waypoints:
   - x: 1196.5
-    y: 160.0
+    y: 154.0
   props:
     technology: SQL
 - id: u4
@@ -100,10 +100,8 @@ relationships:
   to: payment
   label: Authorizes
   waypoints:
-  - x: 877.0
-    y: 200.0
-  - x: 877.0
-    y: 340.0
+  - x: 801.0
+    y: 315.0
   props:
     technology: REST
 ```

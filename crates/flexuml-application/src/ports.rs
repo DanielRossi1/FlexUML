@@ -113,9 +113,44 @@ pub trait DocumentStore: Send + Sync {
     }
 }
 
+/// Title block fields used when a diagram does not set them itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileDefaults {
+    pub author: String,
+    pub organization: String,
+    pub project: String,
+}
+
+/// Per-export choices for the SVG/PNG decorations (UML frame, centred title,
+/// title block). Switches left at `None` follow the diagram front matter;
+/// `Some(false)` hides a decoration, `Some(true)` forces it on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExportOptions {
+    pub frame: Option<bool>,
+    pub title: Option<bool>,
+    pub title_block: Option<bool>,
+    /// Source file name for the title block.
+    pub source: Option<String>,
+    /// Date for the title block when the diagram has none (`YYYY-MM-DD`).
+    pub date: Option<String>,
+    /// Fallbacks for author, organization and project.
+    pub defaults: ProfileDefaults,
+    /// PNG scale factor (default 2).
+    pub scale: Option<f32>,
+}
+
 /// Driven port: export a diagram to an external notation.
 pub trait DiagramExporter: Send + Sync {
     fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError>;
+    /// Export with decoration options; adapters without decorations ignore them.
+    fn export_bytes_with(
+        &self,
+        diagram: &Diagram,
+        format: ExportFormat,
+        _options: &ExportOptions,
+    ) -> Result<Vec<u8>, AppError> {
+        self.export_bytes(diagram, format)
+    }
     /// Export to raw bytes. Text formats delegate to [`DiagramExporter::export`];
     /// binary formats such as PNG override this method.
     fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
@@ -223,6 +258,21 @@ pub trait DiagramUseCases: Send + Sync {
     fn save(&self, location: &str, diagram: &Diagram) -> Result<SavedDocument, AppError>;
     fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError>;
     fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError>;
+    /// Export (text or binary) honouring the decoration options.
+    fn export_bytes_with(
+        &self,
+        diagram: &Diagram,
+        format: ExportFormat,
+        options: &ExportOptions,
+    ) -> Result<Vec<u8>, AppError>;
+    /// Export with options and write the result; returns the location.
+    fn save_export_with(
+        &self,
+        location: &str,
+        diagram: &Diagram,
+        format: ExportFormat,
+        options: &ExportOptions,
+    ) -> Result<String, AppError>;
     fn save_export(
         &self,
         location: &str,

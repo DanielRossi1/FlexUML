@@ -59,53 +59,41 @@ relationships:
   from: source
   to: extract
   waypoints:
-  - x: 263.0
-    y: 226.66666666666666
-  - x: 263.0
-    y: 223.33333333333331
+  - x: 245.0
+    y: 202.0
 - id: d2
   kind: dag_dependency
   from: extract
   to: clean
   waypoints:
-  - x: 523.0
-    y: 196.66666666666666
-  - x: 523.0
-    y: 133.33333333333331
+  - x: 603.3333333333334
+    y: 195.0
 - id: d3
   kind: dag_dependency
   from: extract
   to: enrich
   waypoints:
-  - x: 537.0
-    y: 223.33333333333331
-  - x: 537.0
-    y: 306.6666666666667
+  - x: 603.3333333333334
+    y: 225.0
 - id: d4
   kind: dag_dependency
   from: clean
   to: merge
   waypoints:
-  - x: 783.0
+  - x: 863.3333333333334
     y: 133.33333333333331
-  - x: 783.0
-    y: 196.66666666666666
 - id: d5
   kind: dag_dependency
   from: enrich
   to: merge
   waypoints:
-  - x: 797.0
+  - x: 863.3333333333334
     y: 306.6666666666667
-  - x: 797.0
-    y: 223.33333333333331
 - id: d6
   kind: dag_dependency
   from: merge
   to: load
   waypoints:
-  - x: 1043.0
-    y: 223.33333333333331
-  - x: 1043.0
-    y: 226.66666666666666
+  - x: 1025.0
+    y: 202.0
 ```

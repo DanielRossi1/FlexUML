@@ -1,20 +1,33 @@
 // Browser development bridge: emulates the Tauri commands when the UI is
 // opened in a plain browser (useful for design work and automated tests).
-// The desktop build never uses this module; in Tauri the Rust backend handles
-// all use cases through the hexagonal architecture.
+// The desktop build never uses this module; there the Rust backend handles
+// every command.
 
-import {
-  autoLayout,
-  layoutReport,
-  rectOf,
-  relationshipPoints,
-  semanticErrors,
-  validationReport,
-} from "./layout.js";
+import { effectiveElementColor, nestedShade, paletteColorAt, rectOf } from "./shapes.js";
+import { relationshipPoints } from "./geometry.js";
+
+// Layout, routing and layout checks run only in the Rust backend. In a plain
+// browser there is no backend, so those commands degrade gracefully: positions
+// and waypoints stay as given, the checks report nothing and auto layout says
+// it is unavailable.
+const NO_LAYOUT_OPTIONS = { nodeNode: 24, nodeEdge: 24, edgeEdge: 16, includeIsolated: true, countCrossingsAsErrors: false };
+const AUTO_LAYOUT_UNAVAILABLE = "Auto layout, routing and layout checks need the desktop app; the browser preview keeps positions as given.";
 
 let catalogCache = null;
 const FILE_KEY = "flexuml.mock.files";
 const RECENT_KEY = "flexuml.mock.recent";
+const SETTINGS_KEY = "flexuml.mock.appSettings";
+
+// Front matter metadata (mirrors the Rust codec; defaults are never written).
+const META_TEXT_KEYS = ["subtitle", "project", "author", "organization", "version", "status", "date"];
+const META_FLAG_KEYS = ["frame", "showTitle", "titleBlock"];
+
+export function defaultMeta() {
+  return {
+    subtitle: "", project: "", author: "", organization: "", version: "", status: "", date: "",
+    frame: true, showTitle: true, titleBlock: true,
+  };
+}
 
 function loadFiles() {
   try { return JSON.parse(localStorage.getItem(FILE_KEY) || "{}"); } catch { return {}; }
@@ -147,7 +160,15 @@ function floatText(value) {
 // Rust codec so the browser mock produces the same files as the desktop app.
 function encodeMarkdown(diagram) {
   const title = String(diagram.title ?? "").replace(/[\r\n]+/g, " ").trim();
-  const front = ["---", "flexuml: 1", `type: ${diagram.kind}`, `title: ${yamlScalar(title)}`, "---"].join("\n");
+  const frontLines = ["---", "flexuml: 1", `type: ${diagram.kind}`, `title: ${yamlScalar(title)}`];
+  const meta = { ...defaultMeta(), ...(diagram.meta || {}) };
+  for (const key of META_TEXT_KEYS) {
+    const value = String(meta[key] ?? "").trim();
+    if (value) frontLines.push(`${key}: ${yamlScalar(value)}`);
+  }
+  for (const key of META_FLAG_KEYS) if (meta[key] === false) frontLines.push(`${key}: false`);
+  frontLines.push("---");
+  const front = frontLines.join("\n");
   const lines = [`id: ${yamlScalar(diagram.id || `diagram-${Date.now().toString(16)}`)}`];
   const elements = Array.isArray(diagram.elements) ? diagram.elements : [];
   if (!elements.length) {
@@ -158,6 +179,8 @@ function encodeMarkdown(diagram) {
       lines.push(`- id: ${yamlScalar(el.id)}`);
       lines.push(`  kind: ${yamlScalar(el.kind)}`);
       lines.push(`  name: ${yamlScalar(el.name ?? "")}`);
+      if (String(el.text ?? "").trim()) lines.push(`  text: ${yamlScalar(el.text)}`);
+      if (el.isAbstract) lines.push("  abstract: true");
       lines.push(`  x: ${floatText(el.x)}`);
       lines.push(`  y: ${floatText(el.y)}`);
       lines.push(`  width: ${floatText(el.width)}`);
@@ -202,6 +225,8 @@ function encodeMarkdown(diagram) {
           lines.push(`    y: ${floatText(point.y)}`);
         }
       }
+      if (rel.color) lines.push(`  color: ${yamlScalar(rel.color)}`);
+      if (rel.lineWeight) lines.push(`  line_weight: ${yamlScalar(rel.lineWeight)}`);
       if (rel.props && typeof rel.props === "object" && Object.keys(rel.props).length) {
         lines.push("  props:");
         for (const key of Object.keys(rel.props).sort()) lines.push(`    ${yamlScalar(key)}: ${yamlScalar(rel.props[key])}`);
@@ -244,6 +269,7 @@ function parseMarkdown(markdown) {
   const description = before.join("\n").trim();
   const elements = (Array.isArray(block.elements) ? block.elements : []).map((el) => ({
     id: String(el.id), kind: String(el.kind), name: String(el.name ?? ""),
+    text: el.text != null ? String(el.text) : "", isAbstract: el.abstract === true,
     x: Number(el.x) || 0, y: Number(el.y) || 0, width: Number(el.width) || 100, height: Number(el.height) || 60,
     stereotype: el.stereotype != null ? String(el.stereotype) : null,
     attributes: Array.isArray(el.attributes) ? el.attributes.map(String) : [],
@@ -263,13 +289,19 @@ function parseMarkdown(markdown) {
     waypoints: Array.isArray(rel.waypoints)
       ? rel.waypoints.map((point) => ({ x: Number(point.x) || 0, y: Number(point.y) || 0 }))
       : [],
+    color: rel.color != null ? String(rel.color) : null,
+    lineWeight: rel.line_weight != null ? String(rel.line_weight) : null,
     props: rel.props && typeof rel.props === "object" ? Object.fromEntries(Object.entries(rel.props).map(([k, v]) => [k, String(v)])) : {},
   }));
+  const meta = defaultMeta();
+  for (const key of META_TEXT_KEYS) if (front[key] != null) meta[key] = String(front[key]).trim();
+  for (const key of META_FLAG_KEYS) if (front[key] === false) meta[key] = false;
   return {
     id: String(block.id || `diagram-${Date.now().toString(16)}`),
     title: String(front.title),
     kind: String(front.type),
     description,
+    meta,
     elements,
     relationships,
   };
@@ -337,7 +369,7 @@ function mockExport(diagram, format) {
 }
 
 // Minimal SVG preview: element boxes with labels and relationship polylines
-// (geometry from layout.js). The Rust exporter renders the full styling.
+// (geometry from geometry.js). The Rust exporter renders the full styling.
 function xmlEscape(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -401,32 +433,6 @@ function exportFormatId(format) {
 
 const PNG_UNSUPPORTED = "PNG export is not available in the browser preview; use the desktop app";
 
-function normalizeDirection(direction) {
-  const id = String(direction ?? "left-to-right").trim().toLowerCase();
-  if (["left-to-right", "lr", "horizontal"].includes(id)) return "left-to-right";
-  if (["top-to-bottom", "tb", "vertical"].includes(id)) return "top-to-bottom";
-  throw `unknown layout direction \`${direction}\``;
-}
-
-// Mirrors the Rust `layout_diagram` command: reject semantically invalid
-// diagrams, run deterministic auto-layout and report the result.
-function mockLayoutDiagram(diagram, direction, options) {
-  const errors = semanticErrors(diagram);
-  if (errors.length) {
-    throw `Invalid diagram:\n${errors.map((error) => `  • ${error}`).join("\n")}`;
-  }
-  const dirId = normalizeDirection(direction);
-  const before = JSON.stringify([diagram.elements || [], diagram.relationships || []]);
-  const laidOut = autoLayout(diagram, options ?? undefined, dirId);
-  const after = JSON.stringify([laidOut.elements || [], laidOut.relationships || []]);
-  return {
-    diagram: laidOut,
-    direction: dirId,
-    report: layoutReport(laidOut, options ?? undefined),
-    changed: before !== after,
-  };
-}
-
 // The browser preview has no embedded MCP server: the panel shows a static,
 // disabled status and every command is accepted without side effects.
 const MCP_DEFAULT_PORT = 3927;
@@ -470,6 +476,66 @@ function mcpStatusDto() {
 // --------------------------------------------------------------------------
 // Command handlers
 // --------------------------------------------------------------------------
+
+// Mirror of the nested-package step of flexuml_domain::plan_palette: packages inside
+// another element get a shade of the colour their parent ends up with.
+function mockNestedPackages(diagram, overwrite) {
+  const depthOf = (el) => {
+    let depth = 0;
+    for (let cur = el; cur.parent && depth <= diagram.elements.length; depth++) {
+      cur = diagram.elements.find((e) => e.id === cur.parent);
+      if (!cur) break;
+    }
+    return depth;
+  };
+  const nested = diagram.elements
+    .filter((el) => el.parent && (el.kind === "package" || el.kind === "profile"))
+    .map((el) => ({ el, depth: depthOf(el) }))
+    .sort((a, b) => a.depth - b.depth);
+  const assigned = [];
+  for (const { el, depth } of nested) {
+    if (el.color && !overwrite) continue;
+    const parent = diagram.elements.find((e) => e.id === el.parent);
+    const parentColor = parent ? effectiveElementColor(diagram, parent) : null;
+    if (!parentColor) continue;
+    const color = nestedShade(parentColor, depth);
+    if (color.toLowerCase() === parentColor.toLowerCase()) continue;
+    el.color = color;
+    assigned.push({ elementId: el.id, color });
+  }
+  return assigned;
+}
+
+// Mirror of flexuml_domain::apply_palette (targets, order, skipping explicit colours).
+async function mockApplyPalette(diagram, paletteId, overwrite) {
+  const catalog = await mockInvoke("get_catalog");
+  const palette = (catalog.palettes || []).find((p) => p.id.toLowerCase() === String(paletteId).trim().toLowerCase());
+  if (!palette) throw `unknown palette \`${paletteId}\``;
+  const out = structuredClone(diagram);
+  const hex = (c) => (c && /^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(String(c).trim()) ? String(c).trim() : null);
+  const top = out.elements.filter((el) => !el.parent && el.kind !== "note");
+  const containers = top.filter((el) => out.elements.some((c) => c.parent === el.id));
+  const used = new Set();
+  const pending = [];
+  for (const el of containers.length ? containers : top) {
+    const own = hex(el.color);
+    if (own && !overwrite) used.add(own.toLowerCase());
+    else pending.push(el);
+  }
+  // Base colours first (skipping used ones), then generated ones, never repeated.
+  const pool = [];
+  for (let index = 0; pool.length < pending.length && index < 4096; index++) {
+    const color = paletteColorAt(palette.colors, index);
+    if (!used.has(color) && !pool.includes(color)) pool.push(color);
+  }
+  if (!pool.length) pool.push(...palette.colors);
+  const assignments = pending.map((el, i) => {
+    el.color = pool[i % pool.length];
+    return { elementId: el.id, color: el.color };
+  });
+  assignments.push(...mockNestedPackages(out, overwrite));
+  return { diagram: out, assignments };
+}
 
 export async function mockInvoke(command, args = {}) {
   switch (command) {
@@ -541,6 +607,13 @@ export async function mockInvoke(command, args = {}) {
       }
       return args.path;
     }
+    case "settings_get": {
+      try { return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {}; } catch { return {}; }
+    }
+    case "settings_save": {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(args.settings || {}));
+      return args.settings || {};
+    }
     case "get_example": {
       const response = await fetch(`examples/sample-${args.kind}.md`);
       if (!response.ok) throw `example not found for ${args.kind}`;
@@ -548,11 +621,21 @@ export async function mockInvoke(command, args = {}) {
       return { path: null, markdown, diagram: parseMarkdown(markdown), modifiedMs: null };
     }
     case "validate_diagram":
-      return validationReport(args.diagram, args.options ?? null);
+      return { semanticValid: true, errors: [], warnings: [], layoutIssues: [], isolated: [], options: NO_LAYOUT_OPTIONS };
+    case "apply_palette_command":
+      return mockApplyPalette(args.diagram, args.palette, args.overwrite === true);
     case "layout_diagram":
-      return mockLayoutDiagram(args.diagram, args.direction, args.options ?? null);
+      throw AUTO_LAYOUT_UNAVAILABLE;
     case "layout_report_command":
-      return layoutReport(args.diagram, args.options ?? null);
+      return { issues: [], isolated: [], options: NO_LAYOUT_OPTIONS };
+    case "analyze_layout":
+      return { issues: [], errors: [], labelAnchors: {} };
+    case "settle_move":
+      return { diagram: args.diagram, conflicts: [] };
+    case "route_relationship_command":
+      return null;
+    case "find_free_position_command":
+      return { x: args.x, y: args.y };
     case "poll_document":
       // Mock paths (/mock/...) and empty paths are never watched on disk,
       // matching the Rust `poll_document` command.
