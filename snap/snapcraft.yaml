@@ -4,15 +4,11 @@ title: FlexUML
 icon: snap/local/flexuml.png
 summary: UML 2.5 and architecture diagrams in Markdown
 description: |
-  FlexUML is a cross-platform desktop editor for 21 diagram types: the 14 UML 2.5
-  diagrams, C4 context/container/component/code, DAG, DFD and generic graphs.
+  FlexUML is a cross-platform desktop editor for 21 diagram types: the 14 UML 2.5 diagrams, C4 context/container/component/code, DAG, DFD and generic graphs.
 
-  Diagrams are stored as readable Markdown files and stay in two-way sync with the
-  canvas: edit the file by hand, or edit on the canvas. Diagrams can be exported to
-  Mermaid, PlantUML, SVG and PNG.
+  Diagrams are stored as readable Markdown files and stay in two-way sync with the canvas: edit the file by hand, or edit on the canvas. Diagrams can be exported to Mermaid, PlantUML, SVG and PNG.
 
-  An embedded MCP server on 127.0.0.1 lets AI agents edit diagrams. A command-line
-  tool (`flexuml.cli`) shares the same use cases as the desktop app.
+  An embedded MCP server on 127.0.0.1 lets AI agents edit diagrams. A command-line tool (`flexuml.cli`) shares the same use cases as the desktop app.
 license: MIT
 website: https://github.com/DanielRossi1/FlexUML
 source-code: https://github.com/DanielRossi1/FlexUML
