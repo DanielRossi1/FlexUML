@@ -118,7 +118,7 @@ impl Sequence {
             self.frames.push(Frame::Skip { line: no });
             self.out().warn(
                 no,
-                format!("`{word}` grouping is not imported; its content is kept"),
+                format!("`{word}` grouping is not imported. Its content is kept"),
             );
         } else if SKIPPED_KEYWORDS.contains(&word) {
             self.out()

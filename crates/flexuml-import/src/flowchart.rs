@@ -199,7 +199,7 @@ impl Graph {
             if op.invisible {
                 self.warnings.push(Failure::new(
                     no,
-                    "invisible link `~~~` draws nothing; no edge was imported",
+                    "invisible link `~~~` draws nothing. No edge was imported",
                 ));
                 continue;
             }
@@ -491,7 +491,7 @@ fn parse_shape_data(text: &str, at: usize, no: usize) -> Parse<Term> {
                 Some(found) => shape = found,
                 None => {
                     warning = Some(format!(
-                        "node shape `{value}` is not supported; a plain box was used"
+                        "node shape `{value}` is not supported. A plain box was used"
                     ));
                 }
             },
@@ -625,7 +625,7 @@ fn build(graph: &Graph, direction: LayoutDirection) -> Outcome {
         if activity && !edge.op.head {
             outcome.warnings.push(Failure::new(
                 edge.line,
-                format!("undirected link `{from}` - `{to}` has no activity equivalent; imported as a control flow"),
+                format!("undirected link `{from}` - `{to}` has no activity equivalent. Imported as a control flow"),
             ));
         }
         let kind = if activity {

@@ -160,7 +160,7 @@ export async function chooseImportPath() {
     if (Array.isArray(selected)) return selected[0] || null;
     return selected.path || String(selected);
   }
-  throw new Error("File import is available in the desktop app; paste the Mermaid source instead.");
+  throw new Error("File import is available in the desktop app. Paste the Mermaid source instead.");
 }
 
 export async function chooseSavePath(defaultName, kind = "document") {

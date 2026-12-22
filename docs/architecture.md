@@ -1,6 +1,6 @@
 # Architecture
 
-FlexUML follows **Hexagonal Architecture (Ports & Adapters)**: the domain and use cases know nothing about Markdown, the filesystem, Tauri, or SVG; all technology lives in adapters connected to the core through ports (traits) and assembled in a single *composition root*.
+FlexUML follows **Hexagonal Architecture (Ports & Adapters)**: the domain and use cases know nothing about Markdown, the filesystem, Tauri, or SVG. All technology lives in adapters connected to the core through ports (traits) and assembled in a single *composition root*.
 
 ```
             DRIVING ADAPTERS                                   DRIVEN ADAPTERS
@@ -26,7 +26,7 @@ FlexUML follows **Hexagonal Architecture (Ports & Adapters)**: the domain and us
    └────────────────────────────────┘
 ```
 
-The dependency rule is strict: **compile-time arrows always point inward** (domain ← application ← adapters). The domain depends on no crate; the application depends only on the domain; adapters depend on application and domain (storage only on the application, which exposes the `DocumentStore` trait).
+The dependency rule is strict: **compile-time arrows always point inward** (domain ← application ← adapters). The domain depends on no crate. The application depends only on the domain. Adapters depend on application and domain (storage only on the application, which exposes the `DocumentStore` trait).
 
 ## Crate Map
 
@@ -56,7 +56,7 @@ Design notes:
 
 - **`location` is opaque** to the application: it can be a path, a key, or a URL. Only the store knows what it means.
 - **`AppError`** is a stable vocabulary (`Validation`, `Codec`, `Storage`, `Export`, `InvalidInput`): adapters translate their technology-specific errors into these cases, and the presentation layer displays them as-is.
-- **Validation lives in the domain** (`Diagram::validate`); the application calls it before every encode, save, or export and after every decode.
+- **Validation lives in the domain** (`Diagram::validate`). The application calls it before every encode, save, or export and after every decode.
 - The **export format** is an application type (`ExportFormat::Mermaid | PlantUml | Svg | Png | Pdf`), not a magic string. Text formats use `export`/`save_export`. PNG and PDF are binary and use `export_bytes`. `save_export_with` writes both kinds.
 - **Layout** (guardrails, routing, free placement, label anchors, auto-layout) is pure domain code in `flexuml-domain/src/layout.rs` and runs **only in the domain**: there is no second implementation. The adapters call it directly: the CLI `layout`/`validate`/`check` commands, the Tauri layout commands and the MCP tools. The GUI draws routes from the stored waypoints (`js/geometry.js`, render geometry only) and asks the backend for everything else.
 
@@ -64,7 +64,7 @@ Design notes:
 
 Assembly happens in a single place per executable.
 
-**Desktop** — `crates/flexuml-desktop/src/lib.rs`:
+**Desktop** (`crates/flexuml-desktop/src/lib.rs`):
 
 ```rust
 pub fn build_service() -> Arc<dyn DiagramUseCases> {
@@ -77,13 +77,13 @@ pub fn build_service() -> Arc<dyn DiagramUseCases> {
 
 `AppState` (in `commands.rs`) holds `Arc<dyn DiagramUseCases>`, and each Tauri command translates the JSON payload into domain types, calls the driving port, and maps the result back into DTOs. **No business logic lives in the commands.**
 
-**CLI** — `crates/flexuml-cli/src/main.rs` builds the same `DiagramService` with the same adapters: concrete proof that the core is independent of the UI.
+**CLI** (`crates/flexuml-cli/src/main.rs`) builds the same `DiagramService` with the same adapters. This shows that the core is independent of the UI.
 
 ## The Frontend as a Driving Adapter
 
 The frontend in `crates/flexuml-desktop/ui/` is a static application (HTML, CSS, and ES modules, with no bundler or npm) served by Tauri as `frontendDist`. It talks to the core **only** through `js/bridge.js`:
 
-- on desktop (`withGlobalTauri: true`) it invokes Tauri commands with `window.__TAURI__.core.invoke` and uses `window.__TAURI__.dialog` for file pickers;
+- on desktop (`withGlobalTauri: true`) it invokes Tauri commands with `window.__TAURI__.core.invoke` and uses `window.__TAURI__.dialog` for file pickers.
 - in a plain browser it uses `js/mock.js`, which implements the same commands with a small JavaScript YAML codec, `localStorage` as the store, and a simplified exporter. The mock has no layout engine: positions and waypoints stay as given, the layout checks report nothing and auto layout answers that it needs the desktop app.
 
 The contract between frontend and core is a set of **camelCase** DTOs (defined in `src/dto.rs` and mirrored by `normalizeDiagram` in `js/main.js`).
@@ -100,12 +100,12 @@ The contract between frontend and core is a set of **camelCase** DTOs (defined i
 | `export_diagram_bytes(diagram, format)` | `DiagramUseCases::export_bytes` | Binary export (SVG/PNG/PDF) as base64 for the preview. |
 | `save_export_file(path, diagram, format)` | `DiagramUseCases::save_export_with` | Exports and saves to a file (text or binary). |
 | `layout_diagram(diagram, direction, options)` | domain `auto_layout` | Deterministic auto-layout (left-to-right or top-to-bottom) that respects locked elements. |
-| `analyze_layout(diagram, options)` | domain `check_layout`, `Diagram::validate`, `relationship_label_anchors` | Layout issues (with their blocking flag), model errors and label anchors in one call; the GUI runs it after a short debounce following each edit. |
+| `analyze_layout(diagram, options)` | domain `check_layout`, `Diagram::validate`, `relationship_label_anchors` | Layout issues (with their blocking flag), model errors and label anchors in one call. The GUI runs it after a short debounce following each edit. |
 | `settle_move(diagram, ids, reroute, options)` | domain `reroute_attached`, `check_layout` | Called when a move, resize or nudge ends: re-routes the attached arrows and reports node spacing conflicts. |
 | `route_relationship_command(diagram, relationship_id, hint?, options)` | domain `route_relationship` | Route of one relationship, optionally bent through a dropped point. |
 | `find_free_position_command(diagram, kind, width, height, x, y, options)` | domain `find_free_position` | Free spot for a new element near the drop point. |
 | `poll_document(path, since_ms)` | filesystem | Modification time check used for live reload of the open file. |
-| `mcp_status`, `mcp_attach`, `mcp_detach` | `McpManager` | Status of the embedded server; the frontend attaches as the live editor. |
+| `mcp_status`, `mcp_attach`, `mcp_detach` | `McpManager` | Status of the embedded server. The frontend attaches as the live editor. |
 | `mcp_set_enabled`, `mcp_set_port`, `mcp_regenerate_token`, `mcp_guide` | `McpManager` | Settings of the embedded server and the built-in guide text. |
 | `mcp_respond(id, ok, result, error)` | `McpManager` | The frontend answers a bridged MCP request. |
 | `import_mermaid(source, markdown)`, `import_mermaid_file(path)` | `DiagramUseCases::import_mermaid` | Imports pasted Mermaid or a `.mmd`/`.md` file as unsaved diagrams (the GUI lets the user pick one). |
@@ -125,11 +125,11 @@ The contract between frontend and core is a set of **camelCase** DTOs (defined i
 - `js/icons.js`: inline SVG icon set.
 - `styles.css`: design system with CSS variables (light/dark theme).
 
-Client-side validation (`validateDiagramForSave`) intentionally duplicates the main domain checks to give immediate feedback; authoritative validation still lives in the Rust core.
+Client-side validation (`validateDiagramForSave`) intentionally duplicates the main domain checks to give immediate feedback. Authoritative validation still lives in the Rust core.
 
 ## Embedded MCP Server
 
-The MCP server is a **driving adapter** that lives inside the desktop crate (`crates/flexuml-desktop/src/mcp/`); there is no separate binary. It exposes the same operations as the GUI over Streamable HTTP on `127.0.0.1` with a bearer token. See [mcp.md](mcp.md) for the endpoint, settings, and tool list.
+The MCP server is a **driving adapter** that lives inside the desktop crate (`crates/flexuml-desktop/src/mcp/`). There is no separate binary. It exposes the same operations as the GUI over Streamable HTTP on `127.0.0.1` with a bearer token. See [mcp.md](mcp.md) for the endpoint, settings, and tool list.
 
 - `mod.rs`: `McpSettings` (`enabled`, `port`, `token`, persisted in `mcp.json` in the app config directory), `McpManager` (start, stop, restart on setting changes, status), and `LiveBridge` (request/response exchange with the frontend).
 - `ops.rs`: guardrail-aware helpers shared by the tools (automatic placement with `find_clear_position`, validation and layout reports, ID generation).
@@ -155,11 +155,11 @@ Read and write tools use the live document of the editor through the bridge: the
 **Two-way Markdown editing**
 
 - Canvas → text: `encode_markdown` regenerates the document when the Markdown tab is opened or after model changes (if the text has not been edited by hand).
-- Text → canvas: **Apply** calls `parse_markdown`; if the type matches the open document, the new diagram replaces the previous one in a single undo step; otherwise an inline error is shown.
+- Text → canvas: **Apply** calls `parse_markdown`. If the type matches the open document, the new diagram replaces the previous one in a single undo step. Otherwise an inline error is shown.
 
 **Export**
 
-`export_diagram` produces the preview; `save_export_file` writes the file through `DiagramUseCases::save_export` (which validates, exports, and uses `DocumentStore::write`).
+`export_diagram` produces the preview. `save_export_file` writes the file through `DiagramUseCases::save_export` (which validates, exports, and uses `DocumentStore::write`).
 
 **Live reload**
 
@@ -167,7 +167,7 @@ The editor polls the open file with `poll_document(path, since_ms)`. When the mo
 
 **Unsaved changes**
 
-When leaving the document or opening another one, the GUI asks *Cancel / Don't save / Save*; saving goes through the same use case.
+When leaving the document or opening another one, the GUI asks *Cancel / Don't save / Save*. Saving goes through the same use case.
 
 ## Extending FlexUML
 

@@ -166,7 +166,7 @@ impl McpManager {
         if entry.document.diagram.id != current.diagram.id {
             self.reset_history();
             return Err(
-                "the open document changed outside the recorded MCP edits; history was cleared"
+                "the open document changed outside the recorded MCP edits. History was cleared"
                     .to_owned(),
             );
         }

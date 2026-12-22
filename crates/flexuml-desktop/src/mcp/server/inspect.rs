@@ -37,7 +37,7 @@ pub struct RenderRequest {
     pub scale: Option<f64>,
     #[schemars(description = "Largest PNG width or height in pixels, 128 to 4096 (default 2048)")]
     pub max_dimension: Option<u32>,
-    #[schemars(description = "Optional full diagram object; defaults to the live document")]
+    #[schemars(description = "Optional full diagram object. Defaults to the live document")]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
@@ -58,7 +58,7 @@ pub struct RenderRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DiffRequest {
     #[schemars(
-        description = "History snapshot id (see availableSnapshots in the result); defaults to the last saved version on disk"
+        description = "History snapshot id (see availableSnapshots in the result). Defaults to the last saved version on disk"
     )]
     pub snapshot_id: Option<u64>,
 }
@@ -96,7 +96,7 @@ impl FlexUmlServer {
         {
             None | Some("png") => true,
             Some("svg") => false,
-            Some(other) => return Err(format!("unknown render format `{other}`; use png or svg")),
+            Some(other) => return Err(format!("unknown render format `{other}`. Use png or svg")),
         };
         let provided = parse_diagram(&request.diagram)?;
         let document = self.manager.load_document(provided).await?;
@@ -114,7 +114,7 @@ impl FlexUmlServer {
         if !png {
             if svg.len() > MAX_SVG_BYTES {
                 return Err(format!(
-                    "the SVG is {} bytes, over the {MAX_SVG_BYTES} byte limit; use export_diagram with a path to save it to a file",
+                    "the SVG is {} bytes, over the {MAX_SVG_BYTES} byte limit. Use export_diagram with a path to save it to a file",
                     svg.len()
                 ));
             }
@@ -149,7 +149,7 @@ impl FlexUmlServer {
         .map_err(|error| format!("render task failed: {error}"))??;
         if bytes.len() > MAX_PNG_BYTES {
             return Err(format!(
-                "the PNG is {} bytes, over the {MAX_PNG_BYTES} byte limit; lower scale or maxDimension",
+                "the PNG is {} bytes, over the {MAX_PNG_BYTES} byte limit. Lower scale or maxDimension",
                 bytes.len()
             ));
         }

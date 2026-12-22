@@ -459,8 +459,8 @@ function exportFormatId(format) {
 
 // Binary formats need the Rust renderer.
 const UNSUPPORTED = {
-  png: "PNG export is not available in the browser preview; use the desktop app",
-  pdf: "PDF export is not available in the browser preview; use the desktop app",
+  png: "PNG export is not available in the browser preview. Use the desktop app",
+  pdf: "PDF export is not available in the browser preview. Use the desktop app",
 };
 
 // The browser preview has no embedded MCP server: the panel shows a static,
@@ -581,7 +581,7 @@ export async function mockInvoke(command, args = {}) {
     }
     case "import_mermaid":
     case "import_mermaid_file":
-      throw "Mermaid import is not available in the browser preview; use the desktop app.";
+      throw "Mermaid import is not available in the browser preview. Use the desktop app.";
     case "new_diagram": {
       const catalog = await mockInvoke("get_catalog");
       const spec = catalog.diagrams.find((d) => d.id === args.kind);

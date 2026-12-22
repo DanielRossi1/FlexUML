@@ -95,7 +95,7 @@ Default relationship in the palette: `link`.
 | `link` | Link | — | yes |
 | `dependency` | Dependency | — | yes |
 
-> **On canvas:** Objects show their name and slots (`attributes` values); links can have multiplicities and direction.
+> **On canvas:** Objects show their name and slots (`attributes` values). Links can have multiplicities and direction.
 
 ### Component diagram (`component`)
 
@@ -132,9 +132,9 @@ Default relationship in the palette: `association`.
 | `interface_provided` | Provided interface | — | no |
 | `interface_required` | Required interface | — | no |
 
-> **Details:** a `component` with `attributes` shows them in a compartment under the name, separated by a line (for example file or module, owner). Without attributes the component is a plain box. Provided and required interfaces print their name in a wrapped label under the circle; grow the element height when the label has more lines.
+> **Details:** a `component` with `attributes` shows them in a compartment under the name, separated by a line (for example file or module, owner). Without attributes the component is a plain box. Provided and required interfaces print their name in a wrapped label under the circle. Grow the element height when the label has more lines.
 >
-> **On canvas:** Components with ports and provided/required interfaces (`interface_provided`, `interface_required`); connectors link ports or components. Architectural boundaries (`architecture_boundary`) and system boundaries (`system_boundary`) are background layers, and packages or components nest through `parent`.
+> **On canvas:** Components with ports and provided/required interfaces (`interface_provided`, `interface_required`). Connectors link ports or components. Architectural boundaries (`architecture_boundary`) and system boundaries (`system_boundary`) are background layers, and packages or components nest through `parent`.
 
 ### Composite structure (`composite`)
 
@@ -195,7 +195,7 @@ Default relationship in the palette: `dependency`.
 | `composition` | Composition | — | yes |
 | `usage` | Usage | `«use»` | yes |
 
-> **On canvas:** Packages can contain child elements via `parent`; dependencies can be `import`, `access`, `merge`, or `realization`.
+> **On canvas:** Packages can contain child elements via `parent`. Dependencies can be `import`, `access`, `merge`, or `realization`.
 
 ### Deployment diagram (`deployment`)
 
@@ -227,7 +227,7 @@ Default relationship in the palette: `association`.
 | `dependency` | Dependency | — | yes |
 | `manifest` | Manifest | `«manifest»` | no |
 
-> **On canvas:** Nodes, devices, and execution environments can contain artifacts and components (`parent`); `communication_path` connects nodes and shows `props.protocol` and `props.direction` in its label.
+> **On canvas:** Nodes, devices, and execution environments can contain artifacts and components (`parent`). `communication_path` connects nodes and shows `props.protocol` and `props.direction` in its label.
 
 ### Profile diagram (`profile`)
 
@@ -256,7 +256,7 @@ Default relationship in the palette: `extension`.
 | `association` | Association | — | yes |
 | `composition` | Composition | — | yes |
 
-> **On canvas:** Profiles with stereotypes and metaclasses; the `extension` relationship means a stereotype extends a metaclass.
+> **On canvas:** Profiles with stereotypes and metaclasses. The `extension` relationship means a stereotype extends a metaclass.
 
 ### Use case diagram (`usecase`)
 
@@ -283,7 +283,7 @@ Default relationship in the palette: `association`.
 | `generalization` | Generalization | — | no |
 | `dependency` | Dependency | — | yes |
 
-> **On canvas:** The system boundary (`system_boundary`) is a background element; actors and use cases are placed freely on the canvas.
+> **On canvas:** The system boundary (`system_boundary`) is a background element. Actors and use cases are placed freely on the canvas.
 
 ### Activity diagram (`activity`)
 
@@ -317,7 +317,7 @@ Default relationship in the palette: `flow`.
 | `object_flow` | Object flow | — | yes |
 | `exception_handler` | Exception handler | — | no |
 
-> **On canvas:** Control nodes (initial/final, decision, fork/join, merge) have no name; partitions are background swimlanes that contain the other elements, and `props.orientation` selects the lane direction. Object flows and control flows connect the nodes, and `exception_handler` links an action to its handler.
+> **On canvas:** Control nodes (initial/final, decision, fork/join, merge) have no name. Partitions are background swimlanes that contain the other elements, and `props.orientation` selects the lane direction. Object flows and control flows connect the nodes, and `exception_handler` links an action to its handler.
 
 ### State machine diagram (`state`)
 
@@ -348,7 +348,7 @@ Default relationship in the palette: `transition`.
 | `dependency` | Dependency | — | yes |
 | `exception_handler` | Exception handler | — | no |
 
-> **On canvas:** Pseudostates have no name; composite states hold `state_region` children for concurrent regions; transitions can have a label (event/guard/action) and an `exception_handler` relationship links a state to its handler. Composite states and notes are regular elements.
+> **On canvas:** Pseudostates have no name. Composite states hold `state_region` children for concurrent regions. Transitions can have a label (event/guard/action) and an `exception_handler` relationship links a state to its handler. Composite states and notes are regular elements.
 
 ### Sequence diagram (`sequence`)
 
@@ -379,7 +379,7 @@ Default relationship in the palette: `message_sync`.
 | `message_create` | Creation | `«create»` | yes |
 | `message_destroy` | Destruction | `«destroy»` | yes |
 
-> **On canvas:** Lifelines are ordered by X position; messages are arranged vertically according to `order`. Combined fragments are background elements (`fragment`) whose `props.operator` selects `alt` (default), `opt`, `loop`, `par` and the other operators; nested fragments use `parent`, and branch labels come from the fragment's `attributes`. Messages can carry `props.fragment`, `props.branch` and `props.guard`, and `props.activate`/`props.deactivate` name the lifeline whose activation starts or ends. An `activation` is a bar on a lifeline (`parent` = the lifeline, y span = activity).
+> **On canvas:** Lifelines are ordered by X position. Messages are arranged vertically according to `order`. Combined fragments are background elements (`fragment`) whose `props.operator` selects `alt` (default), `opt`, `loop`, `par` and the other operators. Nested fragments use `parent`, and branch labels come from the fragment's `attributes`. Messages can carry `props.fragment`, `props.branch` and `props.guard`, and `props.activate`/`props.deactivate` name the lifeline whose activation starts or ends. An `activation` is a bar on a lifeline (`parent` = the lifeline, y span = activity).
 
 ### Communication diagram (`communication`)
 
@@ -401,7 +401,7 @@ Default relationship in the palette: `link`.
 | --- | --- | --- | --- |
 | `link` | Link | — | yes |
 
-> **On canvas:** Objects and actors connected by links; each message is a `link` relationship with a numbered label (e.g. `1: startCheckout()`) and `order` for the number.
+> **On canvas:** Objects and actors connected by links. Each message is a `link` relationship with a numbered label (e.g. `1: startCheckout()`) and `order` for the number.
 
 ### Interaction overview diagram (`interaction-overview`)
 
@@ -450,7 +450,7 @@ Default relationship in the palette: `timing_transition`.
 | --- | --- | --- | --- |
 | `timing_transition` | State transition | — | yes |
 
-> **On canvas:** Lanes (`timing_lifeline`) are background elements; each `timing_state` belongs to the lane indicated by `parent` and is as wide as the state duration on the time axis.
+> **On canvas:** Lanes (`timing_lifeline`) are background elements. Each `timing_state` belongs to the lane indicated by `parent` and is as wide as the state duration on the time axis.
 
 ### C4 context diagram (`c4-context`)
 
@@ -476,7 +476,7 @@ Default relationship in the palette: `c4_uses`.
 | `c4_contains` | Contains | — | no |
 | `dependency` | Dependency | — | yes |
 
-> **On canvas:** `system_boundary` is the background boundary of the system in scope; `c4_contains` links a boundary to the elements inside it, and `c4_uses` describes a relationship. `props.technology` sets the technology text of a C4 element in the exports.
+> **On canvas:** `system_boundary` is the background boundary of the system in scope. `c4_contains` links a boundary to the elements inside it, and `c4_uses` describes a relationship. `props.technology` sets the technology text of a C4 element in the exports.
 
 ### C4 container diagram (`c4-container`)
 
@@ -504,7 +504,7 @@ Default relationship in the palette: `c4_uses`.
 | `c4_contains` | Contains | — | no |
 | `dependency` | Dependency | — | yes |
 
-> **On canvas:** Containers and databases sit inside a `system_boundary` (children via `parent`); `c4_uses` relationships show the calls between them. `props.technology` sets the technology of each container.
+> **On canvas:** Containers and databases sit inside a `system_boundary` (children via `parent`). `c4_uses` relationships show the calls between them. `props.technology` sets the technology of each container.
 
 ### C4 component diagram (`c4-component`)
 
@@ -532,7 +532,7 @@ Default relationship in the palette: `c4_uses`.
 | `c4_contains` | Contains | — | no |
 | `dependency` | Dependency | — | yes |
 
-> **On canvas:** Components (`c4_component`) are placed inside a `c4_container` through `parent`; the surrounding containers and external systems are shown for context.
+> **On canvas:** Components (`c4_component`) are placed inside a `c4_container` through `parent`. The surrounding containers and external systems are shown for context.
 
 ### C4 code diagram (`c4-code`)
 
@@ -610,7 +610,7 @@ Default relationship in the palette: `data_flow`.
 | --- | --- | --- | --- |
 | `data_flow` | Data flow | — | yes |
 
-> **On canvas:** Processes, data stores and external entities are regular elements; `data_flow` arrows connect them and can carry a label.
+> **On canvas:** Processes, data stores and external entities are regular elements. `data_flow` arrows connect them and can carry a label.
 
 ### Generic graph (`graph`)
 
@@ -634,7 +634,7 @@ Default relationship in the palette: `graph_edge`.
 | `graph_link` | Undirected edge | — | yes |
 | `dependency` | Dependency | — | yes |
 
-> **On canvas:** `graph_group` is a background cluster that contains nodes via `parent`; `props.shape`, `props.color` and `props.style` customize nodes and edges. `graph_link` is an undirected link, `graph_edge` a directed one.
+> **On canvas:** `graph_group` is a background cluster that contains nodes via `parent`. `props.shape`, `props.color` and `props.style` customize nodes and edges. `graph_link` is an undirected link, `graph_edge` a directed one.
 
 ### AI architecture (`ai-architecture`)
 
@@ -826,15 +826,15 @@ SVG, PNG and PDF exports use the same geometry as the canvas. PDF is a vector fi
 
 ## Canvas and Export Notes
 
-- **Canvas**: rendering is vector SVG with pan/zoom viewport; background elements (`architecture_boundary`, `system_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`, `state_region`) are drawn below other elements and relationships; relationship labels live on a top layer so they stay readable above shapes.
+- **Canvas**: rendering is vector SVG with pan/zoom viewport. Background elements (`architecture_boundary`, `system_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`, `state_region`) are drawn below other elements and relationships. Relationship labels live on a top layer so they stay readable above shapes.
 - **Layout guardrails**: nodes keep at least 24 units from each other, relationships keep 24 units from unrelated nodes and never pass through them, parallel relationship segments keep 16 units apart, and crossings are reported as warnings. Containers, background layers, children (`parent`) and `port` elements are exempt. See [mcp.md](mcp.md) and the README for the `validate`/`layout` commands.
 - **Locked elements and waypoints**: `locked: true` protects an element from moves, resizes and auto-layout. `waypoints` store the route points of a relationship. `locked: true` on a relationship freezes its route (never re-routed automatically) and `source_side` / `target_side` pin the side it leaves from and arrives at.
 - **Containment**: an element's `parent` field binds it to a container (boundary, partition, composite state, fragment, timing lane, C4 boundary, graph group). Moving the container also moves its children.
 - **Combined fragments**: sequence diagrams draw the fragment with the chosen operator (`alt`, `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict`). Mermaid and PlantUML exports emit the matching block (`alt`/`opt`/`loop`/`par`/... ending with `end`), with branch labels as guards.
-- **Sequence diagrams**: vertical message order depends on `order` (0-based, ascending); if `order` is missing, the order in the `relationships` array is used. Reply messages use a dashed arrow, asynchronous messages use an open arrowhead, and `create`/`destroy` use the default `«create»`/`«destroy»` labels.
-- **Timing diagrams**: states are colored rectangles along the lane; width represents duration. PlantUML export uses `robust` + `@time ... is ...` syntax; Mermaid export approximates it with a flowchart.
-- **Activity and interaction overview diagrams**: control flows are arrows; guards are labels in square brackets (e.g. `[valid]`); a decision node's text is the element name.
+- **Sequence diagrams**: vertical message order depends on `order` (0-based, ascending). If `order` is missing, the order in the `relationships` array is used. Reply messages use a dashed arrow, asynchronous messages use an open arrowhead, and `create`/`destroy` use the default `«create»`/`«destroy»` labels.
+- **Timing diagrams**: states are colored rectangles along the lane. Width represents duration. PlantUML export uses `robust` + `@time ... is ...` syntax. Mermaid export approximates it with a flowchart.
+- **Activity and interaction overview diagrams**: control flows are arrows. Guards are labels in square brackets (e.g. `[valid]`). A decision node's text is the element name.
 - **Communication diagrams**: each message is a `link` relationship between objects/actors with a label in the `N: message` format (the number is `order + 1` when not specified in the text).
-- **Colors**: the `color` field (hex, e.g. `#6366f1`) tints the shape; Mermaid/PlantUML exports apply the same colors where supported. Style keys (see [Styles](#styles)) refine the colours further. Without a colour, each kind belongs to a colour family. `stereotype` has its own family (violet, the same as abstract classes and neural attention layers).
+- **Colors**: the `color` field (hex, e.g. `#6366f1`) tints the shape. Mermaid/PlantUML exports apply the same colors where supported. Style keys (see [Styles](#styles)) refine the colours further. Without a colour, each kind belongs to a colour family. `stereotype` has its own family (violet, the same as abstract classes and neural attention layers).
 - **Adapter properties (`props`)**: free-form string map used by renderers and exporters. Recognized keys include `operator`, `fragment`, `branch`, `guard`, `activate`, `deactivate` (sequence), `orientation` (activity partitions), `protocol`, `direction` (communication paths), `technology` (C4 and other elements), `shape`, `style` and `color` (graph and DFD styling).
 - **Stereotypes**: displayed as `«stereotype»` on the canvas and exported as `<<stereotype>>`.

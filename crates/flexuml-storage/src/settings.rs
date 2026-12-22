@@ -239,7 +239,7 @@ impl SettingsStore {
         let _ = std::fs::remove_file(&target);
         match std::fs::rename(&self.path, &target) {
             Ok(()) => eprintln!(
-                "FlexUML settings `{}` are corrupt ({reason}); moved to `{}` and using defaults",
+                "FlexUML settings `{}` are corrupt ({reason}). Moved to `{}` and using defaults",
                 self.path.display(),
                 target.display()
             ),

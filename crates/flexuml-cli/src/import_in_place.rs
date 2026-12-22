@@ -69,12 +69,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "migrated"
     };
     println!(
-        "{verb} {} block(s) in {touched} file(s); skipped {}; failed {}",
+        "{verb} {} block(s) in {touched} file(s). Skipped {}. Failed {}",
         counts.migrated, counts.skipped, counts.failed
     );
     if counts.errors > 0 {
         return Err(format!(
-            "{} error(s) while migrating; see the warnings above",
+            "{} error(s) while migrating. See the warnings above",
             counts.errors
         ));
     }

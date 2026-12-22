@@ -196,7 +196,7 @@ impl State {
             Some("join") => "join_bar",
             Some(other) => {
                 self.outcome
-                    .warn(no, format!("state annotation `<<{other}>>` is not supported; a plain state was created"));
+                    .warn(no, format!("state annotation `<<{other}>>` is not supported. A plain state was created"));
                 "state"
             }
         };

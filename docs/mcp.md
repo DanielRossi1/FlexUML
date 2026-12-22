@@ -27,7 +27,7 @@ Settings are stored as JSON in the application configuration directory, in a fil
 | --- | --- | --- |
 | `enabled` | `true` | Starts the MCP server with the application. |
 | `port` | `3927` | Loopback port of the endpoint (`0` falls back to the default). |
-| `token` | random, 64 hex characters | Bearer token required on every request. Created on first run; an empty value is replaced by a new token. |
+| `token` | random, 64 hex characters | Bearer token required on every request. Created on first run. An empty value is replaced by a new token. |
 
 On Unix systems `mcp.json` is created with owner-only permissions (`0600`) and is replaced atomically on every save, so the token is not readable by other users.
 
@@ -90,7 +90,7 @@ Add the server to `.cursor/mcp.json` (project) or `~/.cursor/mcp.json` (global):
 }
 ```
 
-Client configuration formats change between releases; if a snippet above is rejected, check the client's current MCP documentation. The server itself only needs a Streamable HTTP client that can send a custom `Authorization` header.
+Client configuration formats change between releases. If a snippet above is rejected, check the client's current MCP documentation. The server itself only needs a Streamable HTTP client that can send a custom `Authorization` header.
 
 The **AI / MCP** panel has a **Copy client config** button that copies this JSON with the current endpoint and token filled in, and a **Copy guide** button that copies the agent guide.
 
@@ -107,10 +107,10 @@ curl -s http://127.0.0.1:3927/mcp \
 ## Live Editing
 
 - The editor keeps the open document in sync with the server through a bridge. Tools that read or change the diagram act on what is on the canvas, and changes made by the agent appear immediately in the editor.
-- When the editor is not attached, the server uses its own copy of the last document it saw (cache fallback), so read and write tools keep working. When an editor is attached but does not answer in time, tools fail with an error instead of editing a possibly stale copy; retry. The editor sends a heartbeat every 5 seconds while the window is alive, also on the welcome screen (there `create_diagram`, `open_document`, `import_mermaid` with `open` and `apply_markdown` open the document in the editor), so a reloaded or crashed webview counts as detached after about 20 seconds.
+- When the editor is not attached, the server uses its own copy of the last document it saw (cache fallback), so read and write tools keep working. When an editor is attached but does not answer in time, tools fail with an error instead of editing a possibly stale copy. Retry. The editor sends a heartbeat every 5 seconds while the window is alive, also on the welcome screen (there `create_diagram`, `open_document`, `import_mermaid` with `open` and `apply_markdown` open the document in the editor), so a reloaded or crashed webview counts as detached after about 20 seconds.
 - Mutating tool calls are serialized on the server, so concurrent calls do not overwrite each other's changes.
 - Tools that accept `sync` mirror their result in the live editor. The default is `true`, except when the call supplies its own `diagram`: that diagram is treated as a scratch copy and `sync` defaults to `false`, so the canvas is not overwritten. Pass `sync: true` explicitly to push a supplied diagram to the editor.
-- Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`); `get_catalog`, `get_example`, `get_document`, `list_elements`, `list_relationships` and `validate_diagram` are read-only.
+- Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`). `get_catalog`, `get_example`, `get_document`, `list_elements`, `list_relationships` and `validate_diagram` are read-only.
 - Every mutating result carries `synced`: `true` when the editor confirmed the update, otherwise `false` with a `syncReason` (`sync: false`, a scratch `diagram`, no editor attached, or no confirmation in time).
 - If an editor is attached but does not confirm the update in time, the tool still succeeds and updates the server copy, but the result carries `editorSynced: false` and a `syncWarning` message. Check these fields and re-read with `get_document` if the canvas may be stale.
 - Files changed on disk by another program are picked up by the editor, which offers to reload them.
@@ -136,17 +136,17 @@ Mutating tools (`create_diagram`, `open_document`, `save_document`, `apply_markd
 }
 ```
 
-- `includeDocument: true` returns the full `markdown`, `diagram` and the full validation report instead. `get_document` always returns the full document; `get_document` with `summary: true` returns only title, kind, `counts` and the validation summary.
-- `validation.issues` lists the first 10 warnings (crossings last) and `validation.errors` the first 10 errors; `truncated` tells when more exist. Call `validate_diagram` for the complete list.
-- `preview_batch` is compact too (validation summary); `includeDocument: true` gives the full validation report.
-- `layout_diagram` returns `layoutIssueCount`; the full `report` only with `includeDocument: true`.
+- `includeDocument: true` returns the full `markdown`, `diagram` and the full validation report instead. `get_document` always returns the full document. `get_document` with `summary: true` returns only title, kind, `counts` and the validation summary.
+- `validation.issues` lists the first 10 warnings (crossings last) and `validation.errors` the first 10 errors. `truncated` tells when more exist. Call `validate_diagram` for the complete list.
+- `preview_batch` is compact too (validation summary). `includeDocument: true` gives the full validation report.
+- `layout_diagram` returns `layoutIssueCount`. The full `report` comes only with `includeDocument: true`.
 - `validate_diagram` and the full validation report list each layout issue once, in `layoutIssues` (the former duplicate `warnings` list is removed), plus `counts` (`errors`, `warnings`, `isolated`, and `byKind` for crossings, overlaps, isolated elements and so on).
 
 ## Tools
 
 All tools return structured JSON. Errors are returned as tool errors with an explanation and a suggested fix. Unknown tool names return a JSON-RPC error.
 
-Input schemas use a conservative subset of JSON Schema draft-07 so that strict clients (VS Code, Cursor, OpenAI-style function calling and similar) accept every tool: each schema is self-contained (no `$schema`, `$ref` or `$defs`), optional fields are simply absent from `required` (there are no `null` type unions), and numeric formats are omitted. Tools do not declare an output schema; results are returned as structured content only.
+Input schemas use a conservative subset of JSON Schema draft-07 so that strict clients (VS Code, Cursor, OpenAI-style function calling and similar) accept every tool: each schema is self-contained (no `$schema`, `$ref` or `$defs`), optional fields are simply absent from `required` (there are no `null` type unions), and numeric formats are omitted. Tools do not declare an output schema. Results are returned as structured content only.
 
 | Tool | Description |
 | --- | --- |
@@ -156,26 +156,26 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 | `list_elements` | Search the elements of the open document. Read-only. Optional filters: `kind`, `name` (case-insensitive substring), `parent` (container id), `stereotype`. `limit` (default 200, maximum 1000). `geometry: true` adds `x`, `y`, `width`, `height` and `locked` to every row. Returns compact rows `{id, kind, name, parent, stereotype}` with `count`, `returned` and `truncated` |
 | `list_relationships` | Search the relationships of the open document. Read-only. Optional filters: `kind`, `label` (case-insensitive substring), `from`, `to`. `limit`. `geometry: true` adds `points` (the full routed polyline, anchors included), `locked`, `sourceSide` and `targetSide`. Returns rows `{id, kind, label, from, to, stereotype}` with `count`, `returned` and `truncated` |
 | `create_diagram` | Create a new empty diagram of the requested kind and load it in the live editor |
-| `import_mermaid` | Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with mermaid blocks as FlexUML Markdown; with `open` the first result is loaded in the live editor |
+| `import_mermaid` | Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with mermaid blocks as FlexUML Markdown. With `open` the first result is loaded in the live editor |
 | `open_document` | Open a FlexUML Markdown file from disk and load it in the live editor |
 | `save_document` | Save the current or supplied diagram to a FlexUML Markdown file |
 | `apply_markdown` | Parse and apply a full FlexUML Markdown document to the live editor |
 | `add_element` | Describe semantics only (kind, name, parent): omit x/y, width and height and FlexUML places and sizes the element. Explicit positions that violate layout guardrails are rejected unless override is true |
-| `update_element` | Update an element by id (name, stereotype, attributes, methods, props, parent). Geometry changes to locked elements or guardrail violations require override:true; a move or resize always re-routes the attached relationships, also with override:true |
+| `update_element` | Update an element by id (name, stereotype, attributes, methods, props, parent). Geometry changes to locked elements or guardrail violations require override:true. A move or resize always re-routes the attached relationships, also with override:true |
 | `remove_element` | Remove an element by id together with its relationships |
 | `add_relationship` | Add a relationship between two elements with optional label, multiplicities, order, waypoints and props. Omit waypoints: FlexUML routes the arrow automatically |
 | `update_relationship` | Update a relationship by id, including endpoints, label, order, waypoints and props |
 | `remove_relationship` | Remove a relationship by id |
 | `apply_batch` | Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. See [Batch operations](#batch-operations) |
-| `validate_diagram` | Validate semantic rules and layout guardrails; returns errors, layout issues (each listed once) with aggregate counts, and isolated elements |
+| `validate_diagram` | Validate semantic rules and layout guardrails. Returns errors, layout issues (each listed once) with aggregate counts, and isolated elements |
 | `layout_diagram` | Run the deterministic auto-layout (respects locked elements) and mirror the result in the live editor |
 | `route_diagram` | Re-route the arrows without moving any element: all of them, or only the relationship `ids`. Locked routes are kept. Returns `requested` and `lockedKept`. Undoable |
-| `export_diagram` | Export the diagram to Mermaid, PlantUML, SVG, PNG or PDF. With `path` the file is written and the reply is compact; without it the content is returned inline (max 32 KB) |
+| `export_diagram` | Export the diagram to Mermaid, PlantUML, SVG, PNG or PDF. With `path` the file is written and the reply is compact. Without it the content is returned inline (max 32 KB) |
 | `update_document` | Set title, subtitle, project, author, organization, version, status, date, the `frame`/`showTitle`/`titleBlock` switches, the layout spacing (`nodeSpacing`/`nodeClearance`/`edgeClearance`) and the Markdown description without re-sending the diagram. Partial update. An empty string clears a field |
 | `render_diagram` | Render the open (or supplied) diagram to a PNG image (default) or SVG text, bounded in size. Read-only |
 | `preview_batch` | Dry run of `apply_batch`: same input, applied to a copy and not committed. Read-only |
 | `diff_document` | Compact change list against the last saved version on disk or a history snapshot. Read-only |
-| `apply_palette` | Assign a named color palette (`get_catalog` lists `palettes`) to the top-level containers, and packages nested in other elements get a lighter or darker shade of their parent's colour; colors already set are kept unless `overwrite` |
+| `apply_palette` | Assign a named color palette (`get_catalog` lists `palettes`) to the top-level containers, and packages nested in other elements get a lighter or darker shade of their parent's colour. Colors already set are kept unless `overwrite` |
 | `undo` | Undo the last edit made through MCP tools |
 | `redo` | Reapply the edit reverted by the last `undo` |
 
@@ -183,21 +183,21 @@ Common parameters:
 
 - `add_element`: `kind` (required), `id`, `name`, `text`, `isAbstract`, `x`, `y`, `width`, `height`, `stereotype`, `attributes`, `methods`, `color`, `parent`, `locked`, `props`, `override`.
 - `update_element`: `id` (required), any of the element fields, `fitToContent` (containers only: resize the container to its children, inner routes and labels plus padding and title band, keeping the children in place and re-routing its arrows, a locked container needs `override`), and `override`. An empty `stereotype`, `color` or `parent` clears the field. A provided `props` replaces the whole map.
-- `remove_element`: `id` (required); `override: true` is needed to delete a locked element.
+- `remove_element`: `id` (required). `override: true` is needed to delete a locked element.
 - `add_relationship`: `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints` (list of `{x, y}`), `color` (hex), `lineWeight` (`thin`, `normal` or `bold`, automatic when omitted: thin inside one top-level container, normal across containers), `locked`, `sourceSide`, `targetSide` (`top`, `right`, `bottom`, `left`, the side the arrow leaves from / arrives at, automatic when omitted), `props`. Omitting `waypoints` auto-routes the relationship around elements and other relationships.
 - `update_relationship`: `id` (required) and any relationship field. A provided `waypoints` list replaces the route. `[]` returns to automatic routing. An empty `color` clears the line colour (back to inheriting the source element's colour). An empty `lineWeight`, `sourceSide` or `targetSide` returns to automatic. Setting a side re-routes the arrow with it. `locked: true` freezes the route (it needs an existing route: let FlexUML route the arrow, then lock it, a batch cannot lock an arrow it has not routed yet). Changing the endpoints, `waypoints` or sides of a locked relationship needs `override: true`, like moving a locked element. `locked: false` unlocks it.
 - `apply_palette`: `palette` (required: `default`, `pastel`, `vivid` or `colorblind`), `overwrite` (default `false`), `diagram`, `sync`, `includeDocument`. Returns `assignments` as `{elementId: color}`.
 - `layout_diagram`: `direction` (`left-to-right`, the default, or `top-to-bottom`) and optional `options` with `nodeNode`, `nodeEdge`, `edgeEdge` and `includeIsolated`. Margins not given in `options` come from the document.
 - `validate_diagram`: optional `options` with the same margin fields.
-- `export_diagram`: `format` (`mermaid`, `plantuml`, `svg`, `png` or `pdf`) and optional `path`. PDF is a vector file with embedded fonts and selectable text. With `path` the reply is compact: `savedTo`, `format`, `mimeType`, `byteLength` and, for SVG/PNG, `width` and `height` (no content). Without `path` the content is inline (`text`, or `base64` for PNG); an export over 32 KB is refused with a hint to pass `path`.
+- `export_diagram`: `format` (`mermaid`, `plantuml`, `svg`, `png` or `pdf`) and optional `path`. PDF is a vector file with embedded fonts and selectable text. With `path` the reply is compact: `savedTo`, `format`, `mimeType`, `byteLength` and, for SVG/PNG, `width` and `height` (no content). Without `path` the content is inline (`text`, or `base64` for PNG). An export over 32 KB is refused with a hint to pass `path`.
 - `create_diagram`: `kind` (required), `title`, `description`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `nodeSpacing`, `nodeClearance`, `edgeClearance`, `sync`.
   A new diagram never inherits the file path of the previous document: it has no path until you pass one to `save_document` or save it from the editor.
 - Generated ids are one above the highest number already used with the same prefix (`class-1`, `class-2`, `class-4` makes the next `class-5`), so gaps left by removed elements are not refilled (removing the highest-numbered element does free its number).
-- `note` elements: `name` is the identifier and `text` is the visible multi-line body (word-wrapped, at most 280 units wide). Without `width`/`height` the note is sized from the text; with an empty `text` the name is shown.
+- `note` elements: `name` is the identifier and `text` is the visible multi-line body (word-wrapped, at most 280 units wide). Without `width`/`height` the note is sized from the text. With an empty `text` the name is shown.
 - `update_document`: any of `title`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `nodeSpacing`, `nodeClearance`, `edgeClearance`, `resetSpacing`, `description` (Markdown body), plus `diagram`, `sync`, `includeDocument`. Only the fields you pass change. An empty string clears a text field. It goes through the edit lock and the undo history.
 - `get_document`: optional `summary: true` returns counts and the validation summary only (use it for large documents).
-- `import_mermaid`: `source` (required; Mermaid text, or Markdown containing ```` ```mermaid ```` blocks), `open`. See [mermaid-import.md](mermaid-import.md) for the supported syntax.
-- `open_document` / `save_document`: `path` (absolute path), `sync`; `save_document` uses the current path when `path` is omitted.
+- `import_mermaid`: `source` (required, Mermaid text, or Markdown containing ```` ```mermaid ```` blocks), `open`. See [mermaid-import.md](mermaid-import.md) for the supported syntax.
+- `open_document` / `save_document`: `path` (absolute path), `sync`. `save_document` uses the current path when `path` is omitted.
 - `get_example`: `kind` (required).
 - `apply_batch`: `operations` (required, ordered), optional `diagram`, `sync`, and `override`. See below.
 - `render_diagram`: optional `format` (`png`, the default, or `svg`), `scale` (0.25 to 4, default 1), `maxDimension` (128 to 4096 pixels, default 2048) and `diagram`. See [Rendering, preview and history](#rendering-preview-and-history).
@@ -207,7 +207,7 @@ Common parameters:
 
 ## Semantic-Only Mode
 
-Describe semantics only: elements, names and relationships. Omit coordinates, sizes and waypoints; FlexUML places, sizes and routes them.
+Describe semantics only: elements, names and relationships. Omit coordinates, sizes and waypoints. FlexUML places, sizes and routes them.
 
 - `add_element` without `x`/`y` is placed in a free spot next to the existing diagram. Without `width`/`height` the catalog default size is used.
 - `add_relationship` and `update_relationship` without `waypoints` leave the route automatic. Waypoints are only needed to pin a route by hand.
@@ -237,7 +237,7 @@ Rules:
 - Operations run in order. If any operation fails, a semantic check fails, or a layout issue remains after FlexUML's automatic layout, the whole batch is rejected and the document is left unchanged. The error names the failing operation index, for example `operation 1 (add_relationship) failed: ...`.
 - When the batch leaves guardrail issues among the items it touched, FlexUML re-runs the automatic layout (locked elements stay put) before deciding. Items with explicit coordinates can move in that case.
 - Layout checks run after FlexUML has placed, sized and routed everything. Layout issues (overlap, too close, near node, edge overlap, crossing...) on elements added without coordinates or relationships added without waypoints never reject the batch: they come back as `layoutWarnings` (`count`, `byKind`, `examples`, `hint`) and `layout_diagram` resolves them. Semantic errors always reject, and so do layout issues that involve only explicit coordinates or waypoints, unless `override: true` is passed (`override` keeps its meaning for explicit geometry).
-- The success result is compact: `applied` (counts), `createdIds`, `updatedIds`, `removedIds`, `counts`, a `validation` summary and `synced`. See Compact results below; add `includeDocument: true` for the full document.
+- The success result is compact: `applied` (counts), `createdIds`, `updatedIds`, `removedIds`, `counts`, a `validation` summary and `synced`. See Compact results below. Add `includeDocument: true` for the full document.
 - Elements that the batch moves or resizes get their attached relationships re-routed once, after all operations. So do relationships whose `sourceSide` or `targetSide` changes, unless they are locked. This happens also with `override: true` (override only waives guardrail rejections). Relationships that the batch gives explicit `waypoints` keep them.
 
 Example:
@@ -279,7 +279,7 @@ Every diagram kind has the `image` element. A picture is stored in the document,
 
 `export_diagram` and `render_diagram` (SVG, PNG and PDF) draw a UML 2.5 frame with
 its name tag, a centred title and a title block. They follow the diagram front
-matter (see `markdown-format.md`); each call can hide them with the optional
+matter (see `markdown-format.md`). Each call can hide them with the optional
 booleans `frame`, `showTitle` and `titleBlock` (set to `false`). The title
 block falls back to the profile saved in the app settings for author,
 organization and project, and shows the document file name and its date.
@@ -337,13 +337,13 @@ The guide is also sent to the client at initialization as the server instruction
 }
 ```
 
-Each list is capped at 100 entries (`truncated` tells); the `summary` counts are always complete. A batch that would fail returns the same error as `apply_batch`.
+Each list is capped at 100 entries (`truncated` tells). The `summary` counts are always complete. A batch that would fail returns the same error as `apply_batch`.
 
 **`diff_document`** returns the same change list between a baseline and the open document. Changes to the title block fields, the export switches and the layout spacing are listed under `diagram`. The baseline is the last saved version on disk (the document needs a path) or, with `snapshotId`, the document as it was before an MCP edit. The result also has `baseline` and `availableSnapshots` (`{id, label}`, newest first).
 
 **Style keys.** Elements and relationships take style keys in `props` (`fill`, `stroke`, `stroke_style`, `shadow`, `radius`, `text_color`, `shape`, and for relationships `arrow_start`, `arrow_end`, `stroke_width`). Values are strings. An invalid value is ignored when drawing and reported in `designWarnings`. The full list is in [uml-support.md](uml-support.md#styles). A provided `props` replaces the whole map, so send every key that should stay.
 
-**Colours and abstraction.** `color` is a hex string on elements and relationships (invalid values are rejected; an empty string clears it on update). Inheritance is applied at render time and never written to the file: an element without a colour uses the colour of its nearest container (`parent`) that has one, and a relationship without a colour uses the colour of its source element. `apply_palette` colours the top-level containers (or the top-level elements when there are no containers) in document order and skips colours the user set unless `overwrite` is true. Abstraction follows UML 2.5: interfaces are rectangles with the keyword «interface» (element kind `interface`, available in class, component, package and C4 code diagrams), abstract classifiers have an italic name (kind `abstract_class`, stereotype `abstract`, or the boolean `isAbstract` on `add_element`, `update_element` and batch operations; the older props `abstract` / `isAbstract` = "true" are still accepted and converted to the field); realization is a dashed line with a hollow triangle, dependency and usage a dashed line with an open arrow.
+**Colours and abstraction.** `color` is a hex string on elements and relationships (invalid values are rejected, an empty string clears it on update). Inheritance is applied at render time and never written to the file: an element without a colour uses the colour of its nearest container (`parent`) that has one, and a relationship without a colour uses the colour of its source element. `apply_palette` colours the top-level containers (or the top-level elements when there are no containers) in document order and skips colours the user set unless `overwrite` is true. Abstraction follows UML 2.5: interfaces are rectangles with the keyword «interface» (element kind `interface`, available in class, component, package and C4 code diagrams), abstract classifiers have an italic name (kind `abstract_class`, stereotype `abstract`, or the boolean `isAbstract` on `add_element`, `update_element` and batch operations, the older props `abstract` / `isAbstract` = "true" are still accepted and converted to the field). Realization is a dashed line with a hollow triangle, dependency and usage a dashed line with an open arrow.
 
 **`undo` / `redo`** use a server-side history:
 
@@ -355,7 +355,7 @@ Each list is capped at 100 entries (`truncated` tells); the `summary` counts are
 
 ## Prompts
 
-The server advertises the `prompts` capability. Prompts are instruction templates a client can offer to the user or insert into a conversation; they do not read or change the document.
+The server advertises the `prompts` capability. Prompts are instruction templates a client can offer to the user or insert into a conversation. They do not read or change the document.
 
 | Prompt | Arguments | Purpose |
 | --- | --- | --- |

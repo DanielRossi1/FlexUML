@@ -114,7 +114,7 @@ pub(crate) fn quarantine_corrupt(path: &Path, reason: &str) {
     let _ = std::fs::remove_file(&target);
     match std::fs::rename(path, &target) {
         Ok(()) => eprintln!(
-            "FlexUML MCP settings `{}` are corrupt ({reason}); moved to `{}` and using defaults",
+            "FlexUML MCP settings `{}` are corrupt ({reason}). Moved to `{}` and using defaults",
             path.display(),
             target.display()
         ),
@@ -736,7 +736,7 @@ impl McpManager {
             }
             Some(Err(error)) => return Err(format!("live document error: {error}")),
             None if attached || self.bridge.is_attached() => {
-                return Err("the open editor did not answer in time; retry in a moment (the server will not edit a possibly stale copy)".to_owned());
+                return Err("the open editor did not answer in time. Retry in a moment (the server will not edit a possibly stale copy)".to_owned());
             }
             None => {}
         }
@@ -804,7 +804,7 @@ impl McpManager {
                 Some(Ok(_)) => outcome = SyncOutcome::confirmed(),
                 None if self.bridge.is_attached() => {
                     outcome = SyncOutcome::unconfirmed(
-                        "the open editor did not confirm the update in time; it may show a stale diagram",
+                        "the open editor did not confirm the update in time. It may show a stale diagram",
                     );
                 }
                 None => outcome = SyncOutcome::detached(),

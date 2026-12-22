@@ -187,7 +187,7 @@ pub fn cmd_check_all(args: &[String]) -> Result<(), String> {
             markdown.len()
         ))?;
         say(&format!(
-            "Semantic errors: {semantic_total} in {with_semantic} document(s); layout issues: {layout_total} in {with_layout} document(s){}",
+            "Semantic errors: {semantic_total} in {with_semantic} document(s). Layout issues: {layout_total} in {with_layout} document(s){}",
             if strict { " (strict)" } else { "" }
         ))?;
     }

@@ -1102,7 +1102,7 @@ async fn apply_batch_with_invalid_operation_leaves_document_unchanged() {
         .await;
     assert!(error, "invalid batch should fail: {result}");
     assert!(
-        result.to_string().contains("operation 1"),
+        result.to_string().contains("Operation 1"),
         "error should name the failing operation: {result}"
     );
 
@@ -1384,7 +1384,7 @@ async fn preview_batch_reports_changes_without_mutating() {
         )
         .await;
     assert!(error);
-    assert!(failed.as_str().unwrap().contains("operation 0"));
+    assert!(failed.as_str().unwrap().contains("Operation 0"));
     client.server.stop().await;
 }
 

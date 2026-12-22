@@ -912,7 +912,7 @@ impl Diagram {
             if not_agent {
                 warnings.push(ValidationIssue::new(
                     format!("relationships[{index}] ({})", rel.id),
-                    "delegation connects two agents; use `ai_invokes` for models and tools",
+                    "delegation connects two agents. Use `ai_invokes` for models and tools",
                 ));
             }
         }

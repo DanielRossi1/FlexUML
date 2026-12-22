@@ -758,7 +758,7 @@ fn cmd_palette(args: &[String]) -> Result<(), String> {
         println!("{} -> {}", assignment.element_id, assignment.color);
     }
     if plan.is_empty() {
-        println!("No element to colour (explicit colours are kept; use --overwrite).");
+        println!("No element to colour (explicit colours are kept, use --overwrite).");
     }
     if apply {
         service()

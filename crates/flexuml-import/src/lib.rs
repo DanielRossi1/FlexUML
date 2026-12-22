@@ -261,7 +261,7 @@ fn parse_block(lines: &[Line], start: usize) -> Parse<Outcome> {
         )),
         "C4Dynamic" | "C4Deployment" => Err(Failure::new(
             header.no,
-            format!("`{keyword}` is not supported; use C4Context, C4Container or C4Component"),
+            format!("`{keyword}` is not supported. Use C4Context, C4Container or C4Component"),
         )),
         other => Err(Failure::new(
             header.no,

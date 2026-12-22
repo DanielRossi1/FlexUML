@@ -180,7 +180,7 @@ impl C4 {
                 self.outcome.warn(
                     no,
                     format!(
-                        "`{macro_name}` is not valid in this diagram type; imported as `{chosen}`"
+                        "`{macro_name}` is not valid in this diagram type. Imported as `{chosen}`"
                     ),
                 );
                 chosen

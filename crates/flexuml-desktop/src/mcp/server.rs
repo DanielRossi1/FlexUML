@@ -558,7 +558,7 @@ pub struct CreateDiagramRequest {
     #[schemars(description = "Mirror the new document in the live editor (default true)")]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -572,7 +572,7 @@ pub struct OpenDocumentRequest {
     #[schemars(description = "Load the document in the live editor (default true)")]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -581,17 +581,17 @@ pub struct OpenDocumentRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveDocumentRequest {
-    #[schemars(description = "Destination path; defaults to the current document path")]
+    #[schemars(description = "Destination path. Defaults to the current document path")]
     pub path: Option<String>,
     #[schemars(description = "Optional diagram object to save instead of the live document")]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -605,7 +605,7 @@ pub struct ApplyMarkdownRequest {
     #[schemars(description = "Mirror the applied document in the live editor (default true)")]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -616,12 +616,12 @@ pub struct ApplyMarkdownRequest {
 pub struct AddElementRequest {
     #[schemars(description = "Element kind id allowed by the diagram")]
     pub kind: String,
-    #[schemars(description = "Optional id; generated when omitted")]
+    #[schemars(description = "Optional id. Generated when omitted")]
     pub id: Option<String>,
-    #[schemars(description = "Element name; defaults to the catalog default name")]
+    #[schemars(description = "Element name. Defaults to the catalog default name")]
     pub name: Option<String>,
     #[schemars(
-        description = "Multi-line body of a note (kind note); the name stays the identifier. Empty falls back to the name. Without width/height the note is sized from the wrapped text (max width 280)"
+        description = "Multi-line body of a note (kind note). The name stays the identifier. Empty falls back to the name. Without width/height the note is sized from the wrapped text (max width 280)"
     )]
     pub text: Option<String>,
     #[schemars(description = "Top-left X; omit x and y for automatic placement")]
@@ -643,17 +643,17 @@ pub struct AddElementRequest {
     #[schemars(description = "Free-form adapter properties")]
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
-    #[schemars(description = "Allow guardrail violations; use sparingly")]
+    #[schemars(description = "Allow guardrail violations. Use sparingly")]
     pub r#override: Option<bool>,
-    #[schemars(description = "Optional full diagram object; defaults to the live document")]
+    #[schemars(description = "Optional full diagram object. Defaults to the live document")]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -665,26 +665,26 @@ pub struct UpdateElementRequest {
     pub id: String,
     pub name: Option<String>,
     #[schemars(
-        description = "New note body; empty string clears it (the name is shown again). Resizes the note when width/height are omitted"
+        description = "New note body. Empty string clears it (the name is shown again). Resizes the note when width/height are omitted"
     )]
     pub text: Option<String>,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
     pub height: Option<f64>,
-    #[schemars(description = "New stereotype; empty string clears it")]
+    #[schemars(description = "New stereotype. Empty string clears it")]
     pub stereotype: Option<String>,
     #[schemars(description = "Abstract classifier flag (italic name)")]
     pub is_abstract: Option<bool>,
     pub attributes: Option<Vec<String>>,
     pub methods: Option<Vec<String>>,
-    #[schemars(description = "New accent color; empty string clears it")]
+    #[schemars(description = "New accent color. Empty string clears it")]
     pub color: Option<String>,
-    #[schemars(description = "New parent id; empty string clears containment")]
+    #[schemars(description = "New parent id. Empty string clears containment")]
     pub parent: Option<String>,
     pub locked: Option<bool>,
     #[schemars(
-        description = "Resize the container to its content (children, inner routes, labels) plus padding and title band; the children stay where they are, the container's x, y, width and height change, and its edges are re-routed. Only for containers (elements with children); a locked container needs override:true. Applied after the other fields of the same call"
+        description = "Resize the container to its content (children, inner routes, labels) plus padding and title band. The children stay where they are, the container's x, y, width and height change, and its edges are re-routed. Only for containers (elements with children). A locked container needs override:true. Applied after the other fields of the same call"
     )]
     pub fit_to_content: Option<bool>,
     #[schemars(description = "Replaces the props map when provided")]
@@ -694,11 +694,11 @@ pub struct UpdateElementRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -714,11 +714,11 @@ pub struct RemoveElementRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -735,12 +735,12 @@ pub struct AddRelationshipRequest {
     pub source_multiplicity: Option<String>,
     pub target_multiplicity: Option<String>,
     pub stereotype: Option<String>,
-    #[schemars(description = "Sequence message order; defaults to the next free order")]
+    #[schemars(description = "Sequence message order. Defaults to the next free order")]
     pub order: Option<u32>,
     #[schemars(description = "Optional user-edited orthogonal route points")]
     pub waypoints: Option<Vec<PointInput>>,
     #[schemars(
-        description = "Line color as hex (e.g. #d97706); omit to inherit the source element's color"
+        description = "Line color as hex (e.g. #d97706). Omit to inherit the source element's color"
     )]
     pub color: Option<String>,
     #[schemars(
@@ -765,11 +765,11 @@ pub struct AddRelationshipRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -781,21 +781,21 @@ pub struct UpdateRelationshipRequest {
     pub id: String,
     pub from: Option<String>,
     pub to: Option<String>,
-    #[schemars(description = "New label; empty string clears it")]
+    #[schemars(description = "New label. Empty string clears it")]
     pub label: Option<String>,
-    #[schemars(description = "New source multiplicity; empty string clears it")]
+    #[schemars(description = "New source multiplicity. Empty string clears it")]
     pub source_multiplicity: Option<String>,
-    #[schemars(description = "New target multiplicity; empty string clears it")]
+    #[schemars(description = "New target multiplicity. Empty string clears it")]
     pub target_multiplicity: Option<String>,
-    #[schemars(description = "New stereotype; empty string clears it")]
+    #[schemars(description = "New stereotype. Empty string clears it")]
     pub stereotype: Option<String>,
     pub order: Option<u32>,
     #[schemars(description = "Replaces the waypoints list when provided; [] clears it")]
     pub waypoints: Option<Vec<PointInput>>,
-    #[schemars(description = "New line color as hex; empty string clears it (back to inheriting)")]
+    #[schemars(description = "New line color as hex. Empty string clears it (back to inheriting)")]
     pub color: Option<String>,
     #[schemars(
-        description = "Line weight: thin, normal or bold; empty string returns to automatic (thin inside one top-level container, normal across)"
+        description = "Line weight: thin, normal or bold. Empty string returns to automatic (thin inside one top-level container, normal across)"
     )]
     pub line_weight: Option<String>,
     #[schemars(
@@ -817,11 +817,11 @@ pub struct UpdateRelationshipRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -834,11 +834,11 @@ pub struct RemoveRelationshipRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -848,17 +848,17 @@ pub struct RemoveRelationshipRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ApplyBatchRequest {
     #[schemars(
-        description = "Ordered operations; later ones may reference ids created earlier in the batch"
+        description = "Ordered operations. Later ones may reference ids created earlier in the batch"
     )]
     pub operations: Vec<BatchOperation>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -896,7 +896,7 @@ pub struct BatchOperation {
     pub methods: Option<Vec<String>>,
     pub color: Option<String>,
     #[schemars(
-        description = "Line weight: thin, normal or bold; empty string returns to automatic (thin inside one top-level container, normal across)"
+        description = "Line weight: thin, normal or bold. Empty string returns to automatic (thin inside one top-level container, normal across)"
     )]
     pub line_weight: Option<String>,
     pub parent: Option<String>,
@@ -1063,17 +1063,17 @@ pub struct UpdateDocumentRequest {
     )]
     pub reset_spacing: Option<bool>,
     #[schemars(
-        description = "Markdown description body of the document (free text below the front matter). Replaces the current one; empty string clears it"
+        description = "Markdown description body of the document (free text below the front matter). Replaces the current one. Empty string clears it"
     )]
     pub description: Option<String>,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -1093,11 +1093,11 @@ pub struct ApplyPaletteRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -1120,11 +1120,11 @@ pub struct LayoutRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -1144,7 +1144,7 @@ pub struct RouteRequest {
     )]
     pub sync: Option<bool>,
     #[schemars(
-        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false, get_document always returns it)"
     )]
     #[serde(default)]
     pub include_document: Option<bool>,
@@ -1450,7 +1450,7 @@ fn update_element_on(
     }
     if current.locked && !override_flag && (changes_geometry || changes_parent) {
         return Err(format!(
-            "element `{}` is locked; pass override:true to move, resize or reparent it",
+            "element `{}` is locked. Pass override:true to move, resize or reparent it",
             request.id
         ));
     }
@@ -1583,7 +1583,7 @@ fn remove_element_on(
         .ok_or_else(|| format!("element `{}` does not exist", request.id))?;
     if element.locked && !request.r#override.unwrap_or(false) {
         return Err(format!(
-            "element `{}` is locked; pass override:true to delete it",
+            "element `{}` is locked. Pass override:true to delete it",
             request.id
         ));
     }
@@ -2134,7 +2134,7 @@ fn layout_warnings(issues: &[LayoutIssue]) -> Value {
     json!({
         "count": issues.len(),
         "byKind": by_kind,
-        "hint": "these issues involve elements or relationships placed and routed automatically; run layout_diagram to resolve them, or validate_diagram to list them",
+        "hint": "these issues involve elements or relationships placed and routed automatically. Run layout_diagram to resolve them, or validate_diagram to list them",
         "examples": issues.iter().take(5).map(|issue| format!("[{}] {}", issue.kind.id(), issue.message)).collect::<Vec<_>>(),
     })
 }
@@ -2161,7 +2161,7 @@ pub(super) fn plan_batch(
         let label = operation.op.trim().to_owned();
         apply_batch_operation(&mut diagram, operation, batch_override, true, &mut outcome)
             .map_err(|error| {
-                format!("batch not applied; operation {index} ({label}) failed: {error}")
+                format!("batch not applied. Operation {index} ({label}) failed: {error}")
             })?;
     }
     check_semantics(&diagram).map_err(|error| format!("batch not applied; {error}"))?;
@@ -2329,7 +2329,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Search the open document's elements: optional filters kind, name (case-insensitive substring), parent (container id) and stereotype. Returns compact rows (id, kind, name, parent, stereotype) with count and truncated; use it to find ids instead of reading the whole document",
+        description = "Search the open document's elements: optional filters kind, name (case-insensitive substring), parent (container id) and stereotype. Returns compact rows (id, kind, name, parent, stereotype) with count and truncated. Use it to find ids instead of reading the whole document",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_elements(
@@ -2367,7 +2367,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with Mermaid blocks into FlexUML Markdown; optionally load the first result in the live editor",
+        description = "Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with Mermaid blocks into FlexUML Markdown. Optionally load the first result in the live editor",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -2431,7 +2431,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Describe semantics only (kind, name, parent): omit x/y, width and height and FlexUML places and sizes the element. The name is only an identifier (e.g. OrderService); put paths and details in attributes or props, one concept per element. Explicit positions that violate layout guardrails are rejected unless override is true. A note takes its visible, multi-line body from text (name stays the identifier) and is sized from it; isAbstract: true draws an abstract classifier with an italic name",
+        description = "Describe semantics only (kind, name, parent): omit x/y, width and height and FlexUML places and sizes the element. The name is only an identifier (e.g. OrderService). Put paths and details in attributes or props, one concept per element. Explicit positions that violate layout guardrails are rejected unless override is true. A note takes its visible, multi-line body from text (name stays the identifier) and is sized from it. IsAbstract: true draws an abstract classifier with an italic name",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2527,7 +2527,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. Operations run in order on one copy; if any operation, semantic check or layout check fails, nothing is changed. Omit x/y, width/height and waypoints: FlexUML places, sizes and routes them, and layout issues on that automatic geometry come back as layoutWarnings (run layout_diagram) instead of rejecting the batch; semantic errors and violations on explicit coordinates or waypoints still reject it unless override is true. Elements accept text (note body) and isAbstract. Names are only identifiers (e.g. OrderService): put paths and details in attributes or props, one concept per element, short verb labels on relationships. Use this for more than a few changes",
+        description = "Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. Operations run in order on one copy. If any operation, semantic check or layout check fails, nothing is changed. Omit x/y, width/height and waypoints: FlexUML places, sizes and routes them, and layout issues on that automatic geometry come back as layoutWarnings (run layout_diagram) instead of rejecting the batch. Semantic errors and violations on explicit coordinates or waypoints still reject it unless override is true. Elements accept text (note body) and isAbstract. Names are only identifiers (e.g. OrderService): put paths and details in attributes or props, one concept per element, short verb labels on relationships. Use this for more than a few changes",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -2573,7 +2573,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Undo the last edit made through MCP tools (bounded server-side history, not the canvas undo of the editor). The previous document is restored through the normal commit path; redo reverses it",
+        description = "Undo the last edit made through MCP tools (bounded server-side history, not the canvas undo of the editor). The previous document is restored through the normal commit path. Redo reverses it",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2605,7 +2605,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Validate semantic rules and layout guardrails; returns errors, warnings and isolated elements",
+        description = "Validate semantic rules and layout guardrails. Returns errors, warnings and isolated elements",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn validate_diagram(
@@ -2677,7 +2677,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Export the diagram to Mermaid, PlantUML, SVG, PNG or PDF. With `path` the file is written and the reply is compact (path, format, byte length, width/height); without `path` the content is returned inline, up to 32 KB (larger exports are refused: pass `path`)",
+        description = "Export the diagram to Mermaid, PlantUML, SVG, PNG or PDF. With `path` the file is written and the reply is compact (path, format, byte length, width/height). Without `path` the content is returned inline, up to 32 KB (larger exports are refused: pass `path`)",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

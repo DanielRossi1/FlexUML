@@ -127,7 +127,7 @@ fn component_in_container_diagram_is_mapped_with_a_warning() {
     let src = "C4Container\n Component(c, \"Comp\", \"Go\", \"d\")\n Person(p, \"P\")\n Rel(p, c, \"uses\")\n";
     let d = single(src);
     assert_eq!(named(&d, "Comp").kind.as_str(), "c4_container");
-    assert!(warned(src, "imported as"));
+    assert!(warned(src, "Imported as"));
 }
 
 #[test]
