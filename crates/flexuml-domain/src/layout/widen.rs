@@ -72,37 +72,6 @@ fn cut_for(diagram: &Diagram, options: &LayoutOptions, rels: &[String]) -> Optio
     let (a, b) = (points(rels.first()?)?, points(rels.get(1)?)?);
     let (horizontal, c, lo, hi) = parallel_runs(&a, &b, options.edge_edge)?;
     let gap = options.edge_edge + 0.5;
-    // Routes of the same corridor, one lane each.
-    let members: Vec<&Relationship> = diagram
-        .relationships
-        .iter()
-        .filter(|rel| {
-            let p = relationship_points(diagram, rel);
-            segments_of(&p).iter().any(|(u, v)| {
-                let (uc, vc) = if horizontal { (u.y, v.y) } else { (u.x, v.x) };
-                let (s0, s1) = if horizontal {
-                    (u.x.min(v.x), u.x.max(v.x))
-                } else {
-                    (u.y.min(v.y), u.y.max(v.y))
-                };
-                (uc - vc).abs() < 0.05
-                    && (uc - c).abs() < 2.0 * options.edge_edge
-                    && s1.min(hi) - s0.max(lo) > 2.0
-            })
-        })
-        .collect();
-    // Bundle mates share a lane.
-    let mut groups: Vec<Vec<&Relationship>> = Vec::new();
-    for rel in members {
-        match groups
-            .iter_mut()
-            .find(|group| group.iter().any(|other| bundle::are_mates(other, rel)))
-        {
-            Some(group) => group.push(rel),
-            None => groups.push(vec![rel]),
-        }
-    }
-    let lanes = groups.len();
     let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
     for element in diagram
         .elements
@@ -122,6 +91,24 @@ fn cut_for(diagram: &Diagram, options: &LayoutOptions, rels: &[String]) -> Optio
     if !low.is_finite() || !high.is_finite() {
         return None;
     }
+    // Routes of the same corridor (between the obstacles beside it), one lane
+    // each, not only those next to the pair that runs too close.
+    let lanes = diagram
+        .relationships
+        .iter()
+        .filter(|rel| {
+            let p = relationship_points(diagram, rel);
+            segments_of(&p).iter().any(|(u, v)| {
+                let (uc, vc) = if horizontal { (u.y, v.y) } else { (u.x, v.x) };
+                let (s0, s1) = if horizontal {
+                    (u.x.min(v.x), u.x.max(v.x))
+                } else {
+                    (u.y.min(v.y), u.y.max(v.y))
+                };
+                (uc - vc).abs() < 0.05 && uc > low && uc < high && s1.min(hi) - s0.max(lo) > 2.0
+            })
+        })
+        .count();
     let free = (high - low) - 2.0 * options.node_edge;
     let need = (lanes.max(2) as f64 - 1.0) * gap + 1.0;
     if free >= need {
@@ -195,6 +182,10 @@ fn apply(diagram: &mut Diagram, cut: &Cut) {
         }
     }
     for rel in &mut diagram.relationships {
+        // A locked route follows its elements through `reattach_locked_routes`.
+        if rel.locked {
+            continue;
+        }
         for p in &mut rel.waypoints {
             let value = if cut.horizontal { &mut p.y } else { &mut p.x };
             if *value >= cut.at {

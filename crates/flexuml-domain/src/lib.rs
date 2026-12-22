@@ -15,14 +15,16 @@ pub use catalog::{
     ELEMENT_SPECS, RELATIONSHIP_SPECS,
 };
 pub use layout::{
-    auto_layout, auto_size, check_layout, find_free_position, isolated_elements,
-    place_new_elements, relationship_label, relationship_label_anchors, relationship_points,
-    reroute_attached, reroute_relationships, route_is_clean, route_relationship, AutoSizeOptions,
-    LayoutDirection, LayoutIssue, LayoutIssueKind, LayoutOptions,
+    auto_layout, auto_size, check_layout, check_layout_all_pairs, check_margin, clamp_margin,
+    find_free_position, fit_container, isolated_elements, node_spacing_issues, place_new_elements,
+    reattach_locked_routes, relationship_label, relationship_label_anchors, relationship_points,
+    reroute_after_move, reroute_attached, reroute_relationships, route_is_clean,
+    route_relationship, AutoSizeOptions, LayoutDirection, LayoutIssue, LayoutIssueKind,
+    LayoutOptions, MARGIN_RANGE,
 };
 pub use model::{
-    effective_line_weight, Diagram, DiagramMeta, Element, ElementKind, LineWeight, Point,
-    Relationship, RelationshipKind, ValidationIssue,
+    effective_line_weight, Diagram, DiagramMeta, Element, ElementKind, LayoutMargins, LineWeight,
+    Point, Relationship, RelationshipKind, Side, ValidationIssue,
 };
 pub use palette::{
     apply_palette, effective_element_color, effective_relationship_color, find_palette,

@@ -59,7 +59,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         if root.is_dir() && is_flexuml_document(file) {
             continue;
         }
-        if migrate_file(file, &options, &mut taken, &mut counts)? {
+        if migrate_file(file, &options, &mut taken, &mut counts) {
             touched += 1;
         }
     }
@@ -129,16 +129,16 @@ fn migrate_file(
     options: &Options,
     taken: &mut BTreeSet<PathBuf>,
     counts: &mut Counts,
-) -> Result<bool, String> {
+) -> bool {
     let Ok(source) = std::fs::read_to_string(file) else {
         eprintln!(
             "warning: {}: not readable as UTF-8 text, skipped",
             file.display()
         );
-        return Ok(false);
+        return false;
     };
     if !source.contains("mermaid") {
-        return Ok(false);
+        return false;
     }
     let blocks = mermaid_blocks(&source);
     let lines: Vec<&str> = source.split_inclusive('\n').collect();
@@ -196,7 +196,7 @@ fn migrate_file(
         }
     }
     if replacements.is_empty() {
-        return Ok(false);
+        return false;
     }
 
     let mut rewritten = String::with_capacity(source.len());
@@ -221,11 +221,11 @@ fn migrate_file(
         if let Err(error) = FileDocumentStore::new().write(&file.to_string_lossy(), &rewritten) {
             eprintln!("error: {error}; `{}` left unchanged", file.display());
             counts.errors += 1;
-            return Ok(false);
+            return false;
         }
         println!("Updated {}", file.display());
     }
-    Ok(true)
+    true
 }
 
 enum Outcome {

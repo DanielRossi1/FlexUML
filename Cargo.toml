@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 
@@ -34,3 +34,11 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# Auto-layout is a search: its speed decides how good the drawing gets.
+[profile.release.package.flexuml-domain]
+opt-level = 3
+
+# Tests run many layouts, which is slow without optimizations.
+[profile.dev.package.flexuml-domain]
+opt-level = 3

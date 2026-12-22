@@ -38,7 +38,7 @@ impl DiagramService {
         }
     }
 
-    fn ensure_valid(&self, diagram: &Diagram) -> Result<(), AppError> {
+    fn ensure_valid(diagram: &Diagram) -> Result<(), AppError> {
         diagram.validate().map_err(AppError::Validation)
     }
 
@@ -62,17 +62,17 @@ impl DiagramUseCases for DiagramService {
     }
 
     fn validate(&self, diagram: &Diagram) -> Result<(), AppError> {
-        self.ensure_valid(diagram)
+        Self::ensure_valid(diagram)
     }
 
     fn encode_markdown(&self, diagram: &Diagram) -> Result<String, AppError> {
-        self.ensure_valid(diagram)?;
+        Self::ensure_valid(diagram)?;
         self.codec.encode(diagram)
     }
 
     fn parse_markdown(&self, markdown: &str) -> Result<Diagram, AppError> {
         let diagram = self.codec.decode(markdown)?;
-        self.ensure_valid(&diagram)?;
+        Self::ensure_valid(&diagram)?;
         Ok(diagram)
     }
 
@@ -87,7 +87,7 @@ impl DiagramUseCases for DiagramService {
     }
 
     fn save(&self, location: &str, diagram: &Diagram) -> Result<SavedDocument, AppError> {
-        self.ensure_valid(diagram)?;
+        Self::ensure_valid(diagram)?;
         let markdown = self.codec.encode(diagram)?;
         self.store.write(location, &markdown)?;
         Ok(SavedDocument {
@@ -97,10 +97,10 @@ impl DiagramUseCases for DiagramService {
     }
 
     fn export(&self, diagram: &Diagram, format: ExportFormat) -> Result<String, AppError> {
-        self.ensure_valid(diagram)?;
+        Self::ensure_valid(diagram)?;
         if format.is_binary() {
             return Err(AppError::Export(format!(
-                "{} is a binary format: use export_bytes or save_export",
+                "{} is a binary format: use export_bytes",
                 format.label()
             )));
         }
@@ -108,7 +108,7 @@ impl DiagramUseCases for DiagramService {
     }
 
     fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
-        self.ensure_valid(diagram)?;
+        Self::ensure_valid(diagram)?;
         self.exporter.export_bytes(diagram, format)
     }
 
@@ -118,7 +118,7 @@ impl DiagramUseCases for DiagramService {
         format: ExportFormat,
         options: &ExportOptions,
     ) -> Result<Vec<u8>, AppError> {
-        self.ensure_valid(diagram)?;
+        Self::ensure_valid(diagram)?;
         self.exporter.export_bytes_with(diagram, format, options)
     }
 
@@ -146,17 +146,6 @@ impl DiagramUseCases for DiagramService {
             location: location.to_owned(),
             contents,
         })
-    }
-
-    fn save_export_bytes(
-        &self,
-        location: &str,
-        diagram: &Diagram,
-        format: ExportFormat,
-    ) -> Result<String, AppError> {
-        let bytes = self.export_bytes(diagram, format)?;
-        self.store.write_bytes(location, &bytes)?;
-        Ok(location.to_owned())
     }
 
     fn import_mermaid(

@@ -4,6 +4,7 @@ mod decor;
 mod mermaid;
 mod plantuml;
 mod svg;
+mod theme;
 mod util;
 
 use flexuml_application::{AppError, DiagramExporter, ExportFormat, ExportOptions};

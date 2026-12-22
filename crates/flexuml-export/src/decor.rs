@@ -4,16 +4,10 @@
 use std::fmt::Write as _;
 
 use flexuml_application::{ExportOptions, ProfileDefaults};
-use flexuml_domain::text::{text_width, truncate_chars};
+use flexuml_domain::text::{text_width, text_width_bold, truncate_chars};
 use flexuml_domain::{Diagram, DiagramKind};
 
-const INK: &str = "#0f172a";
-const MUTED: &str = "#64748b";
-const BORDER: &str = "#cbd5e1";
-const EDGE: &str = "#475569";
-const ACCENT_SOFT: &str = "#e0e7ff";
-const SURFACE: &str = "#ffffff";
-const FONT: &str = "Inter, system-ui, sans-serif";
+use crate::theme::{self, BORDER, INK, MUTED, SURFACE};
 
 /// Space between the canvas edge and the frame.
 const OUTER: f64 = 12.0;
@@ -45,6 +39,7 @@ pub fn frame_abbreviation(kind: DiagramKind) -> &'static str {
         DiagramKind::Dag => "dag",
         DiagramKind::Dfd => "dfd",
         DiagramKind::Graph => "graph",
+        DiagramKind::AiArchitecture => "ai",
     }
 }
 
@@ -148,7 +143,7 @@ impl Decor {
         Some(Self {
             tag_w: tag
                 .as_deref()
-                .map_or(0.0, |text| text_width(text, 12.0) + 30.0),
+                .map_or(0.0, |text| text_width_bold(text, 12.0) + 30.0),
             tag,
             title: show_title.then_some(title),
             subtitle: (show_title && !subtitle.is_empty()).then_some(subtitle),
@@ -205,7 +200,7 @@ impl Decor {
         let title_w = self
             .title
             .as_deref()
-            .map_or(0.0, |text| text_width(text, 20.0) + 48.0);
+            .map_or(0.0, |text| text_width_bold(text, 20.0) + 48.0);
         let sub_w = self
             .subtitle
             .as_deref()
@@ -231,7 +226,7 @@ impl Decor {
         }
         let _ = writeln!(
             out,
-            "<rect x=\"{o}\" y=\"{o}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"{EDGE}\" stroke-width=\"1.4\"/>",
+            "<rect x=\"{o}\" y=\"{o}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"none\" stroke=\"{BORDER}\" stroke-width=\"1.2\"/>",
             super::svg_num(size.width - 2.0 * OUTER),
             super::svg_num(size.height - 2.0 * OUTER),
             o = OUTER
@@ -246,10 +241,13 @@ impl Decor {
         let mut y = outer;
         if let Some(tag) = &self.tag {
             let (x0, y0, w) = (outer, outer, self.tag_w);
+            let tag_fill = theme::FAMILIES[5].3;
+            // The tag follows the rounded corner of the frame.
             let _ = writeln!(
                 out,
-                "<path d=\"M {} {} H {} V {} L {} {} H {} Z\" fill=\"{ACCENT_SOFT}\" stroke=\"{EDGE}\" stroke-width=\"1.2\"/>\n<text x=\"{}\" y=\"{}\" font-size=\"12\" font-weight=\"600\" fill=\"{INK}\" font-family=\"{FONT}\">{}</text>",
-                num(x0), num(y0), num(x0 + w), num(y0 + TAG_H - 7.0),
+                "<path d=\"M {} {} Q {} {} {} {} H {} V {} L {} {} H {} Z\" fill=\"{tag_fill}\" stroke=\"{BORDER}\" stroke-width=\"1.2\"/>\n<text x=\"{}\" y=\"{}\" font-size=\"12\" font-weight=\"600\" fill=\"{INK}\">{}</text>",
+                num(x0), num(y0 + 8.0), num(x0), num(y0), num(x0 + 8.0), num(y0),
+                num(x0 + w), num(y0 + TAG_H - 7.0),
                 num(x0 + w - 8.0), num(y0 + TAG_H), num(x0),
                 num(x0 + 10.0), num(y0 + 15.0), esc(tag)
             );
@@ -259,7 +257,7 @@ impl Decor {
         if let Some(title) = &self.title {
             let _ = writeln!(
                 out,
-                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"{INK}\" font-family=\"{FONT}\">{}</text>",
+                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"{INK}\">{}</text>",
                 num(centre), num(y + 22.0), esc(title)
             );
             y += 34.0;
@@ -267,7 +265,7 @@ impl Decor {
         if let Some(subtitle) = &self.subtitle {
             let _ = writeln!(
                 out,
-                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" fill=\"{MUTED}\" font-family=\"{FONT}\">{}</text>",
+                "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" fill=\"{MUTED}\">{}</text>",
                 num(centre), num(y + 12.0), esc(subtitle)
             );
         }
@@ -284,7 +282,7 @@ impl Decor {
         let y = size.height - self.outer() - BLOCK_GAP - h;
         let _ = writeln!(
             out,
-            "<g class=\"title-block\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{SURFACE}\" stroke=\"{EDGE}\" stroke-width=\"1.2\"/>",
+            "<g class=\"title-block\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"8\" fill=\"{SURFACE}\" stroke=\"{BORDER}\" stroke-width=\"1.2\"/>",
             num(x), num(y), num(self.block_w), num(h)
         );
         let split = x + self.label_w + 16.0;
@@ -305,7 +303,7 @@ impl Decor {
             }
             let _ = writeln!(
                 out,
-                "<text x=\"{}\" y=\"{}\" font-size=\"9.5\" fill=\"{MUTED}\" font-family=\"{FONT}\">{}</text><text x=\"{}\" y=\"{}\" font-size=\"11\" fill=\"{INK}\" font-family=\"{FONT}\">{}</text>",
+                "<text x=\"{}\" y=\"{}\" font-size=\"9.5\" fill=\"{MUTED}\">{}</text><text x=\"{}\" y=\"{}\" font-size=\"11\" fill=\"{INK}\">{}</text>",
                 num(x + 7.0), num(top + 12.0), esc(label),
                 num(split + 7.0), num(top + 12.5), esc(value)
             );
@@ -313,7 +311,7 @@ impl Decor {
         if let Some(footer) = &self.footer {
             let _ = writeln!(
                 out,
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{BORDER}\" stroke-width=\"1\"/>\n<text x=\"{}\" y=\"{}\" text-anchor=\"end\" font-size=\"9\" fill=\"{MUTED}\" font-family=\"{FONT}\">{}</text>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{BORDER}\" stroke-width=\"1\"/>\n<text x=\"{}\" y=\"{}\" text-anchor=\"end\" font-size=\"9\" fill=\"{MUTED}\">{}</text>",
                 num(x), num(y + rows_h), num(x + self.block_w), num(y + rows_h),
                 num(x + self.block_w - 7.0), num(y + rows_h + 12.0), esc(footer)
             );

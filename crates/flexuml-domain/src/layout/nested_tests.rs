@@ -311,3 +311,65 @@ fn leaf_package_grows_to_show_its_attributes() {
     assert!(el.height >= text::content_height(el, el.width));
     assert!(el.height > 100.0);
 }
+
+/// Id, kind, parent, position and size of an element.
+type Placed<'a> = (&'a str, &'a str, Option<&'a str>, (f64, f64), (f64, f64));
+
+/// The spacing issues of elements placed as given.
+fn spacing(elements: &[Placed]) -> Vec<(LayoutIssueKind, Vec<String>)> {
+    let mut diagram = Diagram::new(DiagramKind::Component, "Spacing");
+    diagram.elements = elements
+        .iter()
+        .map(|(id, kind, parent, at, size)| {
+            let mut el = Element::new(*id, *kind, *id, at.0, at.1, size.0, size.1);
+            el.parent = parent.map(str::to_owned);
+            el
+        })
+        .collect();
+    check_layout(&diagram, &LayoutOptions::default())
+        .into_iter()
+        .filter(|i| {
+            matches!(
+                i.kind,
+                LayoutIssueKind::NodeOverlap | LayoutIssueKind::NodeTooClose
+            )
+        })
+        .map(|i| (i.kind, i.elements))
+        .collect()
+}
+
+#[test]
+fn siblings_in_a_container_keep_the_node_margin() {
+    let outer = ("p", "package", None, (0.0, 0.0), (700.0, 400.0));
+    let first = ("a", "component", Some("p"), (40.0, 60.0), (200.0, 100.0));
+    let second = |x: f64| ("b", "component", Some("p"), (x, 60.0), (200.0, 100.0));
+    let ids = vec!["a".to_owned(), "b".to_owned()];
+    assert_eq!(
+        spacing(&[outer, first, second(100.0)]),
+        [(LayoutIssueKind::NodeOverlap, ids.clone())]
+    );
+    assert_eq!(
+        spacing(&[outer, first, second(250.0)]),
+        [(LayoutIssueKind::NodeTooClose, ids)]
+    );
+    // Far enough apart, and each child lies over its own parent.
+    assert!(spacing(&[outer, first, second(300.0)]).is_empty());
+}
+
+#[test]
+fn nested_packages_and_ports_on_siblings() {
+    let outer = ("p", "package", None, (0.0, 0.0), (900.0, 600.0));
+    let left = ("q", "package", Some("p"), (40.0, 60.0), (400.0, 400.0));
+    let right = ("s", "package", Some("p"), (420.0, 60.0), (400.0, 400.0));
+    // Cousins are covered by their containers.
+    let in_left = ("a", "component", Some("q"), (230.0, 120.0), (200.0, 100.0));
+    let in_right = ("b", "component", Some("s"), (430.0, 120.0), (200.0, 100.0));
+    let port = ("o", "port", Some("p"), (30.0, 100.0), (54.0, 54.0));
+    assert_eq!(
+        spacing(&[outer, left, right, in_left, in_right, port]),
+        [(
+            LayoutIssueKind::NodeOverlap,
+            vec!["q".to_owned(), "s".to_owned()]
+        )]
+    );
+}

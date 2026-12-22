@@ -92,10 +92,8 @@ pub fn run() {
             commands::get_example,
             commands::settings_get,
             commands::settings_save,
-            commands::validate_diagram,
             commands::layout_diagram,
             commands::apply_palette_command,
-            commands::layout_report_command,
             commands::poll_document,
             commands::mcp_status,
             commands::mcp_attach,
@@ -107,6 +105,7 @@ pub fn run() {
             commands::mcp_respond,
             layout_commands::analyze_layout,
             layout_commands::settle_move,
+            layout_commands::fit_container_command,
             layout_commands::route_relationship_command,
             layout_commands::find_free_position_command,
         ])

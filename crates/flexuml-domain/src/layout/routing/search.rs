@@ -7,11 +7,18 @@
 //! unrelated to the route) + bend penalty + crossing penalty per already
 //! routed segment crossed. Ties break on f, then depth, then state index, so
 //! the result is deterministic.
+//!
+//! A route leaves and enters every terminal along a straight stub: the search
+//! starts at the end of the source stub and finishes at the start of the
+//! target stub. In a strict search a move that runs closer than the edge-edge
+//! margin to another route, or to a container border, is forbidden. A relaxed
+//! search only charges for it.
 
+use super::super::outline;
 use super::book::Book;
 use super::congestion::History;
 use super::index::FastMap;
-use super::ports::{element_ports, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
+use super::ports::{dir_side, element_ports, Side, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
 use super::scene::{Excluded, Scene};
 use super::*;
 
@@ -25,33 +32,42 @@ pub(super) struct Anchor {
 
 pub(super) struct Terminal {
     pub anchors: Vec<Anchor>,
+    /// Length of the straight run from a port before the first bend (zero for
+    /// a bare point).
+    pub stub: f64,
     /// Outline the route must not re-enter.
     pub rect: Option<Rect>,
 }
 
-/// Spacing of parallel routes in a corridor.
-const LANE_EXTRA: f64 = 0.3;
+/// Distance of a lane line from the segment it runs beside: just above the
+/// edge-edge margin, so that a neighbouring lane is always legal.
+const LANE_EXTRA: f64 = 0.5;
+/// Reach of the "running along another route" surcharge beyond the margin.
+const SHARING_REACH: f64 = 0.3;
 /// Surcharge of a move that runs along another route, per unit of length and
 /// per move.
 const SHARING_FACTOR: f64 = 1.0;
 const SHARING_FIXED: f64 = 30.0;
-/// Factor on the length of a move that runs along a bundle mate.
-const TRUNK_FACTOR: f64 = 0.6;
 /// Surcharge per unit of length (and fixed) of a move into a corridor whose
 /// free width cannot hold one more lane beside the routes already there.
 const FULL_FACTOR: f64 = 4.0;
 const FULL_FIXED: f64 = 200.0;
 /// How far from the terminals the routes of others add lane lines.
 const LANE_REACH: f64 = 300.0;
+/// The same in a large drawing, where every lane line multiplies the grid.
+const SPARSE_LANE_REACH: f64 = 100.0;
+/// Price of crossing a container border more often than the route needs: a
+/// route enters a container that holds its target once and leaves one that
+/// holds its source once, and never leaves a container it belongs to.
+const REENTRY_COST: f64 = 400.0;
 /// Cost of reusing a port that another route already occupies.
 const PORT_REUSE_COST: f64 = 60.0;
 
 /// Ports on the sides of `mine` that face `other`, at coordinates shared by
 /// both when their extents overlap (so the same coordinate is offered by the
 /// other element too).
-fn aligned_ports(mine: Rect, other: Rect) -> Vec<(usize, Point)> {
+fn aligned_ports(mine: Rect, other: Rect, step: f64, half: bool) -> Vec<(usize, Point)> {
     const INSET: f64 = 10.0;
-    const STEP: f64 = 13.0;
     let mut out = Vec::new();
     let span = |a0: f64, a1: f64, b0: f64, b1: f64| -> Vec<f64> {
         let (lo, hi) = (a0.max(b0) + INSET, a1.min(b1) - INSET);
@@ -59,7 +75,12 @@ fn aligned_ports(mine: Rect, other: Rect) -> Vec<(usize, Point)> {
             return Vec::new();
         }
         let mid = (lo + hi) / 2.0;
-        [0.0, -STEP, STEP, -2.0 * STEP, 2.0 * STEP]
+        let offsets: Vec<f64> = if half {
+            [-0.5, 0.5, -1.5, 1.5, -2.5, 2.5].map(|k| k * step).to_vec()
+        } else {
+            vec![0.0, -step, step, -2.0 * step, 2.0 * step]
+        };
+        offsets
             .iter()
             .map(|k| mid + k)
             .filter(|v| *v >= lo - 1e-9 && *v <= hi + 1e-9)
@@ -80,19 +101,70 @@ fn aligned_ports(mine: Rect, other: Rect) -> Vec<(usize, Point)> {
     out
 }
 
+/// Margins that shape the terminals of a route.
+#[derive(Clone, Copy)]
+pub(super) struct Spacing {
+    /// Distance between the extra aligned ports offered for straight runs.
+    pub port_step: f64,
+    /// Straight run kept at the end of every route (zero lifts the rule).
+    pub stub: f64,
+    /// Offer ports half a step off the middle instead of on it (an even number
+    /// of parallel routes has no route on the middle line).
+    pub half_lanes: bool,
+    /// Three or more routes join the same two elements.
+    pub lane_bundle: bool,
+}
+
 impl Terminal {
     /// Ports of `element`, plus ports facing `other` that line up with it so
-    /// that a straight route is possible when the two overlap.
+    /// that a straight route is possible when the two overlap. `side` keeps
+    /// only the ports of that side of the element.
     pub fn of_element(
         element: &Element,
         slot: usize,
         book: &Book,
         rel: usize,
         other: Rect,
+        spacing: Spacing,
+        side: Option<Side>,
     ) -> Self {
         let mut ports = element_ports(element);
         if is_plain_rect(element) {
-            ports.extend(aligned_ports(Rect::of(element), other));
+            let aligned = aligned_ports(
+                Rect::of(element),
+                other,
+                spacing.port_step,
+                spacing.half_lanes,
+            );
+            // A bundle of parallel routes takes its lanes from the aligned
+            // ports alone: the thirds of the side would pack them unevenly.
+            if spacing.lane_bundle && !aligned.is_empty() {
+                ports.retain(|(dir, _)| aligned.iter().all(|(d, _)| d != dir));
+            }
+            ports.extend(aligned);
+            // No port where the side of the shape curves away.
+            ports.retain(|(dir, point)| {
+                let side = dir_side(*dir);
+                let lat = match side {
+                    Side::Left | Side::Right => point.y,
+                    Side::Top | Side::Bottom => point.x,
+                };
+                outline::port_span(element, side)
+                    .is_none_or(|(a, b)| lat >= a - 0.01 && lat <= b + 0.01)
+            });
+        }
+        // Under a port or interface is its name: leave from there only when
+        // that side is asked for.
+        if side.is_none()
+            && matches!(
+                element.kind.as_str(),
+                "port" | "provided_interface" | "required_interface"
+            )
+        {
+            ports.retain(|(dir, _)| *dir != DIR_DOWN);
+        }
+        if let Some(side) = side {
+            ports.retain(|(dir, _)| dir_side(*dir) == side);
         }
         Self {
             anchors: ports
@@ -103,6 +175,7 @@ impl Terminal {
                     extra: PORT_REUSE_COST * book.port_uses(slot, rel, point) as f64,
                 })
                 .collect(),
+            stub: spacing.stub,
             rect: Some(Rect::of(element)),
         }
     }
@@ -117,6 +190,7 @@ impl Terminal {
                     extra: 0.0,
                 })
                 .collect(),
+            stub: 0.0,
             rect: None,
         }
     }
@@ -128,6 +202,9 @@ pub(super) struct Params<'a> {
     /// Extra cost factor per unrelated container a move runs through.
     pub container: f64,
     pub limit: usize,
+    /// Forbid (rather than charge for) runs too close to other routes and to
+    /// container borders.
+    pub strict: bool,
     /// Factor on the surcharge of running along another route.
     pub sharing: f64,
     /// Weight of the heuristic (1.0 is optimal; more trades length for speed).
@@ -146,6 +223,9 @@ pub(super) struct Job<'a> {
     pub params: &'a Params<'a>,
     /// Cost remembered from contested cells (negotiated routing).
     pub history: Option<&'a History>,
+    /// Keep-out zones of the end elements: only the terminal stubs and a
+    /// straight facing-port run may enter them.
+    pub own_zones: &'a [Rect],
 }
 
 pub(super) struct Path {
@@ -220,8 +300,8 @@ impl Ord for Item {
     }
 }
 
-/// Grid lines: obstacle outlines, the ports of both terminals and the stub
-/// line one margin out of every port, inside a frame around everything.
+/// Grid lines: obstacle outlines, the ports of both terminals and the end of
+/// the stub of every port, inside a frame around everything.
 fn grid_lines(job: &Job, source: &Terminal, target: &Terminal) -> Option<(Vec<f64>, Vec<f64>)> {
     let margin = job.scene.node_edge + 1.0;
     let mut xs = job.scene.xs.clone();
@@ -230,13 +310,24 @@ fn grid_lines(job: &Job, source: &Terminal, target: &Terminal) -> Option<(Vec<f6
         for anchor in &terminal.anchors {
             xs.push(anchor.point.x);
             ys.push(anchor.point.y);
-            let beyond = step_point(anchor.point, anchor.dir, margin);
+            let beyond = step_point(anchor.point, anchor.dir, terminal.stub.max(margin));
             xs.push(beyond.x);
             ys.push(beyond.y);
+            if terminal.stub > 0.0 {
+                let end = step_point(anchor.point, anchor.dir, terminal.stub);
+                xs.push(end.x);
+                ys.push(end.y);
+            }
         }
         if let Some(rect) = terminal.rect {
             xs.extend([rect.x, rect.right()]);
             ys.extend([rect.y, rect.bottom()]);
+            // Lines along the clearance zone, for detours around the element.
+            if terminal.stub > 0.0 {
+                let zone = rect.inflate(terminal.stub);
+                xs.extend([zone.x, zone.right()]);
+                ys.extend([zone.y, zone.bottom()]);
+            }
         }
     }
     // Lanes beside the routes near the two terminals.
@@ -254,17 +345,22 @@ fn grid_lines(job: &Job, source: &Terminal, target: &Terminal) -> Option<(Vec<f6
             corridor.3 = corridor.3.max(anchor.point.y);
         }
     }
+    let reach = if job.scene.sparse_lanes {
+        SPARSE_LANE_REACH
+    } else {
+        LANE_REACH
+    };
     let area = Rect {
-        x: corridor.0 - LANE_REACH,
-        y: corridor.1 - LANE_REACH,
-        w: corridor.2 - corridor.0 + 2.0 * LANE_REACH,
-        h: corridor.3 - corridor.1 + 2.0 * LANE_REACH,
+        x: corridor.0 - reach,
+        y: corridor.1 - reach,
+        w: corridor.2 - corridor.0 + 2.0 * reach,
+        h: corridor.3 - corridor.1 + 2.0 * reach,
     };
     let (lane_x, lane_y) = job.book.lane_lines(
         job.rel,
         area,
-        job.scene.edge_edge + LANE_EXTRA - 0.1,
-        job.scene.sparse_lanes,
+        job.scene.edge_edge + LANE_EXTRA,
+        !job.params.strict,
     );
     xs.extend(lane_x);
     ys.extend(lane_y);
@@ -287,17 +383,179 @@ fn grid_lines(job: &Job, source: &Terminal, target: &Terminal) -> Option<(Vec<f6
     Some((xs, ys))
 }
 
-pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Option<Path> {
+/// Price of a move in a relaxed search that runs along other routes (nudging
+/// separates them afterwards when the corridor has room) or along a
+/// container border, and of a move into a corridor too narrow for one more
+/// lane.
+fn relaxed_surcharge(job: &Job, a: Point, b: Point) -> f64 {
+    let edge_edge = job.scene.edge_edge;
+    let length = segment_length(a, b);
+    let others = job
+        .book
+        .parallel_within(job.rel, a, b, edge_edge + SHARING_REACH);
+    let mut surcharge = 0.0;
+    if job.scene.runs_along_border(a, b) {
+        surcharge += (length * SHARING_FACTOR + SHARING_FIXED) * job.params.sharing;
+    }
+    if others > 0 {
+        surcharge += (length * SHARING_FACTOR + SHARING_FIXED) * job.params.sharing;
+        let horiz = (a.y - b.y).abs() < 0.05;
+        let (lo, hi) = if horiz {
+            (a.x.min(b.x), a.x.max(b.x))
+        } else {
+            (a.y.min(b.y), a.y.max(b.y))
+        };
+        let c = if horiz { a.y } else { a.x };
+        let (low, high) = job.scene.channel(horiz, c, lo, hi);
+        let lanes = ((high - low) / (edge_edge + 0.5)).floor() + 1.0;
+        if (others as f64) + 1.0 > lanes {
+            surcharge += length * FULL_FACTOR + FULL_FIXED;
+        }
+    }
+    surcharge
+}
+
+/// Reusable storage for the states of one `find_path` search. Most grids are
+/// small enough for flat arrays indexed by state. Larger ones keep the sparse
+/// map so a huge drawing never allocates proportional to the whole grid.
+#[derive(Default)]
+pub(super) struct Workspace {
+    dense: bool,
+    epoch: u32,
+    known_count: usize,
+    stamp: Vec<u32>,
+    g: Vec<f64>,
+    parent: Vec<usize>,
+    seed: Vec<usize>,
+    closed: Vec<u32>,
+    cost_stamp: Vec<u32>,
+    cost_val: Vec<f64>,
+    known: FastMap<usize, (f64, usize, usize)>,
+    costs: FastMap<usize, Option<f64>>,
+    closed_sparse: FastMap<usize, ()>,
+}
+
+/// Above this many states the flat arrays would cost more memory than the
+/// states a single search can expand.
+const MAX_DENSE_STATES: usize = 2_000_000;
+
+impl Workspace {
+    fn begin(&mut self, states: usize) {
+        self.known_count = 0;
+        self.dense = states <= MAX_DENSE_STATES;
+        if !self.dense {
+            self.known.clear();
+            self.costs.clear();
+            self.closed_sparse.clear();
+            return;
+        }
+        if self.epoch == u32::MAX {
+            self.stamp.fill(0);
+            self.closed.fill(0);
+            self.cost_stamp.fill(0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        if self.stamp.len() < states {
+            self.stamp.resize(states, 0);
+            self.g.resize(states, 0.0);
+            self.parent.resize(states, usize::MAX);
+            self.seed.resize(states, usize::MAX);
+            self.closed.resize(states, 0);
+            self.cost_stamp.resize(states, 0);
+            self.cost_val.resize(states, 0.0);
+        }
+    }
+
+    fn known(&self, state: usize) -> Option<(f64, usize, usize)> {
+        if self.dense {
+            (self.stamp[state] == self.epoch)
+                .then(|| (self.g[state], self.parent[state], self.seed[state]))
+        } else {
+            self.known.get(&state).copied()
+        }
+    }
+
+    fn set_known(&mut self, state: usize, g: f64, parent: usize, seed: usize) {
+        if self.dense {
+            if self.stamp[state] != self.epoch {
+                self.stamp[state] = self.epoch;
+                self.known_count += 1;
+            }
+            self.g[state] = g;
+            self.parent[state] = parent;
+            self.seed[state] = seed;
+        } else {
+            if self.known.insert(state, (g, parent, seed)).is_none() {
+                self.known_count += 1;
+            }
+        }
+    }
+
+    fn known_count(&self) -> usize {
+        self.known_count
+    }
+
+    fn mark_closed(&mut self, state: usize) -> bool {
+        if self.dense {
+            if self.closed[state] == self.epoch {
+                true
+            } else {
+                self.closed[state] = self.epoch;
+                false
+            }
+        } else {
+            self.closed_sparse.insert(state, ()).is_some()
+        }
+    }
+
+    fn cost(&self, key: usize) -> Option<Option<f64>> {
+        if self.dense {
+            (self.cost_stamp[key] == self.epoch).then(|| {
+                let value = self.cost_val[key];
+                (!value.is_nan()).then_some(value)
+            })
+        } else {
+            self.costs.get(&key).copied()
+        }
+    }
+
+    fn set_cost(&mut self, key: usize, value: Option<f64>) {
+        if self.dense {
+            self.cost_stamp[key] = self.epoch;
+            self.cost_val[key] = value.unwrap_or(f64::NAN);
+        } else {
+            self.costs.insert(key, value);
+        }
+    }
+}
+
+pub(super) fn find_path(
+    job: &Job,
+    source: &Terminal,
+    target: &Terminal,
+    workspace: &mut Workspace,
+) -> Option<Path> {
     let (xs, ys) = grid_lines(job, source, target)?;
     let params_weight = job.params.weight;
     let (nx, ny) = (xs.len(), ys.len());
     let state_of = |ix: usize, iy: usize, dir: usize| (ix * ny + iy) * 4 + dir;
     let source_body = source.rect.and_then(shrink_rect);
     let target_body = target.rect.and_then(shrink_rect);
-    let hits = |a: Point, b: Point| -> bool {
+    // With stubs the ends are full obstacles (see `Job::own_zones`). The
+    // stub moves and the direct run pass `free` to be exempt.
+    let zoned = (source.stub > 0.0 || target.stub > 0.0) && !job.own_zones.is_empty();
+    let hits = |a: Point, b: Point, free: bool| -> bool {
         job.scene.blocked(job.excluded, a, b)
-            || source_body.is_some_and(|rect| segment_intersects_rect(a, b, rect))
-            || target_body.is_some_and(|rect| segment_intersects_rect(a, b, rect))
+            || (!free
+                && if zoned {
+                    job.own_zones
+                        .iter()
+                        .any(|zone| segment_intersects_rect(a, b, *zone))
+                } else {
+                    source_body.is_some_and(|rect| segment_intersects_rect(a, b, rect))
+                        || target_body.is_some_and(|rect| segment_intersects_rect(a, b, rect))
+                })
     };
     let containers: Vec<Rect> = job
         .scene
@@ -305,8 +563,36 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
         .filter(|(slot, _)| !job.related.contains(slot))
         .map(|(_, rect)| rect)
         .collect();
-    let move_cost = |a: Point, b: Point| -> Option<f64> {
-        if hits(a, b) {
+    // Containers whose border a move may cross only in one direction:
+    // (outline, `true` when entering is the forbidden direction).
+    let (route_from, route_to) = job.book.ends[job.rel].unzip();
+    let (from_chain, to_chain) = (
+        route_from.map(|s| job.scene.lineage(s)).unwrap_or_default(),
+        route_to.map(|s| job.scene.lineage(s)).unwrap_or_default(),
+    );
+    let one_way: Vec<(Rect, bool)> = if source.rect.is_none() || target.rect.is_none() {
+        Vec::new()
+    } else {
+        job.scene
+            .containers()
+            .filter(|(slot, _)| Some(*slot) != route_from && Some(*slot) != route_to)
+            .filter_map(|(slot, rect)| {
+                match (from_chain.contains(&slot), to_chain.contains(&slot)) {
+                    (true, false) => Some((rect, true)),
+                    (_, true) => Some((rect, false)),
+                    _ => None,
+                }
+            })
+            .collect()
+    };
+    let strictly_inside = |rect: &Rect, p: Point| {
+        p.x > rect.x + 0.05
+            && p.x < rect.right() - 0.05
+            && p.y > rect.y + 0.05
+            && p.y < rect.bottom() - 0.05
+    };
+    let move_cost_in = |a: Point, b: Point, free: bool| -> Option<f64> {
+        if hits(a, b, free) {
             return None;
         }
         let mid = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
@@ -316,52 +602,51 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
                 mid.x > rect.x && mid.x < rect.right() && mid.y > rect.y && mid.y < rect.bottom()
             })
             .count() as f64;
-        let crossings = job.book.crossings(job.scene, job.rel, a, b) as f64;
-        let mut along = segment_length(a, b) * (1.0 + job.params.container * inside);
-        // Running along another route is allowed (nudging separates them
-        // when the corridor has room) but costs a surcharge on its length;
-        // running along a bundle mate (same kind, same end) is a shared trunk
-        // and is cheaper than a lane of its own.
-        let lane = job.scene.edge_edge + LANE_EXTRA;
-        let (others, mates) = job.book.parallel_split(job.scene, job.rel, a, b, lane);
-        let mut surcharge = 0.0;
-        if others > 0 {
-            surcharge =
-                (segment_length(a, b) * SHARING_FACTOR + SHARING_FIXED) * job.params.sharing;
-            let horiz = (a.y - b.y).abs() < 0.05;
-            let (lo, hi) = if horiz {
-                (a.x.min(b.x), a.x.max(b.x))
-            } else {
-                (a.y.min(b.y), a.y.max(b.y))
-            };
-            let c = if horiz { a.y } else { a.x };
-            let (low, high) = job.scene.channel(horiz, c, lo, hi);
-            let lanes = ((high - low) / (job.scene.edge_edge + 0.5)).floor() + 1.0;
-            if (others as f64) + 1.0 > lanes {
-                surcharge += segment_length(a, b) * FULL_FACTOR + FULL_FIXED;
+        let edge_edge = job.scene.edge_edge;
+        let (crossings, close) = job.book.probe(job.scene, job.rel, a, b, edge_edge);
+        let along = segment_length(a, b) * (1.0 + job.params.container * inside);
+        let surcharge = if job.params.strict {
+            // Too close to another route or to a container border: no move.
+            if close || job.scene.runs_along_border(a, b) {
+                return None;
             }
-        } else if mates > 0 {
-            along *= TRUNK_FACTOR;
-        }
+            0.0
+        } else {
+            relaxed_surcharge(job, a, b)
+        };
+        let crossings = crossings as f64;
         let mut cost = along + surcharge + job.params.crossing * crossings;
+        if !free {
+            for (rect, no_entry) in &one_way {
+                let (was, now) = (strictly_inside(rect, a), strictly_inside(rect, b));
+                if was != now && was != *no_entry {
+                    cost += REENTRY_COST;
+                }
+            }
+        }
         if let Some(history) = job.history {
             cost += history.along(a, b);
         }
         Some(cost)
     };
+    let move_cost = |a: Point, b: Point| move_cost_in(a, b, false);
+    let stub_cost = |a: Point, b: Point| move_cost_in(a, b, true);
 
-    let targets: Vec<(usize, usize, usize, usize)> = target
+    // Target stubs: (cell of the stub end, anchor, cost of the stub itself).
+    let targets: Vec<(usize, usize, usize, f64)> = target
         .anchors
         .iter()
         .enumerate()
         .filter_map(|(anchor, a)| {
-            let ix = coord_index(&xs, a.point.x)?;
-            let iy = coord_index(&ys, a.point.y)?;
-            let (nix, niy) = next_index(ix, iy, a.dir, nx, ny)?;
-            if hits(Point::new(xs[nix], ys[niy]), a.point) {
-                return None;
-            }
-            Some((ix, iy, (a.dir + 2) % 4, anchor))
+            let end = step_point(a.point, a.dir, target.stub);
+            let ix = coord_index(&xs, end.x)?;
+            let iy = coord_index(&ys, end.y)?;
+            let inward = if target.stub > 0.0 {
+                stub_cost(end, a.point)?
+            } else {
+                0.0
+            };
+            Some((ix, iy, anchor, inward))
         })
         .collect();
     if targets.is_empty() {
@@ -385,26 +670,26 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
     };
 
     // state -> (cost, parent state, seed anchor)
-    let mut known: FastMap<usize, (f64, usize, usize)> = FastMap::default();
+    workspace.begin(nx * ny * 4);
     let mut heap = std::collections::BinaryHeap::new();
     for (index, anchor) in source.anchors.iter().enumerate() {
-        let (Some(ix), Some(iy)) = (
-            coord_index(&xs, anchor.point.x),
-            coord_index(&ys, anchor.point.y),
-        ) else {
+        let end = step_point(anchor.point, anchor.dir, source.stub);
+        let (Some(ix), Some(iy)) = (coord_index(&xs, end.x), coord_index(&ys, end.y)) else {
             continue;
         };
-        let Some((nix, niy)) = next_index(ix, iy, anchor.dir, nx, ny) else {
-            continue;
+        let outward = if source.stub > 0.0 {
+            let Some(cost) = stub_cost(anchor.point, end) else {
+                continue;
+            };
+            cost
+        } else {
+            0.0
         };
-        let next = Point::new(xs[nix], ys[niy]);
-        let Some(cost) = move_cost(anchor.point, next) else {
-            continue;
-        };
-        let cost = cost + anchor.extra;
-        let state = state_of(nix, niy, anchor.dir);
-        if known.get(&state).is_none_or(|entry| cost < entry.0) {
-            known.insert(state, (cost, usize::MAX, index));
+        let cost = outward + anchor.extra;
+        let next = Point::new(xs[ix], ys[iy]);
+        let state = state_of(ix, iy, anchor.dir);
+        if workspace.known(state).is_none_or(|entry| cost < entry.0) {
+            workspace.set_known(state, cost, usize::MAX, index);
             heap.push(Item {
                 f: cost + params_weight * heuristic(next),
                 g: cost,
@@ -413,14 +698,18 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
         }
     }
 
-    let mut costs: FastMap<usize, Option<f64>> = FastMap::default();
     let mut best: Option<(f64, usize, usize)> = None;
     let mut expanded = 0usize;
     while let Some(item) = heap.pop() {
-        let Some(entry) = known.get(&item.state) else {
+        let Some(entry) = workspace.known(item.state) else {
             continue;
         };
         if item.g > entry.0 + 1e-9 {
+            continue;
+        }
+        // Each state is expanded once (a weighted heuristic is not
+        // consistent, and reopening states multiplies the work).
+        if workspace.mark_closed(item.state) {
             continue;
         }
         if best.is_some_and(|(cost, ..)| item.f >= cost) {
@@ -434,9 +723,17 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
         let cell = item.state / 4;
         let (ix, iy) = (cell / ny, cell % ny);
         let point = Point::new(xs[ix], ys[iy]);
-        for &(tix, tiy, tdir, anchor) in &targets {
-            if tix == ix && tiy == iy && tdir == dir {
-                let total = item.g + target.anchors[anchor].extra;
+        for &(tix, tiy, anchor, inward) in &targets {
+            let facing = target.anchors[anchor].dir;
+            // The stub is entered straight. Arriving sideways costs a bend,
+            // and turning back along the stub is not a route.
+            if tix == ix && tiy == iy && dir != facing {
+                let turn = if dir == (facing + 2) % 4 {
+                    0.0
+                } else {
+                    job.params.bend
+                };
+                let total = item.g + target.anchors[anchor].extra + inward + turn;
                 if best.is_none_or(|(cost, ..)| total < cost) {
                     best = Some((total, item.state, anchor));
                 }
@@ -451,17 +748,24 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
             };
             let next = Point::new(xs[nix], ys[niy]);
             let key = state_of(ix, iy, ndir);
-            let cost = *costs.entry(key).or_insert_with(|| move_cost(point, next));
+            let cost = match workspace.cost(key) {
+                Some(cached) => cached,
+                None => {
+                    let computed = move_cost(point, next);
+                    workspace.set_cost(key, computed);
+                    computed
+                }
+            };
             let Some(cost) = cost else { continue };
             let bend = if ndir != dir { job.params.bend } else { 0.0 };
             let g = item.g + cost + bend;
             let next_state = state_of(nix, niy, ndir);
-            if known
-                .get(&next_state)
+            if workspace
+                .known(next_state)
                 .is_none_or(|entry| g < entry.0 - 1e-9)
             {
-                let seed = known.get(&item.state).map_or(usize::MAX, |entry| entry.2);
-                known.insert(next_state, (g, item.state, seed));
+                let seed = entry.2;
+                workspace.set_known(next_state, g, item.state, seed);
                 heap.push(Item {
                     f: g + params_weight * heuristic(next),
                     g,
@@ -473,21 +777,76 @@ pub(super) fn find_path(job: &Job, source: &Terminal, target: &Terminal) -> Opti
     if let Some(spent) = job.params.spent {
         spent.set(spent.get() + expanded);
     }
-    let (cost, end_state, end_anchor) = best?;
+    // Ports that face each other along one line may be joined by a straight
+    // run, however close they are (shorter than two stubs).
+    let direct = (source.stub > 0.0 && target.stub > 0.0)
+        .then(|| {
+            let mut found: Option<(f64, Point, Point)> = None;
+            for s in &source.anchors {
+                for t in &target.anchors {
+                    if t.dir != (s.dir + 2) % 4 {
+                        continue;
+                    }
+                    let length = segment_length(s.point, t.point);
+                    let ahead = step_point(s.point, s.dir, length);
+                    if length < 0.5 || segment_length(ahead, t.point) > 0.05 {
+                        continue;
+                    }
+                    let Some(cost) = stub_cost(s.point, t.point) else {
+                        continue;
+                    };
+                    let total = cost + s.extra + t.extra;
+                    if found.is_none_or(|(c, ..)| total < c) {
+                        found = Some((total, s.point, t.point));
+                    }
+                }
+            }
+            found
+        })
+        .flatten();
+    let searched = best.and_then(|(cost, end_state, end_anchor)| {
+        walk_back(
+            workspace, &xs, &ys, ny, source, target, cost, end_state, end_anchor,
+        )
+    });
+    match (searched, direct) {
+        (Some(path), Some((cost, ..))) if cost >= path.cost => Some(path),
+        (_, Some((cost, from, to))) => Some(Path {
+            cost,
+            points: vec![from, to],
+        }),
+        (searched, None) => searched,
+    }
+}
+
+/// The path that ends in `end_state`, from the parents recorded in
+/// `workspace`.
+#[allow(clippy::too_many_arguments)]
+fn walk_back(
+    workspace: &Workspace,
+    xs: &[f64],
+    ys: &[f64],
+    ny: usize,
+    source: &Terminal,
+    target: &Terminal,
+    cost: f64,
+    end_state: usize,
+    end_anchor: usize,
+) -> Option<Path> {
     let mut chain = Vec::new();
     let mut cursor = end_state;
     loop {
         chain.push(cursor);
-        let entry = known.get(&cursor)?;
+        let entry = workspace.known(cursor)?;
         if entry.1 == usize::MAX {
             break;
         }
         cursor = entry.1;
-        if chain.len() > known.len() + 8 {
+        if chain.len() > workspace.known_count() + 8 {
             return None;
         }
     }
-    let start = known.get(chain.last()?)?.2;
+    let start = workspace.known(*chain.last()?)?.2;
     let mut points = vec![source.anchors.get(start)?.point];
     for state in chain.iter().rev() {
         let cell = *state / 4;

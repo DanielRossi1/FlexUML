@@ -53,8 +53,18 @@ const ICONS = {
   unlock: `<rect ${STROKE} x="5" y="11" width="14" height="10" rx="2"/><path ${STROKE} d="M8 11V7a4 4 0 0 1 7.7-1.5"/>`,
   mcp: `<path ${STROKE} d="M9 2v4M15 2v4"/><path ${STROKE} d="M6 6h12v4a6 6 0 0 1-12 0z"/><path ${STROKE} d="M12 16v6"/>`,
   layout: `<rect ${STROKE} x="9" y="3" width="6" height="5" rx="1"/><rect ${STROKE} x="3" y="16" width="6" height="5" rx="1"/><rect ${STROKE} x="15" y="16" width="6" height="5" rx="1"/><path ${STROKE} d="M12 8v4M6 16v-4h12v4"/>`,
+  route: `<circle ${STROKE} cx="5" cy="18" r="2"/><circle ${STROKE} cx="19" cy="6" r="2"/><path ${STROKE} d="M7 18h6a3 3 0 0 0 3-3V9a3 3 0 0 1 1-1.8"/>`,
+  fit: `<path ${STROKE} d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect ${STROKE} x="9" y="9" width="6" height="6" rx="1"/>`,
   waypoint: `<path ${STROKE} d="M4 18 10 8l10 6"/><circle ${STROKE} cx="10" cy="8" r="2.5"/>`,
   warning: `<path ${STROKE} d="M10.3 4.2 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path ${STROKE} d="M12 9v4M12 17h.01"/>`,
+  "align-left": `<path ${STROKE} d="M4 3v18"/><rect ${STROKE} x="7" y="6" width="13" height="4" rx="1"/><rect ${STROKE} x="7" y="14" width="8" height="4" rx="1"/>`,
+  "align-hcenter": `<path ${STROKE} d="M12 3v18"/><rect ${STROKE} x="5" y="6" width="14" height="4" rx="1"/><rect ${STROKE} x="8" y="14" width="8" height="4" rx="1"/>`,
+  "align-right": `<path ${STROKE} d="M20 3v18"/><rect ${STROKE} x="4" y="6" width="13" height="4" rx="1"/><rect ${STROKE} x="9" y="14" width="8" height="4" rx="1"/>`,
+  "align-top": `<path ${STROKE} d="M3 4h18"/><rect ${STROKE} x="6" y="7" width="4" height="13" rx="1"/><rect ${STROKE} x="14" y="7" width="4" height="8" rx="1"/>`,
+  "align-vcenter": `<path ${STROKE} d="M3 12h18"/><rect ${STROKE} x="6" y="5" width="4" height="14" rx="1"/><rect ${STROKE} x="14" y="8" width="4" height="8" rx="1"/>`,
+  "align-bottom": `<path ${STROKE} d="M3 20h18"/><rect ${STROKE} x="6" y="4" width="4" height="13" rx="1"/><rect ${STROKE} x="14" y="9" width="4" height="8" rx="1"/>`,
+  "distribute-h": `<path ${STROKE} d="M4 4v16M20 4v16"/><rect ${STROKE} x="9" y="7" width="6" height="10" rx="1"/>`,
+  "distribute-v": `<path ${STROKE} d="M4 4h16M4 20h16"/><rect ${STROKE} x="7" y="9" width="10" height="6" rx="1"/>`,
 };
 
 export function icon(name, size = 18, extra = "") {

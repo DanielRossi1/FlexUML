@@ -110,6 +110,7 @@ impl McpManager {
         self.history_guard().clear();
     }
 
+    #[cfg(test)]
     pub fn history_depths(&self) -> (usize, usize) {
         self.history_guard().depths()
     }

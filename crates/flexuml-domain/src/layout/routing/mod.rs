@@ -8,6 +8,7 @@
 //! of the elements and on the routes outside the batch.
 
 mod book;
+mod budget;
 mod congestion;
 mod index;
 mod nudge;
@@ -16,11 +17,13 @@ mod refine;
 mod route;
 mod scene;
 mod search;
+mod selfloop;
 #[cfg(test)]
 mod tests;
 
 use super::*;
 use book::Book;
+pub(super) use budget::{exhausted, scoped};
 use ports::Polys;
 pub(in crate::layout) use route::BEND_COST;
 use route::{Effort, Router};
@@ -48,7 +51,7 @@ pub(super) fn is_large(diagram: &Diagram) -> bool {
 
 /// Interior vertices of a full polyline (the two anchors are implied by the
 /// elements). A straight route keeps one midpoint so it is stored explicitly.
-fn interior_waypoints(points: &[Point]) -> Vec<Point> {
+pub(super) fn interior_waypoints(points: &[Point]) -> Vec<Point> {
     if points.len() < 2 {
         return Vec::new();
     }
@@ -87,12 +90,46 @@ pub(super) fn route_batch_with(
     negotiate: bool,
     bend: f64,
 ) -> Vec<(usize, Vec<Point>)> {
-    route_batch_shared(diagram, batch, hint, options, negotiate, bend, 1.0)
+    route_batch_attempts(
+        diagram,
+        batch,
+        hint,
+        options,
+        negotiate,
+        bend,
+        1.0,
+        route::EXPANSION_LIMIT,
+        Some(route::EXPANSION_LIMIT * RETRY_BUDGET),
+        route::ALL_ATTEMPTS,
+    )
 }
 
-/// `route_batch_with` with the factor on the surcharge of running along
-/// another route (1.0 is the normal price).
-pub(super) fn route_batch_shared(
+/// `route_batch` for repair: reroutes offenders against every other stored
+/// route with a bounded strict search and no relaxed retry. Repair runs on
+/// the dense final drawing, where a full-budget search per offender costs
+/// seconds, and a relaxed route would usually still break a blocking rule.
+pub(super) fn route_batch_repair(
+    diagram: &Diagram,
+    batch: &[usize],
+    options: &LayoutOptions,
+    sharing: f64,
+) -> Vec<(usize, Vec<Point>)> {
+    route_batch_attempts(
+        diagram,
+        batch,
+        None,
+        options,
+        false,
+        route::BEND_COST,
+        sharing,
+        route::REPAIR_LIMIT,
+        None,
+        route::STRICT_ATTEMPTS,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_batch_attempts(
     diagram: &Diagram,
     batch: &[usize],
     hint: Option<(usize, Point)>,
@@ -100,7 +137,38 @@ pub(super) fn route_batch_shared(
     negotiate: bool,
     bend: f64,
     sharing: f64,
+    limit: usize,
+    retry: Option<usize>,
+    attempts: &'static [(bool, bool)],
 ) -> Vec<(usize, Vec<Point>)> {
+    budget::scoped(|| {
+        route_batch_budgeted(
+            diagram, batch, hint, options, negotiate, bend, sharing, limit, retry, attempts,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_batch_budgeted(
+    diagram: &Diagram,
+    batch: &[usize],
+    hint: Option<(usize, Point)>,
+    options: &LayoutOptions,
+    negotiate: bool,
+    bend: f64,
+    sharing: f64,
+    limit: usize,
+    retry: Option<usize>,
+    attempts: &'static [(bool, bool)],
+) -> Vec<(usize, Vec<Point>)> {
+    // A locked route is never re-routed: it stays an obstacle like a route
+    // outside the batch.
+    let batch: Vec<usize> = batch
+        .iter()
+        .copied()
+        .filter(|slot| !diagram.relationships[*slot].locked)
+        .collect();
+    let batch = batch.as_slice();
     let scene = Scene::new(diagram, options);
     let mut book = Book::new(diagram, &scene);
     let total = diagram.relationships.len();
@@ -110,7 +178,7 @@ pub(super) fn route_batch_shared(
     }
     for (slot, rel) in diagram.relationships.iter().enumerate() {
         if !movable[slot] {
-            let points = relationship_points(diagram, rel);
+            let points = box_points(diagram, rel);
             if points.len() >= 2 {
                 book.set(slot, points);
             }
@@ -119,6 +187,7 @@ pub(super) fn route_batch_shared(
     let router = Router {
         diagram,
         scene: &scene,
+        workspace: std::cell::RefCell::new(Default::default()),
     };
     let center = |slot: usize| -> Point {
         let rel = &diagram.relationships[slot];
@@ -136,7 +205,7 @@ pub(super) fn route_batch_shared(
         .copied()
         .filter(|slot| {
             let rel = &diagram.relationships[*slot];
-            rel.from != rel.to && book.ends[*slot].is_some()
+            rel.from != rel.to && book.ends[*slot].is_some() && inner::pair(diagram, rel).is_none()
         })
         .collect();
     order.sort_by(|a, b| {
@@ -157,17 +226,25 @@ pub(super) fn route_batch_shared(
                 CROSSING_COST
             },
             sharing,
-            limit: route::EXPANSION_LIMIT,
+            limit,
             weight: 1.3,
             history: None,
+            attempts,
             spent: None,
         };
         // A route the search cannot find is retried with a larger budget and
         // cheaper crossings, never left to the default straight line.
         let found = router.route(&book, *slot, point, &effort).or_else(|| {
+            let retry = retry?;
+            // The first try already ran strict and relaxed. On a huge diagram
+            // a bigger budget is not worth its time.
+            if scene.huge || budget::exhausted() {
+                return None;
+            }
             let relaxed = Effort {
+                attempts: route::RELAXED_ATTEMPTS,
                 crossing: CROSSING_COST * RELAX,
-                limit: route::EXPANSION_LIMIT * RETRY_BUDGET,
+                limit: retry,
                 weight: 1.0,
                 ..effort
             };
@@ -194,6 +271,21 @@ pub(super) fn route_batch_shared(
         refine::negotiate(&router, &ends, &mut polys, &movable, options, bend, &settle);
         refine::straighten(&router, &mut polys, &movable, &settle);
     }
+    ports::fan_out(&scene, &ends, &mut polys, &movable, options);
+    let loops = selfloop::route_loops(diagram, &scene, &ends, &mut polys, batch, options);
+    // Lines inside a container go last, around every other route.
+    let mut drawn: Vec<Vec<Point>> = polys.iter().flatten().cloned().collect();
+    let mut held: Vec<(usize, Vec<Point>)> = Vec::new();
+    for slot in batch {
+        let rel = &diagram.relationships[*slot];
+        let Some(ends) = inner::pair(diagram, rel) else {
+            continue;
+        };
+        if let Some(line) = inner::route(diagram, rel, ends, &drawn, options) {
+            drawn.push(line.to_vec());
+            held.push((*slot, interior_waypoints(&line)));
+        }
+    }
     order
         .into_iter()
         .filter(|slot| routed[*slot])
@@ -202,5 +294,7 @@ pub(super) fn route_batch_shared(
                 .as_ref()
                 .map(|points| (slot, interior_waypoints(points)))
         })
+        .chain(loops)
+        .chain(held)
         .collect()
 }

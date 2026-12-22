@@ -57,6 +57,7 @@ pub fn validation_report_from(
     ValidationReportDto {
         semantic_valid,
         errors,
+        design_warnings: diagram.warnings().iter().map(ToString::to_string).collect(),
         warnings,
         layout_issues,
         isolated,
@@ -77,14 +78,20 @@ pub fn run_auto_layout(
 
 /// Filters layout issues that involve a specific element or relationship.
 /// Isolated-element notices are informational and never block an edit.
+///
+/// Only issues the edit introduces count: an issue of the same kind on the
+/// same ids that already existed in `before` (a legacy document) is skipped.
 pub fn geometry_issues_for(
+    before: &Diagram,
     diagram: &Diagram,
     element_id: Option<&str>,
     relationship_id: Option<&str>,
     options: &LayoutOptions,
 ) -> Vec<LayoutIssue> {
+    let existing = issue_keys(&check_layout(before, options));
     check_layout(diagram, options)
         .into_iter()
+        .filter(|issue| !existing.contains(&issue_key(issue)))
         .filter(|issue| issue.kind != LayoutIssueKind::IsolatedElement)
         .filter(|issue| issue.kind.is_blocking(options))
         .filter(|issue| {
@@ -97,6 +104,20 @@ pub fn geometry_issues_for(
             touches_element || touches_relationship
         })
         .collect()
+}
+
+/// Identity of an issue across two versions of a diagram: kind and ids.
+pub fn issue_key(issue: &LayoutIssue) -> String {
+    format!(
+        "{}|{:?}|{:?}",
+        issue.kind.id(),
+        issue.elements,
+        issue.relationships
+    )
+}
+
+pub fn issue_keys(issues: &[LayoutIssue]) -> BTreeSet<String> {
+    issues.iter().map(issue_key).collect()
 }
 
 /// Returns the blocking layout issues (ignoring isolated-element notices) that
@@ -202,7 +223,23 @@ pub struct RelationshipFields {
     pub waypoints: Vec<(f64, f64)>,
     pub color: Option<String>,
     pub line_weight: Option<flexuml_domain::LineWeight>,
+    pub locked: bool,
+    pub source_side: Option<flexuml_domain::Side>,
+    pub target_side: Option<flexuml_domain::Side>,
     pub props: BTreeMap<String, String>,
+}
+
+/// Validates a port side argument: empty means automatic.
+pub fn checked_side(
+    field: &str,
+    side: Option<String>,
+) -> Result<Option<flexuml_domain::Side>, String> {
+    match side.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(text) => flexuml_domain::Side::parse(text).map(Some).ok_or_else(|| {
+            format!("invalid {field} `{text}`: use top, right, bottom or left (empty string means automatic)")
+        }),
+    }
 }
 
 /// Validates a line weight argument: empty means automatic.
@@ -242,6 +279,9 @@ pub fn relationship_from_fields(fields: RelationshipFields) -> Relationship {
         waypoints,
         color,
         line_weight,
+        locked,
+        source_side,
+        target_side,
         props,
     } = fields;
     let mut relationship = Relationship::new(id, kind.as_str(), from, to);
@@ -256,6 +296,9 @@ pub fn relationship_from_fields(fields: RelationshipFields) -> Relationship {
         .collect();
     relationship.color = non_empty(color);
     relationship.line_weight = line_weight;
+    relationship.locked = locked;
+    relationship.source_side = source_side;
+    relationship.target_side = target_side;
     relationship.props = props;
     relationship
 }
@@ -381,9 +424,13 @@ mod tests {
             Element::with_catalog_size("a", "class", "A", 0.0, 0.0),
             Element::with_catalog_size("b", "class", "B", 10.0, 10.0),
         ]);
-        let issues = geometry_issues_for(&diagram, Some("b"), None, &LayoutOptions::default());
+        let options = LayoutOptions::default();
+        let before = Diagram::new(DiagramKind::Class, "Demo");
+        let issues = geometry_issues_for(&before, &diagram, Some("b"), None, &options);
         assert!(issues
             .iter()
             .any(|issue| issue.kind == LayoutIssueKind::NodeOverlap));
+        // The same overlap already present before the edit is not the edit's.
+        assert!(geometry_issues_for(&diagram, &diagram, Some("b"), None, &options).is_empty());
     }
 }

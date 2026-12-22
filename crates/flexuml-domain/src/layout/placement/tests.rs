@@ -28,6 +28,7 @@ fn run(extents: &[(f64, f64)], edges: &[(usize, usize)]) -> Vec<(f64, f64)> {
             to: *b,
             weight: 1.0,
             label: 0.0,
+            hierarchy: false,
         })
         .collect();
     let n = extents.len();
@@ -87,24 +88,28 @@ fn heavy_neighbours_end_up_in_adjacent_layers() {
             to: 1,
             weight: 1.0,
             label: 0.0,
+            hierarchy: false,
         },
         Edge {
             from: 1,
             to: 2,
             weight: 1.0,
             label: 0.0,
+            hierarchy: false,
         },
         Edge {
             from: 0,
             to: 2,
             weight: 8.0,
             label: 0.0,
+            hierarchy: false,
         },
         Edge {
             from: 2,
             to: 3,
             weight: 1.0,
             label: 0.0,
+            hierarchy: false,
         },
     ];
     edges.sort_by_key(|e| e.from);

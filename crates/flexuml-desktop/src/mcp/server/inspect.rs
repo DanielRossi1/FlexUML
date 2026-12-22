@@ -176,11 +176,10 @@ impl FlexUmlServer {
         let request_include = request.include_document.unwrap_or(false);
         let provided = parse_diagram(&request.diagram)?;
         let document = self.manager.load_document(provided).await?;
-        let plan = plan_batch(
-            document.domain()?,
-            request.operations,
-            request.r#override.unwrap_or(false),
-        )?;
+        let base = document.domain()?;
+        let operations = request.operations;
+        let batch_override = request.r#override.unwrap_or(false);
+        let plan = super::blocking(move || plan_batch(base, operations, batch_override)).await??;
         // The commit path rejects documents the service finds invalid.
         self.manager
             .service()
@@ -208,31 +207,30 @@ impl FlexUmlServer {
     /// Changes of the open document against a baseline.
     pub(super) async fn diff_document_impl(&self, request: DiffRequest) -> Result<Value, String> {
         let document = self.manager.load_document(None).await?;
-        let (baseline, description) = match request.snapshot_id {
-            Some(id) => {
-                let snapshot = self.manager.history_snapshot(id).ok_or_else(|| {
-                    format!("unknown snapshot id {id}; see availableSnapshots in a diff_document result")
-                })?;
-                (
-                    snapshot.document.diagram,
-                    json!({"type": "snapshot", "id": id, "label": snapshot.label}),
+        let (baseline, description) = if let Some(id) = request.snapshot_id {
+            let snapshot = self.manager.history_snapshot(id).ok_or_else(|| {
+                format!(
+                    "unknown snapshot id {id}. See availableSnapshots in a diff_document result"
                 )
-            }
-            None => {
-                let path = document.path.clone().ok_or_else(|| {
-                    "the document has no saved file to compare with: save it first or pass snapshotId"
-                        .to_owned()
-                })?;
-                let opened = self
-                    .manager
-                    .service()
-                    .open(&path)
-                    .map_err(|error| error.to_string())?;
-                (
-                    DiagramDto::from(&opened.diagram),
-                    json!({"type": "disk", "path": path}),
-                )
-            }
+            })?;
+            (
+                snapshot.document.diagram,
+                json!({"type": "snapshot", "id": id, "label": snapshot.label}),
+            )
+        } else {
+            let path = document.path.clone().ok_or_else(|| {
+                "the document has no saved file to compare with: save it first or pass snapshotId"
+                    .to_owned()
+            })?;
+            let opened = self
+                .manager
+                .service()
+                .open(&path)
+                .map_err(|error| error.to_string())?;
+            (
+                DiagramDto::from(&opened.diagram),
+                json!({"type": "disk", "path": path}),
+            )
         };
         let mut value = diff_diagrams(&baseline, &document.diagram);
         if let Some(object) = value.as_object_mut() {

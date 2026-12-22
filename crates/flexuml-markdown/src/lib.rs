@@ -33,13 +33,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use flexuml_application::{AppError, MarkdownCodec};
+use flexuml_domain::layout::{DEFAULT_EDGE_EDGE, DEFAULT_NODE_EDGE, DEFAULT_NODE_NODE};
 use flexuml_domain::{
-    Diagram, DiagramKind, DiagramMeta, Element, ElementKind, LineWeight, Point, Relationship,
-    RelationshipKind,
+    Diagram, DiagramKind, DiagramMeta, Element, ElementKind, LayoutMargins, LineWeight, Point,
+    Relationship, RelationshipKind, Side,
 };
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_yaml::Value;
 
 pub const FORMAT_VERSION: u32 = 1;
 pub const FENCE_LANGUAGE: &str = "flexuml";
@@ -73,7 +73,7 @@ impl fmt::Display for MarkdownError {
             ),
             MarkdownError::UnknownDiagramType(kind) => write!(
                 f,
-                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing, c4-context, c4-container, c4-component, c4-code, dag, dfd, graph)"
+                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing, c4-context, c4-container, c4-component, c4-code, dag, dfd, graph, ai-architecture)"
             ),
             MarkdownError::MissingModelBlock => write!(
                 f,
@@ -156,6 +156,32 @@ struct FrontMatter {
         skip_serializing_if = "Option::is_none"
     )]
     title_block: Option<bool>,
+    /// Layout spacing. Written only when the document sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<LayoutFront>,
+}
+
+/// `layout:` front matter mapping. Missing keys fall back to the defaults.
+#[derive(Debug, Serialize, Deserialize)]
+struct LayoutFront {
+    #[serde(
+        default,
+        rename = "nodeSpacing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    node_spacing: Option<f64>,
+    #[serde(
+        default,
+        rename = "nodeClearance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    node_clearance: Option<f64>,
+    #[serde(
+        default,
+        rename = "edgeClearance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    edge_clearance: Option<f64>,
 }
 
 /// Reads a scalar as text, so `version: 1.0` or `date: 2026-12-17` need no quotes.
@@ -314,6 +340,22 @@ struct RelationshipBlock {
         deserialize_with = "de_opt_string_lenient"
     )]
     line_weight: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    locked: bool,
+    #[serde(
+        default,
+        alias = "sourceSide",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
+    source_side: Option<String>,
+    #[serde(
+        default,
+        alias = "targetSide",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "de_opt_string_lenient"
+    )]
+    target_side: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     props: BTreeMap<String, String>,
 }
@@ -424,6 +466,11 @@ impl FlexMarkdownCodec {
             frame: (!diagram.meta.frame).then_some(false),
             show_title: (!diagram.meta.show_title).then_some(false),
             title_block: (!diagram.meta.title_block).then_some(false),
+            layout: diagram.layout.map(|margins| LayoutFront {
+                node_spacing: Some(margins.node_node),
+                node_clearance: Some(margins.node_edge),
+                edge_clearance: Some(margins.edge_edge),
+            }),
         };
         let front_yaml = serde_yaml::to_string(&front)
             .map_err(|error| MarkdownError::InvalidFrontMatter(error.to_string()))?;
@@ -479,6 +526,9 @@ impl FlexMarkdownCodec {
                         .collect(),
                     color: relationship.color.clone(),
                     line_weight: relationship.line_weight.map(|w| w.as_str().to_owned()),
+                    locked: relationship.locked,
+                    source_side: relationship.source_side.map(|s| s.as_str().to_owned()),
+                    target_side: relationship.target_side.map(|s| s.as_str().to_owned()),
                     props: relationship.props.clone(),
                 })
                 .collect(),
@@ -545,6 +595,28 @@ impl FlexMarkdownCodec {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
+        let side_of = |text: &Option<String>, field: &str, id: &str| {
+            text.as_deref()
+                .map(|text| {
+                    Side::parse(text).ok_or_else(|| {
+                        MarkdownError::InvalidModelBlock(format!(
+                            "unknown {field} `{text}` on relationship `{id}` (use top, right, bottom or left)"
+                        ))
+                    })
+                })
+                .transpose()
+        };
+        let sides = block
+            .relationships
+            .iter()
+            .map(|relationship| {
+                Ok((
+                    side_of(&relationship.source_side, "source_side", &relationship.id)?,
+                    side_of(&relationship.target_side, "target_side", &relationship.id)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, MarkdownError>>()?;
+
         let diagram = Diagram {
             id: block.id,
             title: front.title,
@@ -562,6 +634,31 @@ impl FlexMarkdownCodec {
                 show_title: front.show_title.unwrap_or(true),
                 title_block: front.title_block.unwrap_or(true),
             },
+            layout: front
+                .layout
+                .map(|layout| {
+                    let value = |field: &str, value: Option<f64>, default: f64| {
+                        flexuml_domain::check_margin(
+                            &format!("layout.{field}"),
+                            value.unwrap_or(default),
+                        )
+                        .map_err(MarkdownError::InvalidFrontMatter)
+                    };
+                    Ok(LayoutMargins {
+                        node_node: value("nodeSpacing", layout.node_spacing, DEFAULT_NODE_NODE)?,
+                        node_edge: value(
+                            "nodeClearance",
+                            layout.node_clearance,
+                            DEFAULT_NODE_EDGE,
+                        )?,
+                        edge_edge: value(
+                            "edgeClearance",
+                            layout.edge_clearance,
+                            DEFAULT_EDGE_EDGE,
+                        )?,
+                    })
+                })
+                .transpose()?,
             elements: block
                 .elements
                 .into_iter()
@@ -587,26 +684,31 @@ impl FlexMarkdownCodec {
             relationships: block
                 .relationships
                 .into_iter()
-                .zip(line_weights)
-                .map(|(relationship, line_weight)| Relationship {
-                    id: relationship.id,
-                    kind: RelationshipKind::new(relationship.kind),
-                    from: relationship.from,
-                    to: relationship.to,
-                    label: relationship.label,
-                    source_multiplicity: relationship.source_multiplicity,
-                    target_multiplicity: relationship.target_multiplicity,
-                    stereotype: relationship.stereotype,
-                    order: relationship.order,
-                    waypoints: relationship
-                        .waypoints
-                        .into_iter()
-                        .map(|point| Point::new(point.x, point.y))
-                        .collect(),
-                    color: relationship.color,
-                    line_weight,
-                    props: relationship.props,
-                })
+                .zip(line_weights.into_iter().zip(sides))
+                .map(
+                    |(relationship, (line_weight, (source_side, target_side)))| Relationship {
+                        id: relationship.id,
+                        kind: RelationshipKind::new(relationship.kind),
+                        from: relationship.from,
+                        to: relationship.to,
+                        label: relationship.label,
+                        source_multiplicity: relationship.source_multiplicity,
+                        target_multiplicity: relationship.target_multiplicity,
+                        stereotype: relationship.stereotype,
+                        order: relationship.order,
+                        waypoints: relationship
+                            .waypoints
+                            .into_iter()
+                            .map(|point| Point::new(point.x, point.y))
+                            .collect(),
+                        color: relationship.color,
+                        line_weight,
+                        locked: relationship.locked,
+                        source_side,
+                        target_side,
+                        props: relationship.props,
+                    },
+                )
                 .collect(),
         };
         Ok(diagram)
@@ -698,15 +800,6 @@ fn extract_model_block(body: &str, title: &str) -> Result<(String, String), Mark
 
     let description = remaining.join("\n").trim().to_owned();
     Ok((block_text, description))
-}
-
-/// Helper to build a `Value`-based YAML summary (used by tests and tooling).
-pub fn yaml_snapshot(diagram: &Diagram) -> Result<Value, MarkdownError> {
-    let markdown = FlexMarkdownCodec.encode_diagram(diagram)?;
-    let (_, body) = split_front_matter(&markdown)?;
-    let (block, _) = extract_model_block(body, &diagram.title)?;
-    serde_yaml::from_str(&block)
-        .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))
 }
 
 #[cfg(test)]
@@ -806,6 +899,49 @@ mod tests {
     }
 
     #[test]
+    fn route_lock_and_sides_roundtrip_and_are_written_only_when_set() {
+        let plain = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        let plain_locks = plain.matches("locked: true").count();
+        assert!(!plain.contains("source_side") && !plain.contains("target_side"));
+        let pinned = sample_diagram().with_relationships([Relationship::new(
+            "r1",
+            "association",
+            "customer",
+            "order",
+        )
+        .with_locked(true)
+        .with_sides(Some(Side::Bottom), Some(Side::Top))]);
+        let markdown = FlexMarkdownCodec.encode_diagram(&pinned).unwrap();
+        assert!(markdown.contains("source_side: bottom"), "{markdown}");
+        assert!(markdown.contains("target_side: top"));
+        assert_eq!(markdown.matches("locked: true").count(), plain_locks + 1);
+        let decoded = FlexMarkdownCodec.decode_diagram(&markdown).unwrap();
+        assert!(decoded.relationships[0].locked);
+        assert_eq!(decoded.relationships[0].source_side, Some(Side::Bottom));
+        assert_eq!(decoded.relationships[0].target_side, Some(Side::Top));
+        assert_eq!(pinned, decoded);
+        // The camelCase spelling of the JSON API is accepted too.
+        let camel = markdown
+            .replace("source_side", "sourceSide")
+            .replace("target_side", "targetSide");
+        assert_eq!(FlexMarkdownCodec.decode_diagram(&camel).unwrap(), pinned);
+    }
+
+    #[test]
+    fn unknown_side_is_rejected() {
+        let markdown = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
+        let broken = markdown.replace(
+            "kind: association",
+            "kind: association\n  source_side: middle",
+        );
+        let error = FlexMarkdownCodec.decode_diagram(&broken).unwrap_err();
+        assert!(
+            error.to_string().contains("source_side `middle`"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn unknown_line_weight_is_rejected() {
         let markdown = FlexMarkdownCodec.encode_diagram(&sample_diagram()).unwrap();
         let broken = markdown.replace(
@@ -852,6 +988,38 @@ mod tests {
             .replace("version: '1.2'", "version: 1.2")
             .replace("date: '2026-01-31'", "date: 2026-01-31");
         assert_eq!(codec.decode_diagram(&unquoted).unwrap().meta, diagram.meta);
+    }
+
+    #[test]
+    fn layout_margins_roundtrip_and_stay_out_of_default_files() {
+        let codec = FlexMarkdownCodec::new();
+        let plain = codec.encode_diagram(&sample_diagram()).unwrap();
+        assert!(!plain.contains("layout:"));
+        let mut diagram = sample_diagram();
+        diagram.layout = Some(LayoutMargins {
+            node_node: 40.0,
+            node_edge: 28.5,
+            edge_edge: 32.0,
+        });
+        let text = codec.encode_diagram(&diagram).unwrap();
+        assert!(text.contains("edgeClearance: 32"), "{text}");
+        assert_eq!(codec.decode_diagram(&text).unwrap(), diagram);
+        let partial = text
+            .replace("  nodeSpacing: 40.0\n", "")
+            .replace("  nodeSpacing: 40\n", "");
+        let decoded = codec.decode_diagram(&partial).unwrap().layout.unwrap();
+        assert_eq!(decoded.node_node, DEFAULT_NODE_NODE);
+        assert_eq!(decoded.edge_edge, 32.0);
+        let bad = text.replace("edgeClearance: 32", "edgeClearance: -1");
+        assert!(codec.decode_diagram(&bad).is_err());
+        let huge = text.replace("edgeClearance: 32", "edgeClearance: 1000000000");
+        let message = codec.decode_diagram(&huge).unwrap_err().to_string();
+        assert!(
+            message.contains("layout.edgeClearance must be a number between 4 and 200"),
+            "{message}"
+        );
+        let tiny = text.replace("edgeClearance: 32", "edgeClearance: 1");
+        assert!(codec.decode_diagram(&tiny).is_err());
     }
 
     #[test]

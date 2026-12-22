@@ -34,7 +34,8 @@ fn note_text_is_drawn_wrapped_on_several_lines_without_ellipsis() {
     .with_text(BODY)]);
     let svg = svg_of(&diagram);
     assert!(svg.contains("Retries use exponential"), "{svg}");
-    assert!(svg.contains("letter queue for seven days"));
+    assert!(svg.contains("Failed messages stay in the dead letter"));
+    assert!(svg.contains("queue for seven days."));
     assert!(!svg.contains('…'), "the note body must not be truncated");
     assert!(
         !svg.contains(">retry-note<"),

@@ -11,3 +11,4 @@ flexuml-application.workspace = true
 [dev-dependencies]
 flexuml-samples.workspace = true
 flexuml-export.workspace = true
+flexuml-markdown.workspace = true

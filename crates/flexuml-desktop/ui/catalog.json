@@ -2,7 +2,7 @@
   "diagrams": [
     {
       "defaultRelationship": "association",
-      "description": "Classes, interfaces, enums and structural relationships.",
+      "description": "Classes, interfaces, enums, packages and structural relationships.",
       "elements": [
         {
           "backLayer": false,
@@ -43,6 +43,16 @@
           "id": "enum",
           "label": "Enumeration",
           "width": 220.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Package",
+          "hasText": false,
+          "height": 120.0,
+          "id": "package",
+          "label": "Package",
+          "width": 200.0
         },
         {
           "backLayer": false,
@@ -105,6 +115,24 @@
           "defaultLabel": "«use»",
           "id": "usage",
           "label": "Usage"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«import»",
+          "id": "import",
+          "label": "Import"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«access»",
+          "id": "access",
+          "label": "Access"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«merge»",
+          "id": "merge",
+          "label": "Merge"
         }
       ]
     },
@@ -434,6 +462,16 @@
         },
         {
           "backLayer": false,
+          "compartments": true,
+          "defaultName": "Enumeration",
+          "hasText": false,
+          "height": 140.0,
+          "id": "enum",
+          "label": "Enumeration",
+          "width": 220.0
+        },
+        {
+          "backLayer": false,
           "compartments": false,
           "defaultName": "Note",
           "hasText": true,
@@ -487,6 +525,30 @@
           "defaultLabel": "",
           "id": "association",
           "label": "Association"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "directed_association",
+          "label": "Directed association"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "aggregation",
+          "label": "Aggregation"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "composition",
+          "label": "Composition"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "«use»",
+          "id": "usage",
+          "label": "Usage"
         }
       ]
     },
@@ -1955,9 +2017,159 @@
           "label": "Dependency"
         }
       ]
+    },
+    {
+      "defaultRelationship": "ai_invokes",
+      "description": "LLM applications, RAG and agents: models, tools, knowledge, memory and guardrails.",
+      "elements": [
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Actor",
+          "hasText": false,
+          "height": 120.0,
+          "id": "actor",
+          "label": "Actor",
+          "width": 90.0
+        },
+        {
+          "backLayer": false,
+          "compartments": true,
+          "defaultName": "Component",
+          "hasText": false,
+          "height": 100.0,
+          "id": "component",
+          "label": "Component",
+          "width": 230.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Agent",
+          "hasText": false,
+          "height": 100.0,
+          "id": "ai_agent",
+          "label": "Agent",
+          "width": 210.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Model",
+          "hasText": false,
+          "height": 90.0,
+          "id": "ai_model",
+          "label": "Model",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Tool",
+          "hasText": false,
+          "height": 90.0,
+          "id": "ai_tool",
+          "label": "Tool",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Knowledge store",
+          "hasText": false,
+          "height": 110.0,
+          "id": "ai_knowledge_store",
+          "label": "Knowledge store",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Data source",
+          "hasText": false,
+          "height": 90.0,
+          "id": "ai_data_source",
+          "label": "Data source",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Memory",
+          "hasText": false,
+          "height": 96.0,
+          "id": "ai_memory",
+          "label": "Memory",
+          "width": 200.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Guardrail",
+          "hasText": false,
+          "height": 90.0,
+          "id": "ai_guardrail",
+          "label": "Guardrail",
+          "width": 200.0
+        },
+        {
+          "backLayer": true,
+          "compartments": false,
+          "defaultName": "Boundary",
+          "hasText": false,
+          "height": 380.0,
+          "id": "architecture_boundary",
+          "label": "Architectural boundary",
+          "width": 560.0
+        },
+        {
+          "backLayer": false,
+          "compartments": false,
+          "defaultName": "Note",
+          "hasText": true,
+          "height": 100.0,
+          "id": "note",
+          "label": "Note",
+          "width": 200.0
+        }
+      ],
+      "id": "ai-architecture",
+      "label": "AI architecture",
+      "relationships": [
+        {
+          "allowSelf": false,
+          "defaultLabel": "",
+          "id": "ai_invokes",
+          "label": "Invokes"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«retrieve»",
+          "id": "ai_retrieves",
+          "label": "Retrieves"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«delegate»",
+          "id": "ai_delegates",
+          "label": "Delegates"
+        },
+        {
+          "allowSelf": true,
+          "defaultLabel": "",
+          "id": "data_flow",
+          "label": "Data flow"
+        },
+        {
+          "allowSelf": false,
+          "defaultLabel": "«guard»",
+          "id": "ai_guards",
+          "label": "Guards / evaluates"
+        }
+      ]
     }
   ],
-  "elementCount": 72,
+  "elementCount": 79,
   "format": 1,
   "palettes": [
     {
@@ -2017,5 +2229,5 @@
       "label": "Colour-blind safe (Okabe-Ito)"
     }
   ],
-  "relationshipCount": 38
+  "relationshipCount": 42
 }

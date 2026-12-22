@@ -31,7 +31,7 @@
         <div class="hero">
           <div class="hero-badge">
             <span class="hero-dot"></span>
-            UML 2.5 · 21 diagrams · two-way Markdown
+            UML 2.5 · 22 diagrams · two-way Markdown
           </div>
           <h1>Draw UML.<br /><span class="grad">Save Markdown.</span></h1>
           <p>
@@ -39,7 +39,7 @@
             Every diagram lives in a readable <code>.md</code> file that you can edit by hand or with AI agents.
           </p>
           <div class="hero-stats">
-            <div class="stat"><strong id="stat-kinds">21</strong><span>diagram types</span></div>
+            <div class="stat"><strong id="stat-kinds">22</strong><span>diagram types</span></div>
             <div class="stat-sep"></div>
             <div class="stat"><strong id="stat-elements">72</strong><span>UML elements</span></div>
             <div class="stat-sep"></div>
@@ -106,14 +106,15 @@
           </div>
         </div>
         <div class="topbar-actions">
-          <button id="btn-new" class="btn btn-ghost" data-icon="plus">New</button>
-          <button id="btn-open" class="btn btn-ghost" data-icon="folder">Open</button>
+          <button id="btn-new" title="New diagram" aria-label="New diagram" class="btn btn-ghost" data-icon="plus">New</button>
+          <button id="btn-open" title="Open a document" aria-label="Open a document" class="btn btn-ghost" data-icon="folder">Open</button>
           <button id="btn-import" class="btn btn-ghost" data-icon="code" title="Import a Mermaid diagram or a Markdown file with Mermaid blocks">Import Mermaid…</button>
-          <button id="btn-save" class="btn btn-primary" data-icon="save">Save</button>
-          <button id="btn-export" class="btn btn-ghost" data-icon="share">Export</button>
+          <button id="btn-save" title="Save" aria-label="Save" class="btn btn-primary" data-icon="save">Save</button>
+          <button id="btn-export" title="Export" aria-label="Export" class="btn btn-ghost" data-icon="share">Export</button>
           <span class="divider"></span>
           <div class="layout-group" role="group" aria-label="Auto layout">
             <button id="btn-layout" class="btn btn-ghost" data-icon="layout" title="Auto layout the diagram">Auto layout</button>
+            <button id="btn-route" class="btn btn-ghost" data-icon="route" title="Re-route all arrows without moving elements (locked routes are kept)">Re-route arrows</button>
             <select id="layout-direction" class="select layout-dir" aria-label="Layout direction" title="Layout direction">
               <option value="LR">LR</option>
               <option value="TB">TB</option>
@@ -252,6 +253,27 @@
                 <span><strong>Treat arrow crossings as errors</strong><small>Crossings are shown as information by default; enable this to count them in the warning badge and strict checks.</small></span>
                 <input id="setting-count-crossings" class="switch" type="checkbox" role="switch" />
               </label>
+              <div class="spacing-group" role="group" aria-labelledby="setting-spacing-title">
+                <div class="spacing-head">
+                  <strong id="setting-spacing-title">Default spacing for new diagrams</strong>
+                  <button id="setting-spacing-reset" class="btn btn-outline btn-small" type="button">Reset</button>
+                </div>
+                <div class="field">
+                  <label for="setting-spacing-node-node">Element spacing</label>
+                  <input id="setting-spacing-node-node" class="input" type="number" min="4" max="200" step="1" inputmode="numeric" />
+                  <span class="hint">Starting spacing of new diagrams. Each diagram keeps its own, editable in its properties.</span>
+                </div>
+                <div class="field">
+                  <label for="setting-spacing-node-edge">Arrow ↔ element clearance</label>
+                  <input id="setting-spacing-node-edge" class="input" type="number" min="4" max="200" step="1" inputmode="numeric" />
+                  <span class="hint">Space kept free around elements so arrows do not run against their borders.</span>
+                </div>
+                <div class="field">
+                  <label for="setting-spacing-edge-edge">Arrow ↔ arrow clearance</label>
+                  <input id="setting-spacing-edge-edge" class="input" type="number" min="4" max="200" step="1" inputmode="numeric" />
+                  <span class="hint">Space kept between parallel arrows so they stay readable.</span>
+                </div>
+              </div>
               <button id="settings-profile" class="btn btn-outline btn-small" type="button">Profile and preferences…</button>
             </aside>
             <div class="zoom-controls">

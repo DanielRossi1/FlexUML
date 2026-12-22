@@ -11,20 +11,24 @@
 //!   `timing_lifeline`), children with a `parent` and `port` elements placed on
 //!   a container border are exempt from node/node and node/edge checks.
 //!
-//! Default margins are 24 (node-node), 16 (node-edge) and 12 (edge-edge).
+//! Default margins are 24 (node-node), 24 (node-edge) and 16 (edge-edge).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::catalog::find_element;
 use crate::model::{Diagram, Element, Point, Relationship};
 use crate::text;
 
 mod boundaries;
-mod bundle;
 mod containers;
+mod inner;
+#[cfg(test)]
+mod inner_tests;
+mod locked;
 pub mod metrics;
 #[cfg(test)]
 mod nested_tests;
+mod outline;
 mod placement;
 mod repair;
 mod routing;
@@ -34,8 +38,13 @@ mod texts;
 #[cfg(test)]
 mod texts_tests;
 mod widen;
+pub use locked::reattach_locked_routes;
 use select::layout_structural;
+#[doc(hidden)]
+pub use select::{with_thread_count, worker_count};
+pub use texts::multiplicity_anchor;
 use texts::{label_anchors_for, label_box};
+pub(crate) use texts::{multiplicity_room, text_lane_gap};
 
 /// Default minimum distance between nodes.
 pub const DEFAULT_NODE_NODE: f64 = 24.0;
@@ -43,6 +52,40 @@ pub const DEFAULT_NODE_NODE: f64 = 24.0;
 pub const DEFAULT_NODE_EDGE: f64 = 24.0;
 /// Default minimum distance between parallel routes.
 pub const DEFAULT_EDGE_EDGE: f64 = 16.0;
+
+/// Allowed range for every layout margin (document, CLI, MCP and GUI).
+pub const MARGIN_RANGE: std::ops::RangeInclusive<f64> = 4.0..=200.0;
+
+/// Checks one margin against [`MARGIN_RANGE`], with a message naming it.
+pub fn check_margin(name: &str, value: f64) -> Result<f64, String> {
+    if value.is_finite() && MARGIN_RANGE.contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "{name} must be a number between {} and {}",
+            MARGIN_RANGE.start(),
+            MARGIN_RANGE.end()
+        ))
+    }
+}
+
+/// Clamps a margin into [`MARGIN_RANGE`] (non-finite values become `default`).
+pub fn clamp_margin(value: f64, default: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(*MARGIN_RANGE.start(), *MARGIN_RANGE.end())
+    } else {
+        default
+    }
+}
+
+impl crate::model::LayoutMargins {
+    /// `None` when the margins equal the defaults, so a document never stores
+    /// a `layout:` block that changes nothing.
+    pub fn normalized(self) -> Option<Self> {
+        let default = (DEFAULT_NODE_NODE, DEFAULT_NODE_EDGE, DEFAULT_EDGE_EDGE);
+        ((self.node_node, self.node_edge, self.edge_edge) != default).then_some(self)
+    }
+}
 
 /// Layout guardrail margins in world units.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,12 +115,28 @@ impl Default for LayoutOptions {
 impl LayoutOptions {
     pub fn with_margins(node_node: f64, node_edge: f64, edge_edge: f64) -> Self {
         Self {
-            node_node: node_node.max(0.0),
-            node_edge: node_edge.max(0.0),
-            edge_edge: edge_edge.max(0.0),
+            node_node: clamp_margin(node_node, DEFAULT_NODE_NODE),
+            node_edge: clamp_margin(node_edge, DEFAULT_NODE_EDGE),
+            edge_edge: clamp_margin(edge_edge, DEFAULT_EDGE_EDGE),
             include_isolated: true,
             count_crossings_as_errors: false,
         }
+    }
+
+    /// Options for a diagram: the document margins when it carries them,
+    /// the defaults otherwise.
+    pub fn for_diagram(diagram: &Diagram) -> Self {
+        Self::default().with_diagram(diagram)
+    }
+
+    /// Replaces the three margins with the document's, when it has any.
+    pub fn with_diagram(mut self, diagram: &Diagram) -> Self {
+        if let Some(margins) = diagram.layout {
+            self.node_node = clamp_margin(margins.node_node, DEFAULT_NODE_NODE);
+            self.node_edge = clamp_margin(margins.node_edge, DEFAULT_NODE_EDGE);
+            self.edge_edge = clamp_margin(margins.edge_edge, DEFAULT_EDGE_EDGE);
+        }
+        self
     }
 
     pub fn without_isolated(mut self) -> Self {
@@ -121,6 +180,9 @@ pub enum LayoutIssueKind {
     NodeTooClose,
     EdgeThroughNode,
     EdgeNearNode,
+    EdgeAlongBorder,
+    EdgeShortStub,
+    EdgeJog,
     EdgeOverlap,
     EdgeTooClose,
     EdgeCrossing,
@@ -133,6 +195,11 @@ pub enum LayoutIssueKind {
     LabelOverOwnEndpoint,
     LabelOverTitle,
     EdgeOverText,
+    EdgeAlongBand,
+    EdgeSideIgnored,
+    LabelOverBorder,
+    EdgeReentersContainer,
+    EdgeEndDetached,
 }
 
 impl LayoutIssueKind {
@@ -142,6 +209,9 @@ impl LayoutIssueKind {
             Self::NodeTooClose => "node_too_close",
             Self::EdgeThroughNode => "edge_through_node",
             Self::EdgeNearNode => "edge_near_node",
+            Self::EdgeAlongBorder => "edge_along_border",
+            Self::EdgeShortStub => "edge_short_stub",
+            Self::EdgeJog => "edge_jog",
             Self::EdgeOverlap => "edge_overlap",
             Self::EdgeTooClose => "edge_too_close",
             Self::EdgeCrossing => "edge_crossing",
@@ -154,6 +224,11 @@ impl LayoutIssueKind {
             Self::LabelOverOwnEndpoint => "label_over_own_endpoint",
             Self::LabelOverTitle => "label_over_title",
             Self::EdgeOverText => "edge_over_text",
+            Self::EdgeAlongBand => "edge_along_band",
+            Self::EdgeSideIgnored => "edge_side_ignored",
+            Self::LabelOverBorder => "label_over_border",
+            Self::EdgeReentersContainer => "edge_reenters_container",
+            Self::EdgeEndDetached => "edge_end_detached",
         }
     }
 
@@ -162,7 +237,14 @@ impl LayoutIssueKind {
     pub fn is_blocking(self, options: &LayoutOptions) -> bool {
         match self {
             Self::EdgeCrossing => options.count_crossings_as_errors,
-            Self::ContainerTooLoose | Self::EdgeOverText => false,
+            Self::ContainerTooLoose
+            | Self::EdgeOverText
+            | Self::EdgeAlongBand
+            | Self::EdgeShortStub
+            | Self::EdgeJog
+            | Self::EdgeSideIgnored
+            | Self::EdgeReentersContainer
+            | Self::LabelOverBorder => false,
             _ => true,
         }
     }
@@ -250,6 +332,19 @@ fn is_exempt_element(element: &Element) -> bool {
         .unwrap_or(false)
 }
 
+/// True for a nested element that has to keep its distance from the other
+/// children of its container. Bars, lifelines and timing states touch each
+/// other on purpose.
+fn keeps_sibling_margin(element: &Element) -> bool {
+    let kind = element.kind.as_str();
+    element.parent.is_some()
+        && kind != "port"
+        && kind != "activation"
+        && kind != "timing_state"
+        && !kind.ends_with("lifeline")
+        && !is_back_kind(kind)
+}
+
 fn is_message(rel: &Relationship) -> bool {
     rel.kind.as_str().starts_with("message_")
 }
@@ -278,9 +373,9 @@ enum RectRelation {
     Clearance(f64),
 }
 
-/// Boundary anchor of an element toward a target point (matches the renderer
-/// for rectangles, ellipses, diamonds and actors closely enough for the
-/// guardrails).
+/// Boundary anchor of an element toward a target point, on its bounding box
+/// (ellipses, diamonds and actors have their own). [`relationship_points`]
+/// then moves orthogonal ends onto the drawn outline.
 fn anchor_point(element: &Element, target: Point) -> Point {
     let rect = Rect::of(element);
     let c = rect.center();
@@ -291,21 +386,14 @@ fn anchor_point(element: &Element, target: Point) -> Point {
     }
     let hw = (rect.w / 2.0).max(1.0);
     let hh = (rect.h / 2.0).max(1.0);
+    if let Some(point) = outline::figure_anchor(element, target) {
+        return point;
+    }
     match element.kind.as_str() {
-        "decision_node" | "merge_node" => {
-            let t = 1.0 / (dx.abs() / hw + dy.abs() / hh);
+        "decision_node" | "merge_node" | "choice_pseudo" => {
+            // The diamond is drawn 2 inside its box.
+            let t = 1.0 / (dx.abs() / (hw - 2.0).max(1.0) + dy.abs() / (hh - 2.0).max(1.0));
             Point::new(c.x + dx * t, c.y + dy * t)
-        }
-        "actor" => {
-            let box_h = rect.h.min(72.0);
-            let cy = rect.y + 12.0 + box_h / 2.0;
-            let dx2 = target.x - c.x;
-            let dy2 = target.y - cy;
-            if dx2.abs() < 0.001 && dy2.abs() < 0.001 {
-                return Point::new(c.x, cy);
-            }
-            let t = boundary_t(hw, box_h / 2.0, dx2, dy2);
-            Point::new(c.x + dx2 * t, cy + dy2 * t)
         }
         _ => {
             let t = boundary_t(hw, hh, dx, dy);
@@ -314,27 +402,39 @@ fn anchor_point(element: &Element, target: Point) -> Point {
     }
 }
 
-/// Anchor where a route leaves or enters an element, toward its first or last
-/// waypoint. A waypoint level with a side of a plain rectangle projects onto
-/// that side, so ports placed on a side keep their exact position and the first
-/// leg stays orthogonal.
-fn waypoint_anchor(element: &Element, target: Point) -> Point {
-    if is_plain_rect(element) {
+/// The box of an actor that routes attach to: the figure without the name
+/// under it.
+fn actor_figure(element: &Element) -> Option<Rect> {
+    (element.kind.as_str() == "actor").then(|| {
         let rect = Rect::of(element);
-        let within_x = target.x >= rect.x && target.x <= rect.right();
-        let within_y = target.y >= rect.y && target.y <= rect.bottom();
-        if within_y && target.x < rect.x {
-            return Point::new(rect.x, target.y);
+        Rect {
+            x: rect.x,
+            y: rect.y + 12.0,
+            w: rect.w,
+            h: rect.h.min(72.0),
         }
-        if within_y && target.x > rect.right() {
-            return Point::new(rect.right(), target.y);
-        }
-        if within_x && target.y < rect.y {
-            return Point::new(target.x, rect.y);
-        }
-        if within_x && target.y > rect.bottom() {
-            return Point::new(target.x, rect.bottom());
-        }
+    })
+}
+
+/// Anchor where a route leaves or enters an element's box, toward its first or
+/// last waypoint. A waypoint level with a side projects onto that side, so
+/// ports keep their exact position and the first leg stays orthogonal. An
+/// actor's box is its figure.
+fn waypoint_anchor(element: &Element, target: Point) -> Point {
+    let rect = actor_figure(element).unwrap_or_else(|| Rect::of(element));
+    let within_x = target.x >= rect.x && target.x <= rect.right();
+    let within_y = target.y >= rect.y && target.y <= rect.bottom();
+    if within_y && target.x < rect.x {
+        return Point::new(rect.x, target.y);
+    }
+    if within_y && target.x > rect.right() {
+        return Point::new(rect.right(), target.y);
+    }
+    if within_x && target.y < rect.y {
+        return Point::new(target.x, rect.y);
+    }
+    if within_x && target.y > rect.bottom() {
+        return Point::new(target.x, rect.bottom());
     }
     anchor_point(element, target)
 }
@@ -356,13 +456,14 @@ fn boundary_t(hw: f64, hh: f64, dx: f64, dy: f64) -> f64 {
 fn orthogonal_route(start: Point, end: Point) -> Vec<Point> {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
+    // Nearly aligned ends give one straight run.
     if dx.abs() < 10.0 {
-        let mid = (start.x + end.x) / 2.0;
-        return vec![start, Point::new(mid, start.y), Point::new(mid, end.y), end];
+        let x = (start.x + end.x) / 2.0;
+        return vec![Point::new(x, start.y), Point::new(x, end.y)];
     }
     if dy.abs() < 10.0 {
-        let mid = (start.y + end.y) / 2.0;
-        return vec![start, Point::new(start.x, mid), Point::new(end.x, mid), end];
+        let y = (start.y + end.y) / 2.0;
+        return vec![Point::new(start.x, y), Point::new(end.x, y)];
     }
     if dx.abs() >= dy.abs() {
         let mid = (start.x + end.x) / 2.0;
@@ -374,12 +475,44 @@ fn orthogonal_route(start: Point, end: Point) -> Vec<Point> {
 }
 
 /// Computes the polyline used to draw a relationship, including optional
-/// user-defined waypoints. The renderer mirrors this logic.
+/// user-defined waypoints: the route between the element boxes with both ends
+/// moved onto the drawn outlines. The renderer mirrors this logic.
 pub fn relationship_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> {
+    let mut points = box_points(diagram, rel);
+    if let Some((outer, inner)) = inner::pair(diagram, rel) {
+        let outer_first = rel.from == outer.id;
+        outline::nested_route(&mut points, outer, inner, outer_first, true);
+    } else if let (Some(from), Some(to)) = (diagram.element(&rel.from), diagram.element(&rel.to)) {
+        outline::reach_route(&mut points, from, to);
+        outline::clip_route(&mut points, from, to);
+    }
+    points
+}
+
+/// The stored route on the outlines, without the bends that
+/// [`relationship_points`] adds where an end passes beside a figure.
+fn stored_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> {
+    let mut points = box_points(diagram, rel);
+    if let Some((outer, inner)) = inner::pair(diagram, rel) {
+        let outer_first = rel.from == outer.id;
+        outline::nested_route(&mut points, outer, inner, outer_first, false);
+    } else if let (Some(from), Some(to)) = (diagram.element(&rel.from), diagram.element(&rel.to)) {
+        outline::clip_route(&mut points, from, to);
+    }
+    points
+}
+
+/// The polyline between the bounding boxes, as the router plans it.
+fn box_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> {
     let (Some(from), Some(to)) = (diagram.element(&rel.from), diagram.element(&rel.to)) else {
         return Vec::new();
     };
-    if rel.from == rel.to {
+    let has_waypoints = rel
+        .waypoints
+        .iter()
+        .any(|p| p.x.is_finite() && p.y.is_finite());
+    if rel.from == rel.to && !has_waypoints {
+        // Default shape of a self-loop that was never routed.
         let r = Rect::of(from);
         let x0 = r.right();
         let y0 = r.y + r.h * 0.32;
@@ -389,7 +522,16 @@ pub fn relationship_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> 
             Point::new(x0 + 42.0, y0),
             Point::new(x0 + 42.0, top),
             Point::new(r.x + r.w * 0.62, top),
+            Point::new(r.x + r.w * 0.62, r.y),
         ];
+    }
+    let nested = inner::pair(diagram, rel);
+    if let Some((outer, child)) = nested {
+        if !has_waypoints || inner::stale(rel, outer) {
+            if let Some(points) = inner::default_route(diagram, rel, (outer, child)) {
+                return points;
+            }
+        }
     }
     // Non-finite waypoints are dropped (the JS mirror does the same).
     let waypoints: Vec<Point> = rel
@@ -401,8 +543,17 @@ pub fn relationship_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> 
     if !waypoints.is_empty() {
         let first = waypoints[0];
         let last = waypoints[waypoints.len() - 1];
-        let start = waypoint_anchor(from, first);
-        let end = waypoint_anchor(to, last);
+        let mut start = waypoint_anchor(from, first);
+        let mut end = waypoint_anchor(to, last);
+        if let Some((outer, _)) = nested {
+            if outer.id == rel.from {
+                let next = waypoints.get(1).copied().unwrap_or(end);
+                start = inner::outer_anchor(outer, first, next);
+            } else {
+                let next = waypoints.len().checked_sub(2).map(|i| waypoints[i]);
+                end = inner::outer_anchor(outer, last, next.unwrap_or(start));
+            }
+        }
         let mut points = Vec::with_capacity(waypoints.len() + 2);
         points.push(start);
         points.extend(waypoints);
@@ -416,12 +567,16 @@ pub fn relationship_points(diagram: &Diagram, rel: &Relationship) -> Vec<Point> 
     orthogonal_route(start, end)
 }
 
-/// Shapes whose outline is not the bounding rectangle keep midpoint ports.
+/// Small or pointed figures keep midpoint ports. Every other shape offers
+/// several ports per side.
 fn is_plain_rect(element: &Element) -> bool {
-    !matches!(
-        element.kind.as_str(),
-        "decision_node" | "merge_node" | "actor"
-    )
+    match element.kind.as_str() {
+        "decision_node" | "merge_node" | "choice_pseudo" | "actor" | "initial_node"
+        | "initial_pseudo" | "final_node" | "final_state" | "flow_final_node"
+        | "history_pseudo" | "provided_interface" | "required_interface" | "port" => false,
+        "graph_node" => element.props.get("shape").map(String::as_str) != Some("diamond"),
+        _ => true,
+    }
 }
 
 /// Inflated outlines of the nodes that two relationships share. Segments of
@@ -477,8 +632,8 @@ fn is_routable_kind(diagram: &Diagram) -> bool {
 ///
 /// `hint` forces a bend through the point when that route costs at most
 /// 1.5 times the best route. Returns `None` when the relationship cannot be
-/// routed (unknown id, sequence or timing diagram, or no free path). Self-loops
-/// return an empty list, which keeps their default loop shape.
+/// routed (unknown id, sequence or timing diagram, or no free path). A
+/// self-loop is routed as a loop on a free side of its element.
 pub fn route_relationship(
     diagram: &Diagram,
     rel_id: &str,
@@ -492,10 +647,6 @@ pub fn route_relationship(
         .relationships
         .iter()
         .position(|rel| rel.id == rel_id)?;
-    let rel = &diagram.relationships[slot];
-    if rel.from == rel.to {
-        return Some(Vec::new());
-    }
     routing::route_batch(diagram, &[slot], hint.map(|point| (slot, point)), options)
         .into_iter()
         .next()
@@ -550,21 +701,58 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     ca.len().cmp(&cb.len()).then_with(|| a.cmp(b))
 }
 
+/// Box around a route, to skip pairs that cannot touch each other.
+struct RouteBounds {
+    min: (f64, f64),
+    max: (f64, f64),
+    longest: f64,
+}
+
+impl RouteBounds {
+    fn of(points: &[Point]) -> Self {
+        let mut bounds = RouteBounds {
+            min: (f64::INFINITY, f64::INFINITY),
+            max: (f64::NEG_INFINITY, f64::NEG_INFINITY),
+            longest: 0.0,
+        };
+        for p in points {
+            bounds.min = (bounds.min.0.min(p.x), bounds.min.1.min(p.y));
+            bounds.max = (bounds.max.0.max(p.x), bounds.max.1.max(p.y));
+        }
+        for (a, b) in segments_of(points) {
+            bounds.longest = bounds.longest.max(segment_length(a, b));
+        }
+        bounds
+    }
+
+    /// The reach grows with the segment length because almost parallel
+    /// segments may drift apart by a few percent.
+    fn far_from(&self, other: &Self, margin: f64) -> bool {
+        let reach = margin.max(0.0) + 8.0 + 0.05 * self.longest.max(other.longest);
+        self.min.0 - other.max.0 > reach
+            || other.min.0 - self.max.0 > reach
+            || self.min.1 - other.max.1 > reach
+            || other.min.1 - self.max.1 > reach
+    }
+}
+
 fn is_route_issue(kind: LayoutIssueKind) -> bool {
     matches!(
         kind,
         LayoutIssueKind::EdgeThroughNode
             | LayoutIssueKind::EdgeNearNode
+            | LayoutIssueKind::EdgeAlongBorder
             | LayoutIssueKind::EdgeOverlap
             | LayoutIssueKind::EdgeTooClose
             | LayoutIssueKind::EdgeCrossing
+            | LayoutIssueKind::EdgeEndDetached
     )
 }
 
 /// Re-routes the given relationships together (see `routing::route_batch`):
 /// the result depends on the element geometry and on the routes that are not
 /// re-routed, never on the previous waypoints of the batch. A relationship
-/// that cannot be routed keeps its previous waypoints.
+/// that cannot be routed is left with the default line.
 pub fn reroute_relationships(diagram: &mut Diagram, ids: &[String], options: &LayoutOptions) {
     if !is_routable_kind(diagram) {
         return;
@@ -577,15 +765,47 @@ pub fn reroute_relationships(diagram: &mut Diagram, ids: &[String], options: &La
             }
         }
     }
+    slots.retain(|slot| !diagram.relationships[*slot].locked);
     for slot in &slots {
         if diagram.relationships[*slot].from == diagram.relationships[*slot].to {
             diagram.relationships[*slot].waypoints = Vec::new();
         }
     }
     let routed = routing::route_batch(diagram, &slots, None, options);
+    // Without a new route the old waypoints may belong to an old position, so
+    // the default line is drawn and the checker reports what it breaks.
+    for slot in &slots {
+        diagram.relationships[*slot].waypoints = Vec::new();
+    }
     for (slot, points) in routed {
         diagram.relationships[slot].waypoints = points;
     }
+}
+
+/// Sets the box of container `id` to its content (children, internal routes
+/// and labels) plus padding and title band, keeping the content in place: only
+/// the container's own x, y, width and height change. Returns `None` when the
+/// element is missing, locked, has no children or is not in a diagram kind
+/// with containers. The relationships attached to the container or inside it
+/// are re-routed (locked routes stay).
+pub fn fit_container(diagram: &Diagram, id: &str, options: &LayoutOptions) -> Option<Diagram> {
+    if diagram.element(id)?.locked {
+        return None;
+    }
+    let fit = containers::container_fits(diagram, options)
+        .into_iter()
+        .find(|fit| fit.id == id)?;
+    let container = diagram.element(id)?;
+    let header = structural::header_of(container);
+    let mut next = diagram.clone();
+    let target = next.elements.iter_mut().find(|el| el.id == id)?;
+    target.x = fit.placed.x - options.edge_edge;
+    target.y = fit.placed.y - header;
+    target.width = fit.required.0;
+    target.height = fit.required.1;
+    reattach_locked_routes(diagram, &mut next);
+    reroute_attached(&mut next, &[id.to_owned()], options);
+    Some(next)
 }
 
 /// Re-routes the relationships attached to moved elements (or to their
@@ -601,17 +821,73 @@ pub fn reroute_attached(diagram: &mut Diagram, moved_ids: &[String], options: &L
         let view: &Diagram = diagram;
         view.relationships
             .iter()
-            .filter(|rel| {
-                dirty.contains(&rel.id)
-                    || moved_ids.iter().any(|moved| {
-                        is_same_or_ancestor(view, moved, &rel.from)
-                            || is_same_or_ancestor(view, moved, &rel.to)
-                    })
-            })
+            .filter(|rel| dirty.contains(&rel.id) || is_attached(view, moved_ids, rel))
             .map(|rel| rel.id.clone())
             .collect()
     };
     reroute_relationships(diagram, &ids, options);
+}
+
+/// `reroute_attached` for a move whose start is known. Only the attached
+/// relationships and those the move itself made worse are routed again. An
+/// issue that was already there before the move is left as it is.
+pub fn reroute_after_move(
+    previous: &Diagram,
+    diagram: &mut Diagram,
+    moved_ids: &[String],
+    options: &LayoutOptions,
+) {
+    let old: HashSet<_> = check_layout(previous, options)
+        .into_iter()
+        .filter(|issue| is_route_issue(issue.kind))
+        .map(issue_identity)
+        .collect();
+    let attached: HashSet<String> = diagram
+        .relationships
+        .iter()
+        .filter(|rel| is_attached(diagram, moved_ids, rel))
+        .map(|rel| rel.id.clone())
+        .collect();
+    let mut ids = attached.clone();
+    for issue in check_layout(diagram, options) {
+        // An issue with an attached route goes away with that route, so the
+        // other side of it stays.
+        if !is_route_issue(issue.kind) || issue.relationships.iter().any(|id| attached.contains(id))
+        {
+            continue;
+        }
+        let identity = issue_identity(issue);
+        if !old.contains(&identity) {
+            ids.extend(identity.2);
+        }
+    }
+    let ids: Vec<String> = diagram
+        .relationships
+        .iter()
+        .filter(|rel| ids.contains(&rel.id))
+        .map(|rel| rel.id.clone())
+        .collect();
+    reroute_relationships(diagram, &ids, options);
+}
+
+/// What makes two issues the same one: kind, elements and relationships.
+fn issue_identity(issue: LayoutIssue) -> (&'static str, Vec<String>, Vec<String>) {
+    let LayoutIssue {
+        kind,
+        mut elements,
+        mut relationships,
+        ..
+    } = issue;
+    elements.sort();
+    relationships.sort();
+    (kind.id(), elements, relationships)
+}
+
+fn is_attached(diagram: &Diagram, moved_ids: &[String], rel: &Relationship) -> bool {
+    moved_ids.iter().any(|moved| {
+        is_same_or_ancestor(diagram, moved, &rel.from)
+            || is_same_or_ancestor(diagram, moved, &rel.to)
+    })
 }
 
 fn is_same_or_ancestor(diagram: &Diagram, ancestor: &str, id: &str) -> bool {
@@ -640,7 +916,7 @@ fn route_structural_relationships(
     bend: f64,
 ) {
     let slots: Vec<usize> = (0..diagram.relationships.len())
-        .filter(|slot| diagram.relationships[*slot].from != diagram.relationships[*slot].to)
+        .filter(|slot| !diagram.relationships[*slot].locked)
         .collect();
     for slot in &slots {
         diagram.relationships[*slot].waypoints = Vec::new();
@@ -906,12 +1182,444 @@ fn is_ancestor_element(diagram: &Diagram, ancestor: &str, descendant: &str) -> b
     false
 }
 
-/// Runs the layout guardrails and returns every issue found, in deterministic
-/// order.
-pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIssue> {
+/// Routes that run parallel to the visible border of a container (or to the
+/// lower edge of its title band) closer than `edge_edge`. Crossing a border at a
+/// right angle is fine.
+fn border_issues(
+    diagram: &Diagram,
+    routed: &[(&Relationship, Vec<Point>)],
+    options: &LayoutOptions,
+) -> Vec<LayoutIssue> {
     let mut issues = Vec::new();
+    for container in &diagram.elements {
+        let has_children = diagram.elements.iter().any(|other| {
+            other.parent.as_deref() == Some(container.id.as_str()) && other.kind.as_str() != "port"
+        });
+        if !has_children
+            || container.kind.as_str() == "port"
+            || !(finite(container.x)
+                && finite(container.y)
+                && finite(container.width)
+                && finite(container.height))
+        {
+            continue;
+        }
+        let borders = structural::outline_borders(container, Rect::of(container));
+        for (rel, points) in routed {
+            let near = segments_of(points).iter().any(|(a, b)| {
+                let horiz = (a.y - b.y).abs() < 0.05;
+                if !horiz && (a.x - b.x).abs() >= 0.05 {
+                    return false;
+                }
+                let (c, lo, hi) = if horiz {
+                    (a.y, a.x.min(b.x), a.x.max(b.x))
+                } else {
+                    (a.x, a.y.min(b.y), a.y.max(b.y))
+                };
+                borders.iter().any(|ob| {
+                    ob.horiz == horiz
+                        && (ob.c - c).abs() < options.edge_edge
+                        && ob.hi.min(hi) - ob.lo.max(lo) > 2.0
+                })
+            });
+            if near {
+                issues.push(LayoutIssue::new(
+                    LayoutIssueKind::EdgeAlongBorder,
+                    format!(
+                        "relationship `{}` runs along the border of container `{}` closer than {:.1}",
+                        rel.id, container.id, options.edge_edge
+                    ),
+                    vec![container.id.clone()],
+                    vec![rel.id.clone()],
+                ));
+            }
+        }
+    }
+    issues
+}
 
-    let active: Vec<&Element> = diagram
+/// Number of times a route crosses the border of `rect` (a run along the
+/// border does not count).
+fn border_crossings(points: &[Point], rect: Rect) -> usize {
+    let strictly = |v: f64, lo: f64, hi: f64| v > lo + 0.05 && v < hi - 0.05;
+    segments_of(points)
+        .iter()
+        .map(|(a, b)| {
+            let mut count = 0;
+            if (a.y - b.y).abs() < 0.05 {
+                if strictly(a.y, rect.y, rect.bottom()) {
+                    let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+                    count += [rect.x, rect.right()]
+                        .iter()
+                        .filter(|x| strictly(**x, lo, hi))
+                        .count();
+                }
+            } else if (a.x - b.x).abs() < 0.05 && strictly(a.x, rect.x, rect.right()) {
+                let (lo, hi) = (a.y.min(b.y), a.y.max(b.y));
+                count += [rect.y, rect.bottom()]
+                    .iter()
+                    .filter(|y| strictly(**y, lo, hi))
+                    .count();
+            }
+            count
+        })
+        .sum()
+}
+
+/// Routes that cross the border of a container more often than their ends
+/// need: once to enter a container that holds only the target, once to leave
+/// one that holds only the source, never for a container that holds both or
+/// neither end (warning).
+fn reentry_issues(diagram: &Diagram, routed: &[(&Relationship, Vec<Point>)]) -> Vec<LayoutIssue> {
+    let mut issues = Vec::new();
+    for (rel, points) in routed {
+        let Some((outer, _)) = inner::pair(diagram, rel) else {
+            continue;
+        };
+        let area = Rect::of(outer).inflate(0.5);
+        let outside = |p: &Point| p.x < area.x || p.x > area.right() || p.y < area.y;
+        if points.iter().any(|p| outside(p) || p.y > area.bottom()) {
+            issues.push(LayoutIssue::new(
+                LayoutIssueKind::EdgeReentersContainer,
+                format!(
+                    "relationship `{}` leaves container `{}`, which holds both ends",
+                    rel.id, outer.id
+                ),
+                vec![outer.id.clone()],
+                vec![rel.id.clone()],
+            ));
+        }
+    }
+    for container in &diagram.elements {
+        if container.kind.as_str() == "port"
+            || !(finite(container.x)
+                && finite(container.y)
+                && finite(container.width)
+                && finite(container.height))
+            || !diagram
+                .elements
+                .iter()
+                .any(|other| other.parent.as_deref() == Some(container.id.as_str()))
+        {
+            continue;
+        }
+        let rect = Rect::of(container);
+        for (rel, points) in routed {
+            let ends = [&rel.from, &rel.to];
+            if rel.from == rel.to
+                || ends.iter().any(|id| {
+                    **id == container.id
+                        || diagram
+                            .element(id)
+                            .is_none_or(|element| element.kind.as_str() == "port")
+                })
+            {
+                continue;
+            }
+            let inside = |id: &str| is_ancestor_element(diagram, &container.id, id);
+            let needed = usize::from(inside(&rel.from) != inside(&rel.to));
+            if border_crossings(points, rect) > needed {
+                issues.push(LayoutIssue::new(
+                    LayoutIssueKind::EdgeReentersContainer,
+                    format!(
+                        "relationship `{}` crosses the border of container `{}` more often than needed",
+                        rel.id, container.id
+                    ),
+                    vec![container.id.clone()],
+                    vec![rel.id.clone()],
+                ));
+            }
+        }
+    }
+    issues
+}
+
+/// Overshoot a route may turn back on, and depth a leg may reach into its own
+/// end, before it is reported.
+const BACKTRACK: f64 = 4.0;
+
+/// Short terminal stubs and tiny jogs of every route (both warnings).
+/// Ends drawn farther than this from the outline of their element are broken.
+const ATTACH_TOLERANCE: f64 = 1.0;
+
+/// Route ends that touch nothing: every drawn end must lie on the outline its
+/// element draws. Ends on one small figure may sit closer than `edge_edge`
+/// for that reason: the spacing rule ignores the stretch within `node_edge`
+/// of a shared element.
+fn detached_issues(diagram: &Diagram, routed: &[(&Relationship, Vec<Point>)]) -> Vec<LayoutIssue> {
+    let mut issues = Vec::new();
+    for (rel, drawn) in routed {
+        let points = stored_points(diagram, rel);
+        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+            continue;
+        };
+        for (id, point, shown) in [
+            (&rel.from, *first, drawn.first()),
+            (&rel.to, *last, drawn.last()),
+        ] {
+            let Some(element) = diagram.element(id) else {
+                continue;
+            };
+            if !outline::attached(element, point, ATTACH_TOLERANCE) {
+                // Say so when the picture already makes up for it.
+                let bent = shown.is_some_and(|p| outline::attached(element, *p, ATTACH_TOLERANCE));
+                let note = if bent {
+                    " (the drawing is adjusted, route it again to store it)"
+                } else {
+                    ""
+                };
+                issues.push(LayoutIssue::new(
+                    LayoutIssueKind::EdgeEndDetached,
+                    format!(
+                        "relationship `{}` ends at ({:.0}, {:.0}) without touching element `{id}`{note}",
+                        rel.id, point.x, point.y
+                    ),
+                    vec![id.clone()],
+                    vec![rel.id.clone()],
+                ));
+            }
+        }
+    }
+    issues
+}
+
+/// Routes that turn around and run back over their own line.
+fn backtrack_issues(boxed: &[(&Relationship, Vec<Point>)]) -> Vec<LayoutIssue> {
+    let mut issues = Vec::new();
+    for (rel, points) in boxed {
+        let mut legs = segments_of(points);
+        legs.retain(|(a, b)| segment_length(*a, *b) > 0.5);
+        let back = legs.windows(2).any(|pair| {
+            let ((a, b), (c, d)) = (pair[0], pair[1]);
+            let (ux, uy) = (b.x - a.x, b.y - a.y);
+            let (vx, vy) = (d.x - c.x, d.y - c.y);
+            let shorter = segment_length(a, b).min(segment_length(c, d));
+            shorter > BACKTRACK
+                && (ux * vy - uy * vx).abs() < 1e-6 * segment_length(a, b) * segment_length(c, d)
+                && ux * vx + uy * vy < 0.0
+        });
+        if back {
+            issues.push(LayoutIssue::new(
+                LayoutIssueKind::EdgeOverlap,
+                format!("relationship `{}` doubles back on itself", rel.id),
+                Vec::new(),
+                vec![rel.id.clone()],
+            ));
+        }
+    }
+    issues
+}
+
+/// Routes with a leg that is neither horizontal nor vertical, as drawn. Only
+/// typed waypoints do that, so it warns with the other faults of shape.
+fn slant_issues(routed: &[(&Relationship, Vec<Point>)]) -> Vec<LayoutIssue> {
+    routed
+        .iter()
+        .filter(|(_, points)| {
+            segments_of(points)
+                .iter()
+                .any(|(a, b)| (a.x - b.x).abs() > 0.5 && (a.y - b.y).abs() > 0.5)
+        })
+        .map(|(rel, _)| {
+            LayoutIssue::new(
+                LayoutIssueKind::EdgeJog,
+                format!("relationship `{}` has a slanted leg", rel.id),
+                Vec::new(),
+                vec![rel.id.clone()],
+            )
+        })
+        .collect()
+}
+
+/// Routes with a straight leg through the inside of one of their own ends.
+/// Diagonal lines are left out: they are already plain to see.
+fn own_end_issues(diagram: &Diagram, boxed: &[(&Relationship, Vec<Point>)]) -> Vec<LayoutIssue> {
+    let mut issues = Vec::new();
+    for (rel, points) in boxed {
+        let (Some(from), Some(to)) = (diagram.element(&rel.from), diagram.element(&rel.to)) else {
+            continue;
+        };
+        // A route between a container and its content runs inside it, so only
+        // the content end can be crossed.
+        let ends = if let Some((_, content)) = inner::pair(diagram, rel) {
+            vec![content]
+        } else if is_ancestor_element(diagram, &from.id, &to.id)
+            || is_ancestor_element(diagram, &to.id, &from.id)
+            || (from.id != to.id
+                && matches!(
+                    rect_relation(Rect::of(from), Rect::of(to)),
+                    RectRelation::Overlap
+                ))
+        {
+            continue;
+        } else if to.id == from.id {
+            vec![from]
+        } else {
+            vec![from, to]
+        };
+        for element in ends {
+            let inside = actor_figure(element)
+                .unwrap_or_else(|| Rect::of(element))
+                .inflate(-BACKTRACK);
+            if inside.w <= 0.0 || inside.h <= 0.0 {
+                continue;
+            }
+            let through = segments_of(points).into_iter().any(|(a, b)| {
+                ((a.x - b.x).abs() < 0.05 || (a.y - b.y).abs() < 0.05)
+                    && segment_intersects_rect(a, b, inside)
+            });
+            if through {
+                issues.push(LayoutIssue::new(
+                    LayoutIssueKind::EdgeThroughNode,
+                    format!(
+                        "relationship `{}` runs through its own end `{}`",
+                        rel.id, element.id
+                    ),
+                    vec![element.id.clone()],
+                    vec![rel.id.clone()],
+                ));
+            }
+        }
+    }
+    issues
+}
+
+/// Stubs and jogs are measured between the element boxes: the stretch from a
+/// box to the drawn outline inside it is not part of the stub.
+fn shape_issues(
+    routed: &[(&Relationship, Vec<Point>)],
+    options: &LayoutOptions,
+) -> Vec<LayoutIssue> {
+    let mut issues = Vec::new();
+    for (rel, points) in routed {
+        // A stored midpoint on a straight run is not a bend.
+        let mut merged: Vec<Point> = Vec::with_capacity(points.len());
+        for p in points {
+            let len = merged.len();
+            if len >= 2 {
+                let (a, b) = (merged[len - 2], merged[len - 1]);
+                let cross = (b.x - a.x) * (p.y - b.y) - (b.y - a.y) * (p.x - b.x);
+                let dot = (b.x - a.x) * (p.x - b.x) + (b.y - a.y) * (p.y - b.y);
+                if cross.abs() < 1e-6 && dot > 0.0 {
+                    merged[len - 1] = *p;
+                    continue;
+                }
+            }
+            merged.push(*p);
+        }
+        let segments = segments_of(&merged);
+        let n = segments.len();
+        // A straight run between facing ports has no stub to speak of.
+        if n >= 2 {
+            let first = segment_length(segments[0].0, segments[0].1);
+            let last = segment_length(segments[n - 1].0, segments[n - 1].1);
+            if first < options.node_edge - 0.5 || last < options.node_edge - 0.5 {
+                issues.push(LayoutIssue::new(
+                    LayoutIssueKind::EdgeShortStub,
+                    format!(
+                        "relationship `{}` leaves or enters an element with a segment shorter than {:.1}",
+                        rel.id, options.node_edge
+                    ),
+                    Vec::new(),
+                    vec![rel.id.clone()],
+                ));
+            }
+        }
+        let axis = |a: Point, b: Point| -> Option<bool> {
+            if (a.y - b.y).abs() < 0.05 && (a.x - b.x).abs() >= 0.05 {
+                Some(true)
+            } else if (a.x - b.x).abs() < 0.05 && (a.y - b.y).abs() >= 0.05 {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let jog = (1..n.saturating_sub(1)).any(|j| {
+            let (a, b) = segments[j];
+            let length = segment_length(a, b);
+            let (Some(prev), Some(mid), Some(next)) = (
+                axis(segments[j - 1].0, segments[j - 1].1),
+                axis(a, b),
+                axis(segments[j + 1].0, segments[j + 1].1),
+            ) else {
+                return false;
+            };
+            prev == next && prev != mid && length < options.edge_edge / 2.0 - 0.01
+        });
+        if jog {
+            issues.push(LayoutIssue::new(
+                LayoutIssueKind::EdgeJog,
+                format!(
+                    "relationship `{}` has a leg shorter than {:.1} between two parallel segments",
+                    rel.id,
+                    options.edge_edge / 2.0
+                ),
+                Vec::new(),
+                vec![rel.id.clone()],
+            ));
+        }
+    }
+    issues
+}
+
+/// Overlapping or crowded elements. A move only needs these, and they are far
+/// cheaper than the full check.
+pub fn node_spacing_issues(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIssue> {
+    let mut issues = Vec::new();
+    let active = active_elements(diagram);
+
+    // Node / node spacing: between top-level elements, and between the
+    // children of one container. What a container holds stays inside it, so
+    // its distance to anything outside is the container's.
+    let nested: Vec<&Element> = diagram
+        .elements
+        .iter()
+        .filter(|element| {
+            keeps_sibling_margin(element)
+                && finite(element.x)
+                && finite(element.y)
+                && finite(element.width)
+                && finite(element.height)
+        })
+        .collect();
+    for group in [&active, &nested] {
+        for (i, a) in group.iter().enumerate() {
+            for b in &group[i + 1..] {
+                if a.parent != b.parent {
+                    continue;
+                }
+                match rect_relation(Rect::of(a), Rect::of(b)) {
+                    RectRelation::Overlap => issues.push(LayoutIssue::new(
+                        LayoutIssueKind::NodeOverlap,
+                        format!(
+                            "elements `{}` ({}) and `{}` ({}) overlap",
+                            a.id, a.name, b.id, b.name
+                        ),
+                        vec![a.id.clone(), b.id.clone()],
+                        Vec::new(),
+                    )),
+                    RectRelation::Clearance(distance) if distance < options.node_node => {
+                        issues.push(LayoutIssue::new(
+                            LayoutIssueKind::NodeTooClose,
+                            format!(
+                                "elements `{}` and `{}` are {:.1} apart (minimum {:.1})",
+                                a.id, b.id, distance, options.node_node
+                            ),
+                            vec![a.id.clone(), b.id.clone()],
+                            Vec::new(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    issues
+}
+
+fn active_elements(diagram: &Diagram) -> Vec<&Element> {
+    diagram
         .elements
         .iter()
         .filter(|element| {
@@ -921,38 +1629,30 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                 && finite(element.width)
                 && finite(element.height)
         })
-        .collect();
+        .collect()
+}
 
-    // Node / node spacing.
-    for i in 0..active.len() {
-        for j in (i + 1)..active.len() {
-            let a = active[i];
-            let b = active[j];
-            match rect_relation(Rect::of(a), Rect::of(b)) {
-                RectRelation::Overlap => issues.push(LayoutIssue::new(
-                    LayoutIssueKind::NodeOverlap,
-                    format!(
-                        "elements `{}` ({}) and `{}` ({}) overlap",
-                        a.id, a.name, b.id, b.name
-                    ),
-                    vec![a.id.clone(), b.id.clone()],
-                    Vec::new(),
-                )),
-                RectRelation::Clearance(distance) if distance < options.node_node => {
-                    issues.push(LayoutIssue::new(
-                        LayoutIssueKind::NodeTooClose,
-                        format!(
-                            "elements `{}` and `{}` are {:.1} apart (minimum {:.1})",
-                            a.id, b.id, distance, options.node_node
-                        ),
-                        vec![a.id.clone(), b.id.clone()],
-                        Vec::new(),
-                    ));
-                }
-                _ => {}
-            }
-        }
-    }
+/// Runs the layout guardrails and returns every issue found, in deterministic
+/// order.
+pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIssue> {
+    check_layout_with(diagram, options, true)
+}
+
+/// `check_layout` comparing every pair of routes, as a reference for tests.
+#[doc(hidden)]
+pub fn check_layout_all_pairs(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIssue> {
+    check_layout_with(diagram, options, false)
+}
+
+/// `skip_far` leaves out pairs of routes that are too far apart to matter.
+/// Tests turn it off to compare the results.
+fn check_layout_with(
+    diagram: &Diagram,
+    options: &LayoutOptions,
+    skip_far: bool,
+) -> Vec<LayoutIssue> {
+    let mut issues = node_spacing_issues(diagram, options);
+    let active = active_elements(diagram);
 
     // Routed relationships for non-message kinds (sequence messages are laid
     // out by the renderer on fixed rows).
@@ -973,13 +1673,68 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
     // Node / edge spacing. A segment crossing the outline of an unrelated
     // element is a through-node problem; a segment only inside the node_edge
     // clearance is reported as too close.
-    for (rel, points) in &routed {
+    // Obstacles for routes: the top-level nodes plus every container, nested
+    // ones included (a route may enter a container only when one of its ends
+    // is inside it).
+    let has_children = |element: &Element| {
+        diagram
+            .elements
+            .iter()
+            .any(|e| e.parent.as_deref() == Some(element.id.as_str()))
+    };
+    let obstacles: Vec<&Element> = diagram
+        .elements
+        .iter()
+        .filter(|element| {
+            element.kind.as_str() != "port"
+                && !is_back_kind(element.kind.as_str())
+                && finite(element.x)
+                && finite(element.y)
+                && finite(element.width)
+                && finite(element.height)
+                && (element.parent.is_none() || has_children(element))
+        })
+        .collect();
+    // Clearances and stubs are measured on the route between the element
+    // boxes: the stretch from a box to the drawn outline inside it belongs to
+    // that end (a port sits on the border of its classifier).
+    let boxed: Vec<(&Relationship, Vec<Point>)> = routed
+        .iter()
+        .map(|(rel, _)| (*rel, box_points(diagram, rel)))
+        .collect();
+    for (rel, points) in &boxed {
         let segments = segments_of(points);
         if segments.is_empty() {
             continue;
         }
-        for element in &active {
+        for element in &obstacles {
             if element.id == rel.from || element.id == rel.to {
+                // The stubs leave the element. Any other segment keeps the
+                // node-edge clearance (just under it: a run exactly at the
+                // stub length beside the element is fine).
+                let nested = is_ancestor_element(diagram, &rel.from, &rel.to)
+                    || is_ancestor_element(diagram, &rel.to, &rel.from);
+                let inner = if segments.len() > 2 {
+                    &segments[1..segments.len() - 1]
+                } else {
+                    &segments[..0]
+                };
+                let zone = Rect::of(element).inflate((options.node_edge - 0.5).max(0.0));
+                if !nested
+                    && inner
+                        .iter()
+                        .any(|(a, b)| segment_intersects_rect(*a, *b, zone))
+                {
+                    issues.push(LayoutIssue::new(
+                        LayoutIssueKind::EdgeNearNode,
+                        format!(
+                            "relationship `{}` runs closer than {:.1} to its own end `{}`",
+                            rel.id, options.node_edge, element.id
+                        ),
+                        vec![element.id.clone()],
+                        vec![rel.id.clone()],
+                    ));
+                }
                 continue;
             }
             if is_ancestor_element(diagram, &element.id, &rel.from)
@@ -1021,6 +1776,17 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
         }
     }
 
+    if is_routable_kind(diagram) {
+        issues.extend(detached_issues(diagram, &routed));
+        issues.extend(backtrack_issues(&boxed));
+        issues.extend(own_end_issues(diagram, &boxed));
+        issues.extend(slant_issues(&routed));
+    }
+    issues.extend(border_issues(diagram, &routed, options));
+    issues.extend(shape_issues(&boxed, options));
+    issues.extend(reentry_issues(diagram, &routed));
+    issues.extend(locked::side_issues(diagram, &boxed));
+
     // Text fit: any name, stereotype or compartment line that the renderer
     // would cut with an ellipsis.
     for element in &active {
@@ -1039,17 +1805,26 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
 
     // Edge / edge overlap, spacing and crossings. Edges sharing an endpoint are
     // compared too, ignoring the stretch within node_edge of the shared node.
+    let bounds: Vec<RouteBounds> = routed.iter().map(|(_, p)| RouteBounds::of(p)).collect();
     for i in 0..routed.len() {
         for j in (i + 1)..routed.len() {
+            if skip_far && bounds[i].far_from(&bounds[j], options.edge_edge) {
+                continue;
+            }
             let (ra, pa) = &routed[i];
             let (rb, pb) = &routed[j];
-            let zones = shared_endpoint_zones(
-                diagram,
-                (ra.from.as_str(), ra.to.as_str()),
-                (rb.from.as_str(), rb.to.as_str()),
-                options,
-            );
-            let mates = bundle::are_mates(ra, rb);
+            // A loop shares both ends with every route at its element, and
+            // its ports must stay apart there too: nothing is trimmed.
+            let zones = if ra.from == ra.to || rb.from == rb.to {
+                Vec::new()
+            } else {
+                shared_endpoint_zones(
+                    diagram,
+                    (ra.from.as_str(), ra.to.as_str()),
+                    (rb.from.as_str(), rb.to.as_str()),
+                    options,
+                )
+            };
             let seg_a = trimmed_segments(pa, &zones);
             let seg_b = trimmed_segments(pb, &zones);
             let mut reported = false;
@@ -1060,7 +1835,6 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                     }
                     if let Some((overlap, distance)) =
                         parallel_segment_violation(*a1, *a2, *b1, *b2, options.edge_edge, 4.0)
-                            .filter(|_| !mates)
                     {
                         if overlap {
                             issues.push(LayoutIssue::new(
@@ -1085,6 +1859,29 @@ pub fn check_layout(diagram: &Diagram, options: &LayoutOptions) -> Vec<LayoutIss
                         }
                         reported = true;
                     }
+                }
+            }
+            // The stretch next to a shared node is exempt from the spacing
+            // rule, but two routes leaving the same port along one line are
+            // still one trunk.
+            if !reported && !zones.is_empty() {
+                let (full_a, full_b) = (segments_of(pa), segments_of(pb));
+                let trunk = full_a.iter().any(|(a1, a2)| {
+                    full_b.iter().any(|(b1, b2)| {
+                        parallel_segment_violation(*a1, *a2, *b1, *b2, options.edge_edge, 4.0)
+                            .is_some_and(|(overlap, _)| overlap)
+                    })
+                });
+                if trunk {
+                    issues.push(LayoutIssue::new(
+                        LayoutIssueKind::EdgeOverlap,
+                        format!(
+                            "relationships `{}` and `{}` overlap along the same route",
+                            ra.id, rb.id
+                        ),
+                        Vec::new(),
+                        vec![ra.id.clone(), rb.id.clone()],
+                    ));
                 }
             }
             let crossings = count_crossings(&seg_a, &seg_b);
@@ -1352,15 +2149,45 @@ pub fn auto_layout(
 ) -> Diagram {
     let mut next = diagram.clone();
     for relationship in &mut next.relationships {
-        relationship.waypoints.clear();
+        if !relationship.locked {
+            relationship.waypoints.clear();
+        }
     }
 
     match diagram.kind {
         crate::catalog::DiagramKind::Sequence => layout_sequence(&mut next, options),
         crate::catalog::DiagramKind::Timing => layout_timing(&mut next, options),
-        _ => layout_structural(&mut next, options, direction),
+        _ => {
+            // A locked route was drawn around where its ends are now, so they
+            // stay put like locked elements.
+            let held = locked_route_ends(&next);
+            for slot in &held {
+                next.elements[*slot].locked = true;
+            }
+            layout_structural(&mut next, options, direction);
+            for slot in held {
+                next.elements[slot].locked = false;
+            }
+        }
     }
+    reattach_locked_routes(diagram, &mut next);
     next
+}
+
+/// Unlocked elements at an end of a locked route with stored waypoints.
+fn locked_route_ends(diagram: &Diagram) -> Vec<usize> {
+    let ends: BTreeSet<&str> = diagram
+        .relationships
+        .iter()
+        .filter(|rel| rel.locked && !rel.waypoints.is_empty())
+        .flat_map(|rel| [rel.from.as_str(), rel.to.as_str()])
+        .collect();
+    (0..diagram.elements.len())
+        .filter(|slot| {
+            let element = &diagram.elements[*slot];
+            !element.locked && ends.contains(element.id.as_str())
+        })
+        .collect()
 }
 
 fn layout_sequence(diagram: &mut Diagram, options: &LayoutOptions) {
@@ -1852,6 +2679,9 @@ pub fn default_relationship_label(kind: &str) -> Option<&'static str> {
         "manifest" => Some("«manifest»"),
         "extension" => Some("«extension»"),
         "exception_handler" => Some("«exception»"),
+        "ai_retrieves" => Some("«retrieve»"),
+        "ai_delegates" => Some("«delegate»"),
+        "ai_guards" => Some("«guard»"),
         "interface_provided" => Some("«provided»"),
         "interface_required" => Some("«required»"),
         _ => None,
@@ -1946,63 +2776,6 @@ pub fn relationship_label_midpoint(points: &[Point]) -> Point {
         remaining -= len;
     }
     first
-}
-
-/// Fractions along a segment tried for a label, in order.
-const LABEL_T_STEPS: [f64; 3] = [0.5, 0.25, 0.75];
-
-/// Candidate anchors for one polyline, most preferred first: segments ordered
-/// by the distance of their middle from the middle of the whole line (ties go
-/// to the earlier segment); on each segment the fractions 0.5, 0.25, 0.75; at
-/// each point: above the line (dy -9), below (dy +16.2), right of it
-/// (dx +(w/2+8), dy +4), left of it (dx -(w/2+8), dy +4). `w` is the label
-/// text width.
-fn label_candidates(points: &[Point], w: f64, fine: bool) -> Vec<Point> {
-    let lens: Vec<f64> = points
-        .windows(2)
-        .map(|pair| segment_length(pair[0], pair[1]))
-        .collect();
-    let total: f64 = lens.iter().sum();
-    let mut order: Vec<(f64, usize, f64)> = Vec::new();
-    let mut start = 0.0;
-    for (i, len) in lens.iter().enumerate() {
-        if *len > 0.0 {
-            order.push(((start + len / 2.0 - total / 2.0).abs(), i, *len));
-        }
-        start += len;
-    }
-    order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let side = w / 2.0 + 8.0;
-    // The coarse set is tried first; the fine set walks the whole route in 5%
-    // steps with a second ring of offsets (used when a node blocks the rest).
-    let steps: Vec<f64> = if fine {
-        (1..20).map(|k| f64::from(k) / 20.0).collect()
-    } else {
-        LABEL_T_STEPS.to_vec()
-    };
-    let offsets: Vec<(f64, f64)> = if fine {
-        vec![
-            (0.0, -9.0),
-            (0.0, 16.2),
-            (side, 4.0),
-            (-side, 4.0),
-            (0.0, -27.0),
-            (0.0, 34.2),
-        ]
-    } else {
-        vec![(0.0, -9.0), (0.0, 16.2), (side, 4.0), (-side, 4.0)]
-    };
-    let mut out = Vec::new();
-    for (_, i, _) in order {
-        let (p, q) = (points[i], points[i + 1]);
-        for t in &steps {
-            let m = lerp_point(p, q, *t);
-            for (dx, dy) in &offsets {
-                out.push(Point::new(m.x + dx, m.y + dy));
-            }
-        }
-    }
-    out
 }
 
 /// Deterministic label anchors for every drawn relationship label.
@@ -2428,6 +3201,173 @@ mod tests {
     use crate::catalog::DiagramKind;
     use crate::model::{Element, Relationship};
 
+    /// Two arrows that already cross, and a third element far away.
+    fn crossed() -> Diagram {
+        let mut diagram = Diagram::new(DiagramKind::Class, "Move")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "A", 0.0, 0.0),
+                Element::with_catalog_size("b", "class", "B", 800.0, 600.0),
+                Element::with_catalog_size("c", "class", "C", 800.0, 0.0),
+                Element::with_catalog_size("d", "class", "D", 0.0, 600.0),
+                Element::with_catalog_size("e", "class", "E", 1400.0, 0.0),
+                Element::with_catalog_size("f", "class", "F", 1400.0, 600.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "association", "a", "b"),
+                Relationship::new("r2", "association", "c", "d"),
+                Relationship::new("r3", "association", "e", "f"),
+            ]);
+        // Waypoints no router would pick, so a new route is visible.
+        diagram.relationships[0].waypoints =
+            vec![Point::new(400.0, 40.0), Point::new(400.0, 640.0)];
+        diagram.relationships[1].waypoints = vec![
+            Point::new(600.0, 40.0),
+            Point::new(600.0, 330.0),
+            Point::new(300.0, 330.0),
+            Point::new(300.0, 640.0),
+        ];
+        diagram
+    }
+
+    fn shift(diagram: &Diagram, id: &str, dx: f64, dy: f64) -> Diagram {
+        let mut next = diagram.clone();
+        let element = next.elements.iter_mut().find(|el| el.id == id).unwrap();
+        element.x += dx;
+        element.y += dy;
+        next
+    }
+
+    fn points<'a>(diagram: &'a Diagram, id: &str) -> &'a [Point] {
+        &diagram.relationship(id).unwrap().waypoints
+    }
+
+    #[test]
+    fn a_move_keeps_an_old_crossing_and_routes_the_attached_arrow() {
+        let previous = crossed();
+        let options = LayoutOptions::default();
+        assert!(check_layout(&previous, &options)
+            .iter()
+            .any(|issue| issue.kind == LayoutIssueKind::EdgeCrossing));
+        let mut next = shift(&previous, "e", 60.0, 0.0);
+        let before = next.clone();
+        reroute_after_move(&previous, &mut next, &["e".to_owned()], &options);
+        assert_eq!(points(&next, "r1"), points(&previous, "r1"));
+        assert_eq!(points(&next, "r2"), points(&previous, "r2"));
+        assert_ne!(points(&next, "r3"), points(&before, "r3"), "attached arrow");
+    }
+
+    #[test]
+    fn a_move_routes_an_arrow_the_element_now_covers() {
+        let previous = crossed();
+        let options = LayoutOptions::default();
+        // E lands on the vertical run of r1.
+        let mut next = shift(&previous, "e", -1050.0, 450.0);
+        reroute_after_move(&previous, &mut next, &["e".to_owned()], &options);
+        assert_ne!(points(&next, "r1"), points(&previous, "r1"));
+        assert!(!check_layout(&next, &options).iter().any(|issue| {
+            issue.kind == LayoutIssueKind::EdgeThroughNode
+                && issue.relationships.iter().any(|id| id == "r1")
+        }));
+    }
+
+    #[test]
+    fn a_container_move_routes_the_arrows_of_its_content() {
+        let mut previous = crossed();
+        previous.elements.push(Element::new(
+            "box", "package", "Box", 1360.0, -80.0, 340.0, 260.0,
+        ));
+        previous.elements[4].parent = Some("box".to_owned());
+        previous.relationships[2].waypoints = vec![Point::new(1900.0, 300.0)];
+        let mut next = shift(&shift(&previous, "box", 0.0, -40.0), "e", 0.0, -40.0);
+        reroute_after_move(
+            &previous,
+            &mut next,
+            &["box".to_owned()],
+            &LayoutOptions::default(),
+        );
+        assert_ne!(points(&next, "r3"), points(&previous, "r3"));
+        assert_eq!(points(&next, "r1"), points(&previous, "r1"));
+        assert_eq!(points(&next, "r2"), points(&previous, "r2"));
+    }
+
+    /// Long, almost parallel and slanted segments, spread over a wide area.
+    fn scattered(seed: u64) -> Diagram {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = move |range: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0 * range
+        };
+        let mut diagram = Diagram::new(DiagramKind::Class, "Scattered");
+        for i in 0..14 {
+            let (x, y) = (next(2400.0).round(), next(2400.0).round());
+            let id = format!("n{i}");
+            diagram
+                .elements
+                .push(Element::with_catalog_size(&id, "class", &id, x, y));
+        }
+        for i in 0..24 {
+            let from = format!("n{}", next(14.0) as usize);
+            let to = format!("n{}", next(14.0) as usize);
+            let mut rel = Relationship::new(format!("r{i}"), "association", from, to);
+            // A shared lane with a small drift along a long run.
+            let lane = 200.0 + next(6.0).floor() * 300.0;
+            let off = next(230.0);
+            let start = next(900.0);
+            let end = start + next(2200.0);
+            let drift = (end - start) * (next(0.08) - 0.04);
+            rel.waypoints = if i % 2 == 0 {
+                vec![
+                    Point::new(start, lane + off),
+                    Point::new(end, lane + off + drift),
+                ]
+            } else {
+                vec![
+                    Point::new(lane + off, start),
+                    Point::new(lane + off + drift, end),
+                ]
+            };
+            diagram.relationships.push(rel);
+        }
+        diagram
+    }
+
+    #[test]
+    fn skipping_distant_routes_changes_no_issue() {
+        let mut diagrams: Vec<Diagram> = (0..300).map(scattered).collect();
+        diagrams.push(crossed());
+        let found = diagrams
+            .iter()
+            .flat_map(|diagram| check_layout(diagram, &LayoutOptions::default()))
+            .filter(|issue| {
+                matches!(
+                    issue.kind,
+                    LayoutIssueKind::EdgeOverlap
+                        | LayoutIssueKind::EdgeTooClose
+                        | LayoutIssueKind::EdgeCrossing
+                )
+            })
+            .count();
+        assert!(
+            found > 300,
+            "the diagrams must have issues to compare: {found}"
+        );
+        for diagram in &diagrams {
+            for margin in [4.0, 16.0, 80.0, 200.0] {
+                let options = LayoutOptions {
+                    node_edge: margin,
+                    edge_edge: margin,
+                    ..LayoutOptions::default()
+                };
+                assert_eq!(
+                    format!("{:?}", check_layout(diagram, &options)),
+                    format!("{:?}", check_layout_all_pairs(diagram, &options)),
+                );
+            }
+        }
+    }
+
     fn class_diagram() -> Diagram {
         Diagram::new(DiagramKind::Class, "Layout")
             .with_elements([
@@ -2439,6 +3379,25 @@ mod tests {
                 Relationship::new("r1", "association", "a", "b"),
                 Relationship::new("r2", "association", "b", "c"),
             ])
+    }
+
+    #[test]
+    fn self_loop_cost_does_not_grow_with_the_element_size() {
+        let mut diagram = Diagram::new(DiagramKind::Class, "Loop")
+            .with_elements([Element::new(
+                "big", "class", "Big", 0.0, 0.0, 20000.0, 20000.0,
+            )])
+            .with_relationships([Relationship::new("r1", "association", "big", "big")]);
+        let started = std::time::Instant::now();
+        let points = route_relationship(&diagram, "r1", None, &LayoutOptions::default())
+            .expect("a loop exists on a huge element");
+        assert!(!points.is_empty());
+        diagram.relationships[0].waypoints = points;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -2499,6 +3458,72 @@ mod tests {
         assert!(issues
             .iter()
             .any(|issue| issue.kind == LayoutIssueKind::EdgeThroughNode));
+    }
+
+    #[test]
+    fn a_route_that_leaves_and_re_enters_a_container_is_reported() {
+        let mut pkg = Element::with_catalog_size("pkg", "package", "Pkg", 300.0, 0.0);
+        pkg.width = 400.0;
+        pkg.height = 300.0;
+        let mut target = Element::with_catalog_size("t", "class", "T", 400.0, 100.0);
+        target.width = 100.0;
+        target.height = 60.0;
+        target.parent = Some("pkg".into());
+        let diagram = Diagram::new(DiagramKind::Component, "Reenter").with_elements([
+            Element::with_catalog_size("s", "class", "S", 0.0, 330.0),
+            pkg,
+            target,
+        ]);
+        let rel = Relationship::new("r1", "association", "s", "t");
+        let p = |x: f64, y: f64| Point::new(x, y);
+        // Enters once, goes down out of the package and comes back in.
+        let wandering = vec![
+            p(100.0, 360.0),
+            p(350.0, 360.0),
+            p(350.0, 200.0),
+            p(380.0, 200.0),
+            p(380.0, 320.0),
+            p(450.0, 320.0),
+            p(450.0, 160.0),
+        ];
+        let issues = reentry_issues(&diagram, &[(&rel, wandering)]);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].kind, LayoutIssueKind::EdgeReentersContainer);
+        assert!(!issues[0].kind.is_blocking(&LayoutOptions::default()));
+        // Entering once is what the ends need.
+        let clean = vec![p(100.0, 360.0), p(450.0, 360.0), p(450.0, 160.0)];
+        assert!(reentry_issues(&diagram, &[(&rel, clean)]).is_empty());
+    }
+
+    #[test]
+    fn route_through_foreign_nested_container_is_blocking() {
+        let mut shell = Element::with_catalog_size("shell", "package", "Shell", 300.0, 0.0);
+        shell.width = 600.0;
+        shell.height = 400.0;
+        let mut inner = Element::with_catalog_size("inner", "package", "Inner", 340.0, 80.0);
+        inner.width = 200.0;
+        inner.height = 200.0;
+        inner.parent = Some("shell".into());
+        let mut leaf = Element::with_catalog_size("leaf", "class", "Leaf", 360.0, 150.0);
+        leaf.width = 100.0;
+        leaf.height = 60.0;
+        leaf.parent = Some("inner".into());
+        let diagram = Diagram::new(DiagramKind::Component, "Nested")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "A", 0.0, 300.0),
+                Element::with_catalog_size("b", "class", "B", 1000.0, 300.0),
+                shell,
+                inner,
+                leaf,
+            ])
+            .with_relationships([Relationship::new("r1", "association", "a", "b")
+                .with_waypoint(100.0, 160.0)
+                .with_waypoint(1100.0, 160.0)]);
+        let issues = check_layout(&diagram, &LayoutOptions::default().without_isolated());
+        assert!(issues.iter().any(|issue| {
+            issue.kind == LayoutIssueKind::EdgeThroughNode
+                && issue.elements.contains(&"inner".to_string())
+        }));
     }
 
     #[test]
@@ -2708,7 +3733,7 @@ mod tests {
             ])
             .with_relationships([
                 Relationship::new("r1", "association", "a", "b"),
-                // Another kind: bundle mates (same kind, same end) may share a run.
+                // Another kind, to show the overlap does not depend on the kinds.
                 Relationship::new("r2", "dependency", "a", "c"),
             ]);
         let centre_y = diagram.elements[0].y + diagram.elements[0].height / 2.0;
@@ -2724,7 +3749,36 @@ mod tests {
     }
 
     #[test]
-    fn bundle_mates_may_share_a_run() {
+    fn routes_leaving_one_port_along_one_line_are_one_trunk() {
+        // Both routes leave the same point of `a` and share the first stretch,
+        // which lies within the node margin of the shared node.
+        let mut diagram = Diagram::new(DiagramKind::Class, "Trunk")
+            .with_elements([
+                Element::with_catalog_size("a", "class", "A", 0.0, 0.0),
+                Element::with_catalog_size("b", "class", "B", 600.0, -300.0),
+                Element::with_catalog_size("c", "class", "C", 600.0, 300.0),
+            ])
+            .with_relationships([
+                Relationship::new("r1", "association", "a", "b"),
+                Relationship::new("r2", "association", "a", "c"),
+            ]);
+        let a = &diagram.elements[0];
+        let y = a.y + a.height / 2.0;
+        let x = a.x + a.width + 20.0;
+        let (b_y, c_y) = (
+            diagram.elements[1].y + diagram.elements[1].height / 2.0,
+            diagram.elements[2].y + diagram.elements[2].height / 2.0,
+        );
+        diagram.relationships[0].waypoints = vec![Point::new(x, y), Point::new(x, b_y)];
+        diagram.relationships[1].waypoints = vec![Point::new(x, y), Point::new(x, c_y)];
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        assert!(issues
+            .iter()
+            .any(|issue| issue.kind == LayoutIssueKind::EdgeOverlap));
+    }
+
+    #[test]
+    fn former_bundle_mates_overlap_is_reported() {
         let mut diagram = Diagram::new(DiagramKind::Class, "Bundle")
             .with_elements([
                 Element::with_catalog_size("a", "class", "A", 0.0, 0.0),
@@ -2741,9 +3795,82 @@ mod tests {
             Point::new(300.0, 300.0 + diagram.elements[2].height / 2.0),
         ];
         let issues = check_layout(&diagram, &LayoutOptions::default());
-        assert!(!issues
+        assert!(issues
             .iter()
             .any(|issue| issue.kind == LayoutIssueKind::EdgeOverlap));
+    }
+
+    /// A composite state `c` with one child, `a` and `b` on the outside, and
+    /// the route waypoints of `r1` given by the caller.
+    fn band_fixture(from: &str, to: &str, waypoints: &[Point]) -> Diagram {
+        let mut diagram = Diagram::new(DiagramKind::StateMachine, "Band")
+            .with_elements([
+                Element::new("c", "composite_state", "C", 0.0, 0.0, 400.0, 300.0),
+                Element::new("inner", "state", "Inner", 20.0, 60.0, 200.0, 92.0).with_parent("c"),
+                Element::with_catalog_size("a", "state", "A", -400.0, 200.0),
+                Element::with_catalog_size("b", "state", "B", 600.0, 200.0),
+            ])
+            .with_relationships([Relationship::new("r1", "transition", from, to)
+                .with_waypoints(waypoints.iter().copied())]);
+        diagram.relationships[0].waypoints = waypoints.to_vec();
+        diagram
+    }
+
+    #[test]
+    fn horizontal_run_inside_foreign_band_is_reported_as_non_blocking() {
+        // Up from `a`, along y = 19 (inside the 38 px title band of `c`), down to `b`.
+        let diagram = band_fixture(
+            "a",
+            "b",
+            &[
+                Point::new(-300.0, 200.0),
+                Point::new(-300.0, 19.0),
+                Point::new(700.0, 19.0),
+                Point::new(700.0, 200.0),
+            ],
+        );
+        let options = LayoutOptions::default();
+        let issues = check_layout(&diagram, &options);
+        let issue = issues
+            .iter()
+            .find(|issue| issue.kind == LayoutIssueKind::EdgeAlongBand)
+            .expect("lengthwise run in a foreign title band is reported");
+        assert_eq!(issue.elements, vec!["c".to_owned()]);
+        assert_eq!(issue.relationships, vec!["r1".to_owned()]);
+        assert_eq!(issue.kind.id(), "edge_along_band");
+        assert!(!issue.kind.is_blocking(&options));
+    }
+
+    #[test]
+    fn vertical_crossing_of_foreign_band_is_not_reported() {
+        // `a` above `c`, `b` below it. The route crosses the band only vertically.
+        let mut diagram = band_fixture("a", "b", &[]);
+        diagram.elements[2] = Element::with_catalog_size("a", "state", "A", 250.0, -300.0);
+        diagram.elements[3] = Element::with_catalog_size("b", "state", "B", 250.0, 400.0);
+        diagram.relationships[0].waypoints =
+            vec![Point::new(350.0, -208.0), Point::new(350.0, 400.0)];
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.kind == LayoutIssueKind::EdgeAlongBand));
+    }
+
+    #[test]
+    fn run_inside_own_end_band_is_not_reported() {
+        // `c` is the source of r1, so the run along its title band is not a foreign band.
+        let diagram = band_fixture(
+            "c",
+            "b",
+            &[
+                Point::new(200.0, 19.0),
+                Point::new(700.0, 19.0),
+                Point::new(700.0, 200.0),
+            ],
+        );
+        let issues = check_layout(&diagram, &LayoutOptions::default());
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.kind == LayoutIssueKind::EdgeAlongBand));
     }
 
     #[test]
@@ -3061,7 +4188,10 @@ mod tests {
         assert!(edge.x + edge.width <= cloud.x, "{edge:?} {cloud:?}");
         // Children moved with their container.
         let api = laid.element("api").unwrap();
-        assert_eq!(api.x - cloud.x, 24.0);
+        assert_eq!(
+            api.x - cloud.x,
+            containers::container_pad(&LayoutOptions::default())
+        );
         let issues = check_layout(&laid, &LayoutOptions::default());
         assert!(issues.is_empty(), "{issues:?}");
     }
@@ -3085,6 +4215,37 @@ mod tests {
         let cloud = laid.element("cloud").unwrap();
         assert_eq!((cloud.x, cloud.y), (500.0, 300.0));
         assert_eq!(laid.element("api").unwrap().x, 524.0);
+    }
+
+    #[test]
+    fn fit_container_wraps_the_content_and_keeps_children_in_place() {
+        let mut cloud = Element::new("cloud", "graph_group", "Cloud", 0.0, 0.0, 900.0, 700.0);
+        cloud.locked = false;
+        let mut api = Element::with_catalog_size("api", "graph_node", "api", 300.0, 250.0);
+        api.parent = Some("cloud".to_owned());
+        let mut db = Element::with_catalog_size("db", "graph_node", "db", 520.0, 260.0);
+        db.parent = Some("cloud".to_owned());
+        let diagram = Diagram::new(DiagramKind::Graph, "Fit").with_elements([cloud, api, db]);
+        let options = LayoutOptions::default();
+        let fitted = fit_container(&diagram, "cloud", &options).expect("fits");
+        let cloud = fitted.element("cloud").unwrap();
+        assert!(cloud.width < 900.0 && cloud.height < 700.0, "{cloud:?}");
+        assert_eq!(fitted.element("api").unwrap().x, 300.0);
+        assert_eq!(fitted.element("db").unwrap().y, 260.0);
+        for id in ["api", "db"] {
+            let child = fitted.element(id).unwrap();
+            assert!(child.x >= cloud.x && child.y >= cloud.y, "{id}");
+            assert!(child.x + child.width <= cloud.x + cloud.width, "{id}");
+            assert!(child.y + child.height <= cloud.y + cloud.height, "{id}");
+        }
+        // Fitting twice changes nothing.
+        let again = fit_container(&fitted, "cloud", &options).unwrap();
+        assert_eq!(again.element("cloud").unwrap().width, cloud.width);
+        // Locked containers and leaves are refused.
+        let mut locked = diagram.clone();
+        locked.elements[0].locked = true;
+        assert!(fit_container(&locked, "cloud", &options).is_none());
+        assert!(fit_container(&diagram, "api", &options).is_none());
     }
 
     #[test]
@@ -3152,6 +4313,26 @@ mod tests {
         let fixed = laid.element("fixed").unwrap();
         assert_eq!((fixed.x, fixed.y), (900.0, 300.0));
         assert!(!laid.element("n1").unwrap().locked);
+    }
+
+    #[test]
+    fn options_follow_the_document_margins() {
+        let mut diagram = Diagram::new(crate::DiagramKind::Class, "T");
+        assert_eq!(
+            LayoutOptions::for_diagram(&diagram),
+            LayoutOptions::default()
+        );
+        diagram.layout = Some(crate::LayoutMargins {
+            node_node: 40.0,
+            node_edge: 30.0,
+            edge_edge: 32.0,
+        });
+        let options = LayoutOptions::for_diagram(&diagram);
+        assert_eq!(
+            (options.node_node, options.node_edge, options.edge_edge),
+            (40.0, 30.0, 32.0)
+        );
+        assert!(options.include_isolated);
     }
 
     #[test]

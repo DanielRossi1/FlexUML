@@ -11,6 +11,7 @@ pub use settings::{
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use flexuml_application::{AppError, DocumentStore};
 
@@ -51,14 +52,18 @@ impl DocumentStore for FileDocumentStore {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".to_owned());
-        let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+        // The counter keeps concurrent saves of the same path in this process
+        // from sharing one temporary file.
+        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(".{file_name}.{}.{unique}.tmp", std::process::id()));
         let result = fs::write(&temp, contents).and_then(|()| {
             // The temporary file starts with default permissions; carry over
             // the mode of the file being replaced.
             if let Ok(metadata) = fs::metadata(path) {
                 fs::set_permissions(&temp, metadata.permissions())?;
             }
-            fs::rename(&temp, path)
+            replace_file(&temp, path)
         });
         if let Err(error) = result {
             let _ = fs::remove_file(&temp);
@@ -68,6 +73,26 @@ impl DocumentStore for FileDocumentStore {
         }
         Ok(())
     }
+}
+
+/// Moves `from` over `to`. On Windows a virus scanner or another save can hold
+/// one of the files for a moment, so access errors are tried again for a while.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempts = if cfg!(windows) { 50 } else { 1 };
+    loop {
+        match fs::rename(from, to) {
+            Err(error) if attempts > 1 && is_busy(&error) => {
+                attempts -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Access denied (5) and sharing violation (32) in Windows error codes.
+fn is_busy(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(5 | 32))
 }
 
 #[cfg(test)]
@@ -115,6 +140,47 @@ mod tests {
         store.write(&location, "first version").unwrap();
         store.write(&location, "second").unwrap();
         assert_eq!(store.read(&location).unwrap(), "second");
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "doc.md")
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected files: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_saves_of_one_path_leave_one_complete_version() {
+        let dir = std::env::temp_dir().join(format!(
+            "flexuml-storage-concurrent-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.md");
+        let location = path.to_string_lossy().to_string();
+        let versions: Vec<String> = (0..8)
+            .map(|thread| char::from(b'a' + thread).to_string().repeat(64 * 1024))
+            .collect();
+        std::thread::scope(|scope| {
+            for contents in &versions {
+                let location = location.clone();
+                scope.spawn(move || {
+                    let store = FileDocumentStore::new();
+                    for _ in 0..40 {
+                        store
+                            .write(&location, contents)
+                            .expect("concurrent save should succeed");
+                    }
+                });
+            }
+        });
+        let stored = fs::read_to_string(&path).unwrap();
+        assert!(
+            versions.contains(&stored),
+            "file is not one complete version"
+        );
         let leftovers: Vec<_> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)

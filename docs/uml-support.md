@@ -1,6 +1,6 @@
 # UML 2.5 Support
 
-FlexUML covers **21 diagram types** (the **14 UML 2.5 diagrams**, the **4 C4 diagrams**, a **DAG** diagram, a **data flow diagram** (DFD) and a **generic graph**) with **72 elements** and **38 relationships** defined in the domain (`crates/flexuml-domain/src/catalog.rs`). The catalog is the **single source of truth**: the UI palette, creation defaults, validation, and `ui/catalog.json` are all derived from it.
+FlexUML covers **22 diagram types** (the **14 UML 2.5 diagrams**, the **4 C4 diagrams**, a **DAG** diagram, a **data flow diagram** (DFD), a **generic graph** and an **AI architecture** diagram) with **79 elements** and **42 relationships** defined in the domain (`crates/flexuml-domain/src/catalog.rs`). The catalog is the **single source of truth**: the UI palette, creation defaults, validation, and `ui/catalog.json` are all derived from it.
 
 To regenerate the JSON catalog from the domain:
 
@@ -12,11 +12,11 @@ cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
 
 | Diagram | `type` | Elements | Relationships | Mermaid export | PlantUML export |
 | --- | --- | --- | --- | --- | --- |
-| Class diagram | `class` | 5 | 8 | native `classDiagram` | native class diagram |
+| Class diagram | `class` | 6 | 11 | native `classDiagram` (packages as `namespace`) | native class diagram with nested `package` |
 | Object diagram | `object` | 2 | 2 | `classDiagram` (objects as classes with stereotype/instance) | class diagram with objects |
 | Component diagram | `component` | 9 | 8 | `flowchart LR` with component shape | component diagram (`package`/`component`) |
 | Composite structure | `composite` | 4 | 4 | `flowchart LR` | component/object diagram with connectors |
-| Package diagram | `package` | 3 | 7 | `flowchart LR` with subgraphs for packages | component diagram with `package` |
+| Package diagram | `package` | 6 | 11 | `flowchart LR` with subgraphs for packages | component diagram with `package` and class classifiers |
 | Deployment diagram | `deployment` | 9 | 5 | `flowchart LR` with 3D nodes | deployment diagram with `node`/`artifact` |
 | Profile diagram | `profile` | 6 | 5 | `classDiagram` with stereotypes | class diagram with profiles/stereotypes |
 | Use case diagram | `usecase` | 4 | 5 | `flowchart LR` with actors and use cases | use case diagram with actors and ovals |
@@ -33,8 +33,9 @@ cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
 | DAG / pipeline diagram | `dag` | 4 | 1 | `flowchart LR` with input/output terminals | card shapes with `<<input>>`/`<<output>>` |
 | Data flow diagram | `dfd` | 4 | 1 | `flowchart LR` with DFD shapes (process, store, entity) | rectangles, database and actor shapes |
 | Generic graph | `graph` | 3 | 3 | `flowchart` with groups as subgraphs | group and node shapes with custom colors |
+| AI architecture | `ai-architecture` | 11 | 5 | `flowchart LR` with boundaries (and agents holding parts) as subgraphs | component diagram with `<<agent>>`, `<<model>>`, ... stereotypes |
 
-Total: **72 distinct elements** and **38 distinct relationships**, reusable across multiple diagram types.
+Total: **79 distinct elements** and **42 distinct relationships**, reusable across multiple diagram types.
 
 ## Details by Diagram Type
 
@@ -52,6 +53,7 @@ Default relationship in the palette: `association`.
 | `interface` | Interface | `Interface` | 220×130 | yes | foreground |
 | `abstract_class` | Abstract class | `AbstractClass` | 230×150 | yes | foreground |
 | `enum` | Enumeration | `Enumeration` | 220×140 | yes | foreground |
+| `package` | Package | `Package` | 200×120 | no | foreground |
 | `note` | Note | `Note` | 200×100 | no | foreground |
 
 **Relationships**
@@ -66,6 +68,9 @@ Default relationship in the palette: `association`.
 | `realization` | Realization | — | no |
 | `dependency` | Dependency | — | yes |
 | `usage` | Usage | `«use»` | yes |
+| `import` | Import | `«import»` | no |
+| `access` | Access | `«access»` | no |
+| `merge` | Merge | `«merge»` | no |
 
 > **On canvas:** Classes, interfaces, abstract classes, and enums show compartments for stereotype, attributes, and methods. Notes are connected with dependencies or associations.
 
@@ -170,6 +175,7 @@ Default relationship in the palette: `dependency`.
 | `class` | Class | `NewClass` | 230×150 | yes | foreground |
 | `interface` | Interface | `Interface` | 220×130 | yes | foreground |
 | `abstract_class` | Abstract class | `AbstractClass` | 230×150 | yes | foreground |
+| `enum` | Enumeration | `Enumeration` | 220×140 | yes | foreground |
 | `note` | Note | `Note` | 200×100 | no | foreground |
 
 **Relationships**
@@ -183,6 +189,10 @@ Default relationship in the palette: `dependency`.
 | `realization` | Realization | — | no |
 | `generalization` | Generalization | — | no |
 | `association` | Association | — | yes |
+| `directed_association` | Directed association | — | yes |
+| `aggregation` | Aggregation | — | yes |
+| `composition` | Composition | — | yes |
+| `usage` | Usage | `«use»` | yes |
 
 > **On canvas:** Packages can contain child elements via `parent`; dependencies can be `import`, `access`, `merge`, or `realization`.
 
@@ -625,12 +635,47 @@ Default relationship in the palette: `graph_edge`.
 
 > **On canvas:** `graph_group` is a background cluster that contains nodes via `parent`; `props.shape`, `props.color` and `props.style` customize nodes and edges. `graph_link` is an undirected link, `graph_edge` a directed one.
 
+### AI architecture (`ai-architecture`)
+
+LLM applications, RAG and agents: models, tools, knowledge, memory and guardrails. It describes the run-time architecture of an application. The ML training lifecycle is out of scope.
+
+Default relationship in the palette: `ai_invokes`.
+
+**Elements**
+
+| `kind` | Label | Default name | Default size | Compartments | Layer |
+| --- | --- | --- | --- | --- | --- |
+| `actor` | Actor (a human) | `Actor` | 90×120 | no | foreground |
+| `component` | Component (application or service) | `Component` | 230×100 | yes | foreground |
+| `ai_agent` | Agent | `Agent` | 210×100 | no | foreground |
+| `ai_model` | Model | `Model` | 200×90 | no | foreground |
+| `ai_tool` | Tool | `Tool` | 200×90 | no | foreground |
+| `ai_knowledge_store` | Knowledge store | `Knowledge store` | 200×110 | no | foreground |
+| `ai_data_source` | Data source | `Data source` | 200×90 | no | foreground |
+| `ai_memory` | Memory | `Memory` | 200×96 | no | foreground |
+| `ai_guardrail` | Guardrail | `Guardrail` | 200×90 | no | foreground |
+| `architecture_boundary` | Architectural boundary (trust boundary) | `Boundary` | 560×380 | no | background |
+| `note` | Note | `Note` | 200×100 | no | foreground |
+
+**Relationships**
+
+| `kind` | Label | Default label | Self-connection | Line |
+| --- | --- | --- | --- | --- |
+| `ai_invokes` | Invokes (a model, agent, service or tool) | — | no | solid, open arrow |
+| `ai_retrieves` | Retrieves | `«retrieve»` | no | dashed, open arrow |
+| `ai_delegates` | Delegates (agent to agent) | `«delegate»` | no | dashed, filled arrow |
+| `data_flow` | Data flow | — | yes | solid, filled arrow |
+| `ai_guards` | Guards / evaluates | `«guard»` | no | dotted, open arrow |
+
+Put vendors and products in `props`, never in the kind: `provider`, `model`, `protocol` (`mcp`, `a2a`, `http`), `role`, `sensitivity` (data classification). A relationship's `protocol` is shown in its label. Element properties are stored but not drawn.
+
+An agent can contain its tools and memory through `parent`. `validate`, `check-all` and the MCP tools report two design warnings that never block: a delegation whose ends are not both agents, and an agent whose internals are modelled but that reaches no model.
 
 ## Canvas and Export Notes
 
 - **Canvas**: rendering is vector SVG with pan/zoom viewport; background elements (`architecture_boundary`, `system_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`, `state_region`) are drawn below other elements and relationships; relationship labels live on a top layer so they stay readable above shapes.
 - **Layout guardrails**: nodes keep at least 24 units from each other, relationships keep 24 units from unrelated nodes and never pass through them, parallel relationship segments keep 16 units apart, and crossings are reported as warnings. Containers, background layers, children (`parent`) and `port` elements are exempt. See [mcp.md](mcp.md) and the README for the `validate`/`layout` commands.
-- **Locked elements and waypoints**: `locked: true` protects an element from moves, resizes and auto-layout; `waypoints` store user-edited route points for a relationship.
+- **Locked elements and waypoints**: `locked: true` protects an element from moves, resizes and auto-layout. `waypoints` store the route points of a relationship. `locked: true` on a relationship freezes its route (never re-routed automatically) and `source_side` / `target_side` pin the side it leaves from and arrives at.
 - **Containment**: an element's `parent` field binds it to a container (boundary, partition, composite state, fragment, timing lane, C4 boundary, graph group). Moving the container also moves its children.
 - **Combined fragments**: sequence diagrams draw the fragment with the chosen operator (`alt`, `opt`, `loop`, `par`, `critical`, `neg`, `ref`, `break`, `assert`, `ignore`, `consider`, `strict`). Mermaid and PlantUML exports emit the matching block (`alt`/`opt`/`loop`/`par`/... ending with `end`), with branch labels as guards.
 - **Sequence diagrams**: vertical message order depends on `order` (0-based, ascending); if `order` is missing, the order in the `relationships` array is used. Reply messages use a dashed arrow, asynchronous messages use an open arrowhead, and `create`/`destroy` use the default `«create»`/`«destroy»` labels.

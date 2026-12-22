@@ -141,31 +141,42 @@ fn is_reserved(value: &str) -> bool {
     )
 }
 
+/// Escapes one line of user text for Mermaid. Each special character becomes
+/// an entity code. `#` is written first, so the codes themselves survive, and
+/// the importer decodes each code once.
+pub fn mermaid_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '#' => out.push_str("#35;"),
+            ';' => out.push_str("#59;"),
+            '"' => out.push_str("#quot;"),
+            '<' => out.push_str("#lt;"),
+            '>' => out.push_str("#gt;"),
+            '|' => out.push_str("#124;"),
+            '{' => out.push_str("#123;"),
+            '}' => out.push_str("#125;"),
+            '~' => out.push_str("#126;"),
+            '&' => out.push_str("#amp;"),
+            '\r' | '\n' => out.push(' '),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Single-line label for Mermaid (node text, relationship labels).
 pub fn mermaid_text(raw: &str) -> String {
-    raw.replace(['\r', '\n'], " ")
-        .replace(';', "#59;")
-        .replace('"', "#quot;")
-        .trim()
-        .to_owned()
+    mermaid_escape(raw.trim())
 }
 
-/// Relationship label inside flowchart pipes: `A -->|label| B`.
-pub fn mermaid_edge_label(raw: &str) -> String {
-    mermaid_text(raw).replace('|', "#124;")
-}
-
-/// Multi-line label for Mermaid sequence messages.
+/// Multi-line label for Mermaid sequence messages and notes, one `<br/>` per line.
 pub fn mermaid_message(raw: &str) -> String {
     raw.replace("\r\n", "\n")
         .replace('\r', "\n")
         .split('\n')
-        .map(|line| {
-            line.replace('"', "'")
-                .replace(';', "#59;")
-                .trim()
-                .to_owned()
-        })
+        .map(|line| mermaid_escape(line.trim()))
+        .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("<br/>")
 }
@@ -201,7 +212,7 @@ pub fn mermaid_multiplicity(optional: &Option<String>) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(value) => format!("\"{}\"", value.replace('"', "'")),
+        Some(value) => format!("\"{}\"", mermaid_escape(value)),
         None => String::new(),
     }
 }
@@ -213,7 +224,7 @@ pub fn plantuml_multiplicity(optional: &Option<String>) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        Some(value) => format!("\"{}\"", value.replace('"', "'")),
+        Some(value) => format!("\"{}\"", mermaid_escape(value)),
         None => String::new(),
     }
 }
@@ -241,10 +252,13 @@ mod tests {
     #[test]
     fn mermaid_labels_escape_semicolons_and_pipes() {
         assert_eq!(mermaid_text("a; b"), "a#59; b");
-        assert_eq!(
-            mermaid_edge_label("x | y; \"z\""),
-            "x #124; y#59; #quot;z#quot;"
-        );
+        assert_eq!(mermaid_text("x | y; \"z\""), "x #124; y#59; #quot;z#quot;");
         assert_eq!(mermaid_message("one; two\nthree"), "one#59; two<br/>three");
+    }
+
+    #[test]
+    fn mermaid_escape_writes_hash_first_so_codes_are_not_doubled() {
+        assert_eq!(mermaid_text("#lt; & ~"), "#35;lt#59; #amp; #126;");
+        assert_eq!(mermaid_text("a<b>{c}:d"), "a#lt;b#gt;#123;c#125;:d");
     }
 }

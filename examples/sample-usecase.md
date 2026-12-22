@@ -22,49 +22,49 @@ elements:
   kind: actor
   name: Customer
   x: 55.0
-  y: 123.0
+  y: 160.0
   width: 90.0
   height: 120.0
 - id: admin
   kind: actor
   name: Administrator
   x: 55.0
-  y: 447.0
+  y: 420.0
   width: 90.0
   height: 120.0
 - id: browse
   kind: use_case
   name: Browse catalog
-  x: 333.0
+  x: 330.0
   y: 100.0
   width: 200.0
   height: 84.0
 - id: cart
   kind: use_case
   name: Manage cart
-  x: 617.0
-  y: 181.0
+  x: 330.0
+  y: 235.0
   width: 200.0
   height: 84.0
 - id: order
   kind: use_case
   name: Place order
-  x: 333.0
-  y: 244.0
+  x: 580.0
+  y: 235.0
   width: 200.0
   height: 84.0
 - id: pay
   kind: use_case
   name: Pay for order
-  x: 55.0
-  y: 303.0
+  x: 580.0
+  y: 380.0
   width: 200.0
   height: 84.0
 - id: manage
   kind: use_case
   name: Manage products
-  x: 333.0
-  y: 424.0
+  x: 330.0
+  y: 430.0
   width: 200.0
   height: 84.0
 relationships:
@@ -73,40 +73,38 @@ relationships:
   from: customer
   to: browse
   waypoints:
-  - x: 308.0
-    y: 171.0
-  - x: 308.0
-    y: 166.5
+  - x: 170.0
+    y: 194.0
+  - x: 170.0
+    y: 156.0
 - id: r2
   kind: association
   from: customer
   to: cart
   waypoints:
-  - x: 308.0
-    y: 171.0
-  - x: 308.0
-    y: 209.0
+  - x: 305.0
+    y: 218.0
+  - x: 305.0
+    y: 257.5
 - id: r3
   kind: include
   from: order
   to: cart
   waypoints:
-  - x: 575.0
-    y: 254.5
+  - x: 555.0
+    y: 248.6
 - id: r4
   kind: extend
   from: pay
   to: order
   waypoints:
-  - x: 294.0
-    y: 315.5
+  - x: 623.2
+    y: 349.5
 - id: r5
   kind: association
   from: admin
   to: manage
   waypoints:
-  - x: 324.2
-    y: 495.0
-  - x: 324.2
-    y: 490.5
+  - x: 237.5
+    y: 468.0
 ```

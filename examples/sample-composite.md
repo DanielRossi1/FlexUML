@@ -15,9 +15,9 @@ elements:
   kind: structured_classifier
   name: Vehicle
   x: 60.0
-  y: 120.0
+  y: 75.0
   width: 330.0
-  height: 270.0
+  height: 150.0
   attributes:
   - '- plate: String'
   - '- model: String'
@@ -25,34 +25,34 @@ elements:
   kind: port
   name: ignition
   x: 363.0
-  y: 135.0
+  y: 90.0
   width: 54.0
   height: 54.0
 - id: engine
   kind: part
   name: 'engine : Engine'
-  x: 620.0
+  x: 481.0
   y: 75.0
   width: 190.0
-  height: 110.0
+  height: 73.0
   attributes:
   - '- displacement: int'
 - id: wheel
   kind: part
   name: 'wheel : Wheel'
-  x: 620.0
-  y: 245.0
+  x: 748.0
+  y: 124.0
   width: 190.0
-  height: 110.0
+  height: 73.0
   attributes:
   - '- pressure: bar'
 - id: ecu
   kind: part
   name: 'ecu : ControlUnit'
-  x: 620.0
-  y: 415.0
+  x: 481.0
+  y: 236.0
   width: 190.0
-  height: 110.0
+  height: 73.0
   attributes:
   - '- firmware: String'
 relationships:
@@ -62,34 +62,36 @@ relationships:
   to: engine
   label: 12V
   waypoints:
-  - x: 518.5
-    y: 147.0
+  - x: 449.0
+    y: 108.0
 - id: c2
   kind: connector
   from: port
   to: wheel
   label: brakes
   waypoints:
-  - x: 595.0
-    y: 171.0
-  - x: 595.0
-    y: 281.6666666666667
+  - x: 442.0
+    y: 100.0
+  - x: 442.0
+    y: 50.0
+  - x: 811.3333333333334
+    y: 50.0
 - id: c3
   kind: connector
   from: port
   to: ecu
   label: CAN bus
   waypoints:
-  - x: 595.0
-    y: 171.0
-  - x: 595.0
-    y: 451.6666666666667
+  - x: 441.0
+    y: 116.0
+  - x: 441.0
+    y: 260.3333333333333
 - id: c4
   kind: connector
   from: engine
   to: wheel
   label: torque
   waypoints:
-  - x: 683.3333333333334
-    y: 215.0
+  - x: 709.5
+    y: 136.0
 ```

@@ -104,14 +104,82 @@ pub(crate) fn sanitize(raw: &str) -> String {
     }
 }
 
-/// Converts Mermaid line breaks and trims the text.
+/// Converts Mermaid line breaks, decodes entity codes and trims the text.
+/// The breaks are converted first: an encoded `<` cannot start a break.
 pub(crate) fn clean_text(raw: &str) -> String {
-    raw.replace("<br/>", " ")
-        .replace("<br />", " ")
-        .replace("<br>", " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    decode_entities(
+        &raw.replace("<br/>", " ")
+            .replace("<br />", " ")
+            .replace("<br>", " "),
+    )
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Decodes the entity codes that the exporter writes (`#lt;`, `#59;`, `#35;`
+/// and the other `#name;` or `#NNN;` codes). The text is read once from left
+/// to right, so a decoded `#` never starts another code.
+pub(crate) fn decode_entities(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('#') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let decoded = after.find(';').and_then(|end| {
+            let code = &after[..end];
+            let plain = !code.is_empty() && code.chars().all(|ch| ch.is_ascii_alphanumeric());
+            if plain {
+                entity_char(code).map(|ch| (ch, end))
+            } else {
+                None
+            }
+        });
+        match decoded {
+            Some((ch, end)) => {
+                out.push(ch);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('#');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn entity_char(code: &str) -> Option<char> {
+    match code {
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "amp" => Some('&'),
+        "apos" => Some('\''),
+        _ if code.chars().all(|ch| ch.is_ascii_digit()) => {
+            code.parse::<u32>().ok().and_then(char::from_u32)
+        }
+        _ => None,
+    }
+}
+
+/// The text of a statement line without its `;` terminator. A `;` that closes
+/// an entity code such as `#59;` is part of the text and stays.
+pub(crate) fn statement_body(raw: &str) -> &str {
+    let text = raw.trim();
+    let Some(body) = text.strip_suffix(';') else {
+        return text;
+    };
+    let closes_entity = body.rfind('#').is_some_and(|hash| {
+        let code = &body[hash + 1..];
+        !code.is_empty() && code.chars().all(|ch| ch.is_ascii_alphanumeric())
+    });
+    if closes_entity {
+        text
+    } else {
+        body.trim_end()
+    }
 }
 
 /// Removes one pair of surrounding double quotes, then cleans the text.

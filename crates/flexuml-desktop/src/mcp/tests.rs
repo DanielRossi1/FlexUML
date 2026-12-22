@@ -414,7 +414,7 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
 
     let catalog = client.call_tool("get_catalog", json!({})).await;
     assert!(!catalog.0);
-    assert_eq!(catalog.1["diagrams"].as_array().unwrap().len(), 21);
+    assert_eq!(catalog.1["diagrams"].as_array().unwrap().len(), 22);
 
     let (error, created) = client
         .call_tool(
@@ -620,6 +620,7 @@ async fn tools_bridge_live_frontend_and_fall_back_when_detached() {
             kind: "class".to_owned(),
             description: String::new(),
             meta: Default::default(),
+            layout: None,
             elements: Vec::new(),
             relationships: Vec::new(),
         },
@@ -726,7 +727,7 @@ async fn get_example_returns_valid_markdown_for_all_kinds() {
         .iter()
         .map(|diagram| diagram["id"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(kinds.len(), 21);
+    assert_eq!(kinds.len(), 22);
     for kind in kinds {
         let (error, example) = client.call_tool("get_example", json!({"kind": kind})).await;
         assert!(!error, "example for {kind}: {example}");
@@ -2080,6 +2081,266 @@ async fn relationship_line_weight_is_strict_settable_and_clearable() {
     client.server.stop().await;
 }
 
+#[tokio::test]
+async fn route_lock_and_sides_are_strict_and_guarded_by_override() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    for name in ["add_relationship", "update_relationship"] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        assert_eq!(schema["properties"]["locked"]["type"], "boolean", "{name}");
+        for field in ["sourceSide", "targetSide"] {
+            assert_eq!(schema["properties"][field]["type"], "string", "{name}");
+        }
+        let text = schema.to_string();
+        for forbidden in ["$ref", "anyOf", "oneOf", "\"null\""] {
+            assert!(!text.contains(forbidden), "{name} contains {forbidden}");
+        }
+    }
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-route-lock").await;
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "class", "title": "Lock"}))
+        .await;
+    assert!(!error);
+    let (error, result) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "add_element", "kind": "class", "id": "a", "name": "A", "x": 0, "y": 0},
+                {"op": "add_element", "kind": "class", "id": "b", "name": "B", "x": 500, "y": 0},
+                {"op": "add_relationship", "kind": "association", "id": "r1", "from": "a", "to": "b",
+                 "sourceSide": "bottom", "targetSide": "bottom"}
+            ], "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{result}");
+    let rel = |doc: &Value| doc["diagram"]["relationships"][0].clone();
+    assert_eq!(rel(&result)["sourceSide"], "bottom");
+    assert_eq!(rel(&result)["targetSide"], "bottom");
+    // A batch cannot lock an unrouted relationship.
+    let (error, _) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [{"op": "update_relationship", "id": "r1", "locked": true}]}),
+        )
+        .await;
+    assert!(!error, "r1 already has a route, the lock is accepted");
+    let (error, got) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{got}");
+    assert_eq!(rel(&got)["locked"], true);
+    let waypoints = rel(&got)["waypoints"].clone();
+    assert!(!waypoints.as_array().unwrap().is_empty());
+    // Changing the route of a locked relationship needs override.
+    for change in [
+        json!({"id": "r1", "waypoints": [{"x": 250.0, "y": 200.0}]}),
+        json!({"id": "r1", "sourceSide": "top"}),
+    ] {
+        let (error, text) = client.call_tool("update_relationship", change).await;
+        assert!(error, "{text}");
+        assert!(text.to_string().contains("locked"), "{text}");
+    }
+    let (error, bad) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "sourceSide": "middle", "override": true}),
+        )
+        .await;
+    assert!(error);
+    assert!(bad.to_string().contains("sourceSide"));
+    let (error, forced) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "sourceSide": "", "override": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{forced}");
+    assert!(rel(&forced)["sourceSide"].is_null());
+    assert_eq!(rel(&forced)["locked"], true);
+    // Moving an element never re-routes the locked relationship.
+    let (error, moved) = client
+        .call_tool(
+            "update_element",
+            json!({"id": "a", "y": 0, "x": 20, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{moved}");
+    assert_eq!(rel(&moved)["waypoints"], waypoints);
+    // layout_diagram keeps it too.
+    let (error, laid) = client
+        .call_tool(
+            "layout_diagram",
+            json!({"sync": false, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{laid}");
+    assert_eq!(rel(&laid)["waypoints"], waypoints);
+    let (error, unlocked) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "locked": false, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{unlocked}");
+    assert!(rel(&unlocked)["locked"].is_null() || rel(&unlocked)["locked"] == false);
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn route_diagram_reroutes_without_moving_and_keeps_locked_routes() {
+    let tools = super::server::FlexUmlServer::sanitized_tool_router().list_all();
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name == "route_diagram")
+        .unwrap();
+    let schema = Value::Object(tool.input_schema.as_ref().clone());
+    assert_eq!(schema["properties"]["ids"]["type"], "array");
+    let text = schema.to_string();
+    for forbidden in ["$ref", "anyOf", "oneOf", "\"null\""] {
+        assert!(
+            !text.contains(forbidden),
+            "route_diagram contains {forbidden}"
+        );
+    }
+    let mut client = McpClient::connect(manager(), "token-route-diagram").await;
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "class", "title": "Route"}))
+        .await;
+    assert!(!error);
+    let bogus = json!([{"x": 250, "y": -400}]);
+    let (error, built) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "add_element", "kind": "class", "id": "a", "name": "A", "x": 0, "y": 0},
+                {"op": "add_element", "kind": "class", "id": "b", "name": "B", "x": 500, "y": 0},
+                {"op": "add_relationship", "kind": "association", "id": "r1", "from": "a", "to": "b", "waypoints": bogus},
+                {"op": "add_relationship", "kind": "association", "id": "r2", "from": "a", "to": "b", "waypoints": bogus}
+            ], "override": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{built}");
+    let (error, locked) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r2", "locked": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{locked}");
+    let positions = |doc: &Value| -> Vec<(Value, Value)> {
+        doc["diagram"]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|el| (el["x"].clone(), el["y"].clone()))
+            .collect()
+    };
+    let wp = |doc: &Value, i: usize| doc["diagram"]["relationships"][i]["waypoints"].clone();
+    let before = positions(&locked);
+    let (error, routed) = client
+        .call_tool("route_diagram", json!({"includeDocument": true}))
+        .await;
+    assert!(!error, "{routed}");
+    assert_eq!(positions(&routed), before);
+    assert_ne!(wp(&routed, 0), wp(&locked, 0), "r1 was re-routed");
+    assert_eq!(wp(&routed, 1), wp(&locked, 1), "locked r2 is kept");
+    assert_eq!(routed["lockedKept"], 1);
+    let (error, missing) = client
+        .call_tool("route_diagram", json!({"ids": ["nope"]}))
+        .await;
+    assert!(error, "{missing}");
+    let (error, undone) = client
+        .call_tool("undo", json!({"includeDocument": true}))
+        .await;
+    assert!(!error, "{undone}");
+    assert_eq!(wp(&undone, 0), wp(&locked, 0));
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn fit_to_content_and_geometry_lists() {
+    let mut client = McpClient::connect(manager(), "token-fit").await;
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "graph", "title": "Fit"}))
+        .await;
+    assert!(!error);
+    let (error, built) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "add_element", "kind": "graph_group", "id": "cloud", "name": "Cloud", "x": 0, "y": 0, "width": 900, "height": 700},
+                {"op": "add_element", "kind": "graph_node", "id": "api", "name": "api", "x": 300, "y": 250, "parent": "cloud"},
+                {"op": "add_element", "kind": "graph_node", "id": "db", "name": "db", "x": 520, "y": 260, "parent": "cloud"},
+                {"op": "add_relationship", "kind": "graph_edge", "id": "r1", "from": "api", "to": "db"}
+            ], "override": true}),
+        )
+        .await;
+    assert!(!error, "{built}");
+    let (error, leaf) = client
+        .call_tool("update_element", json!({"id": "api", "fitToContent": true}))
+        .await;
+    assert!(error, "{leaf}");
+    let (error, fitted) = client
+        .call_tool(
+            "update_element",
+            json!({"id": "cloud", "fitToContent": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{fitted}");
+    let find = |doc: &Value, id: &str| {
+        doc["diagram"]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|el| el["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let cloud = find(&fitted, "cloud");
+    assert!(cloud["width"].as_f64().unwrap() < 900.0);
+    assert!(cloud["height"].as_f64().unwrap() < 700.0);
+    assert_eq!(find(&fitted, "api")["x"], 300.0);
+    // A locked container needs override.
+    client
+        .call_tool("update_element", json!({"id": "cloud", "locked": true}))
+        .await;
+    let (error, refused) = client
+        .call_tool(
+            "update_element",
+            json!({"id": "cloud", "fitToContent": true}),
+        )
+        .await;
+    assert!(error, "{refused}");
+    // Geometry rows.
+    let (error, plain) = client.call_tool("list_elements", json!({})).await;
+    assert!(!error);
+    assert!(plain["elements"][0]["width"].is_null());
+    let (error, rows) = client
+        .call_tool("list_elements", json!({"geometry": true}))
+        .await;
+    assert!(!error, "{rows}");
+    let cloud_row = rows["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "cloud")
+        .unwrap();
+    assert_eq!(cloud_row["locked"], true);
+    assert_eq!(cloud_row["width"], cloud["width"]);
+    let (error, rels) = client
+        .call_tool("list_relationships", json!({"geometry": true}))
+        .await;
+    assert!(!error, "{rels}");
+    let points = rels["relationships"][0]["points"].as_array().unwrap();
+    assert!(points.len() >= 2, "{rels}");
+    assert_eq!(rels["relationships"][0]["locked"], false);
+    client.server.stop().await;
+}
+
 mod items;
 
 #[test]
@@ -2122,4 +2383,327 @@ fn owner_only_write_replaces_a_stale_temp_file() {
     assert_eq!(mode, 0o600);
     assert!(!temp.exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+mod legacy_documents {
+    use flexuml_domain::{check_layout, Diagram, LayoutOptions};
+    use flexuml_markdown::FlexMarkdownCodec;
+    use serde_json::json;
+
+    use crate::mcp::server::{plan_batch, BatchOperation};
+
+    const COMPONENT: &str = include_str!("testdata/legacy-component.md");
+    const STATE: &str = include_str!("testdata/legacy-state.md");
+
+    fn decode(text: &str) -> Diagram {
+        FlexMarkdownCodec::new().decode_diagram(text).unwrap()
+    }
+
+    fn operations(value: serde_json::Value) -> Vec<BatchOperation> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn blocking_on(diagram: &Diagram, relationship: &str) -> Vec<String> {
+        let options = LayoutOptions::for_diagram(diagram);
+        check_layout(diagram, &options)
+            .into_iter()
+            .filter(|issue| issue.kind.is_blocking(&options))
+            .filter(|issue| issue.relationships.iter().any(|id| id == relationship))
+            .map(|issue| issue.kind.id().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn label_edit_of_a_legacy_arrow_is_not_rejected_for_old_issues() {
+        for (text, id) in [(COMPONENT, "r5"), (STATE, "t7")] {
+            let diagram = decode(text);
+            assert!(
+                !blocking_on(&diagram, id).is_empty(),
+                "the fixture must carry a blocking legacy issue on {id}"
+            );
+            let before = diagram.relationship(id).unwrap().waypoints.clone();
+            let plan = plan_batch(
+                diagram,
+                operations(json!([
+                    {"op": "update_relationship", "id": id, "label": "renamed"}
+                ])),
+                false,
+            )
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+            let rel = plan.diagram.relationship(id).unwrap();
+            assert_eq!(rel.label.as_deref(), Some("renamed"));
+            assert_eq!(rel.waypoints, before, "{id} keeps its stored route");
+        }
+    }
+
+    #[test]
+    fn a_new_blocking_issue_on_a_legacy_document_is_still_rejected() {
+        let mut diagram = decode(COMPONENT);
+        let target = diagram
+            .elements
+            .iter()
+            .find(|element| element.parent.is_none() && element.kind.as_str() == "component")
+            .unwrap()
+            .clone();
+        for element in &mut diagram.elements {
+            element.locked = true;
+        }
+        // A locked element dropped on top of another locked one cannot be
+        // fixed by the automatic layout: a genuinely new blocking issue,
+        // even though the document already had old ones.
+        let result = plan_batch(
+            diagram,
+            operations(json!([{
+                "op": "add_element",
+                "kind": "component",
+                "id": "intruder",
+                "name": "Intruder",
+                "locked": true,
+                "x": target.x + 5.0,
+                "y": target.y + 5.0
+            }])),
+            false,
+        );
+        let error = result
+            .err()
+            .expect("new blocking geometry must be rejected");
+        assert!(error.contains("node_overlap"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn document_margins_are_range_checked_and_defaults_are_not_stored() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-margins").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "nodeSpacing": 24, "nodeClearance": 24,
+                   "edgeClearance": 16, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    assert!(created["diagram"]["layout"].is_null(), "{created}");
+    assert!(!created["markdown"].as_str().unwrap().contains("layout:"));
+
+    let (error, huge) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "class", "nodeSpacing": 1e9}),
+        )
+        .await;
+    assert!(error, "{huge}");
+    assert!(huge.to_string().contains("between 4 and 200"), "{huge}");
+
+    let (error, updated) = client
+        .call_tool(
+            "update_document",
+            json!({"edgeClearance": 40, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{updated}");
+    assert_eq!(updated["diagram"]["layout"]["edgeEdge"], 40.0);
+    for bad in [json!({"edgeClearance": 1e9}), json!({"nodeClearance": 2})] {
+        let (error, rejected) = client.call_tool("update_document", bad).await;
+        assert!(error, "{rejected}");
+        assert!(rejected.to_string().contains("between 4 and 200"));
+    }
+    let (error, back) = client
+        .call_tool(
+            "update_document",
+            json!({"edgeClearance": 16, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{back}");
+    assert!(back["diagram"]["layout"].is_null(), "{back}");
+    let (error, rejected) = client
+        .call_tool("validate_diagram", json!({"options": {"nodeNode": 1e9}}))
+        .await;
+    assert!(error, "{rejected}");
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn an_ai_architecture_is_created_edited_and_validated() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager.clone(), "token-ai").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "ai-architecture", "title": "Assistant", "sync": false, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    assert_eq!(created["diagram"]["kind"], "ai-architecture");
+
+    let mut ids = Vec::new();
+    for (kind, name) in [("ai_agent", "Planner"), ("ai_tool", "Search")] {
+        let (error, added) = client
+            .call_tool("add_element", json!({"kind": kind, "name": name}))
+            .await;
+        assert!(!error, "{added}");
+        ids.push(added["elementId"].as_str().unwrap().to_owned());
+    }
+    let (error, added) = client
+        .call_tool(
+            "add_relationship",
+            json!({"kind": "ai_invokes", "from": ids[0], "to": ids[1]}),
+        )
+        .await;
+    assert!(!error, "{added}");
+
+    let (error, report) = client.call_tool("validate_diagram", json!({})).await;
+    assert!(!error, "{report}");
+    assert_eq!(report["semanticValid"], true, "{report}");
+    assert!(
+        report["designWarnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("no model"),
+        "{report}"
+    );
+    client.server.stop().await;
+}
+
+fn batch_base_graph() -> Value {
+    json!([
+        {"op": "add_element", "kind": "graph_group", "id": "cloud", "name": "Cloud", "x": 0, "y": 0, "width": 900, "height": 700},
+        {"op": "add_element", "kind": "graph_node", "id": "api", "name": "api", "x": 300, "y": 250, "parent": "cloud"},
+        {"op": "add_element", "kind": "graph_node", "id": "db", "name": "db", "x": 520, "y": 260, "parent": "cloud"},
+        {"op": "add_element", "kind": "graph_node", "id": "ext", "name": "ext", "x": 1100, "y": 300},
+        {"op": "add_relationship", "kind": "graph_edge", "id": "r1", "from": "db", "to": "ext"}
+    ])
+}
+
+#[tokio::test]
+async fn batch_side_change_is_routed_like_the_single_tool() {
+    let mut client = McpClient::connect(manager(), "token-batch-sides").await;
+    let base = json!([
+        {"op": "add_element", "kind": "class", "id": "a", "name": "A", "x": 0, "y": 0},
+        {"op": "add_element", "kind": "class", "id": "b", "name": "B", "x": 500, "y": 0},
+        {"op": "add_relationship", "kind": "association", "id": "r1", "from": "a", "to": "b"}
+    ]);
+    let rel = |doc: &Value| doc["diagram"]["relationships"][0].clone();
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "class", "title": "Sides"}))
+        .await;
+    assert!(!error);
+    let (error, built) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": base.clone(), "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{built}");
+    let before = rel(&built)["waypoints"].clone();
+    // Oracle: the single tool routes the existing relationship to the new sides.
+    let (error, single) = client
+        .call_tool(
+            "update_relationship",
+            json!({"id": "r1", "sourceSide": "top", "targetSide": "top", "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{single}");
+    let expected = rel(&single)["waypoints"].clone();
+    assert_ne!(expected, before, "the sides must change the route");
+
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "class", "title": "Sides"}))
+        .await;
+    assert!(!error);
+    let (error, _) = client
+        .call_tool("apply_batch", json!({"operations": base}))
+        .await;
+    assert!(!error);
+    let (error, batch) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [
+                {"op": "update_relationship", "id": "r1", "sourceSide": "top", "targetSide": "top"}
+            ], "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{batch}");
+    assert_eq!(rel(&batch)["sourceSide"], "top");
+    assert_eq!(rel(&batch)["waypoints"], expected);
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn batch_fit_to_content_matches_single_tool_and_moves_edges() {
+    let mut client = McpClient::connect(manager(), "token-batch-fit").await;
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "graph", "title": "Fit"}))
+        .await;
+    assert!(!error);
+    let (error, _) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": batch_base_graph(), "override": true}),
+        )
+        .await;
+    assert!(!error);
+    let (error, single) = client
+        .call_tool(
+            "update_element",
+            json!({"id": "cloud", "fitToContent": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{single}");
+
+    let (error, _) = client
+        .call_tool("create_diagram", json!({"kind": "graph", "title": "Fit"}))
+        .await;
+    assert!(!error);
+    let mut operations = batch_base_graph().as_array().unwrap().clone();
+    operations.push(json!({"op": "update_element", "id": "cloud", "fitToContent": true}));
+    let (error, batch) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": operations, "override": true, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{batch}");
+    let cloud = |doc: &Value| {
+        doc["diagram"]["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|el| el["id"] == "cloud")
+            .unwrap()
+            .clone()
+    };
+    assert_ne!(cloud(&batch)["width"], json!(900.0), "{batch}");
+    assert_eq!(cloud(&batch)["width"], cloud(&single)["width"]);
+    assert_eq!(cloud(&batch)["height"], cloud(&single)["height"]);
+    assert_eq!(
+        batch["diagram"]["relationships"], single["diagram"]["relationships"],
+        "edges must move with the fitted container"
+    );
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn batch_rejects_unknown_operation_fields() {
+    let mut client = McpClient::connect(manager(), "token-batch-unknown").await;
+    let (error, _) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "graph", "title": "Unknown"}),
+        )
+        .await;
+    assert!(!error);
+    let (error, _) = client
+        .call_tool("apply_batch", json!({"operations": batch_base_graph()}))
+        .await;
+    assert!(!error);
+    let (error, text) = client
+        .call_tool(
+            "apply_batch",
+            json!({"operations": [{"op": "update_element", "id": "api", "fitToCntent": true}]}),
+        )
+        .await;
+    assert!(error, "{text}");
+    assert!(text.to_string().contains("fitToCntent"), "{text}");
+    client.server.stop().await;
 }

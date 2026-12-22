@@ -3,9 +3,10 @@
 // SVG markup strings in world coordinates.
 
 import { escapeHtml as esc } from "./icons.js";
-import { relationshipPoints, wrapLines, truncateChars } from "./geometry.js";
+import { relationshipPoints, anchorPoint as shapeAnchor } from "./geometry.js";
+import { textWidth, truncateWidth, wrapLines } from "./metrics.js";
+import { familyOf, userPaint } from "./theme.js";
 
-const TAU = Math.PI * 2;
 
 export const BACK_LAYER_KINDS = new Set([
   "architecture_boundary",
@@ -55,6 +56,9 @@ const DEFAULT_STEREOTYPES = {
 const FALLBACK_REL_LABELS = {
   exception_handler: "«exception»",
   extension: "«extension»",
+  ai_retrieves: "«retrieve»",
+  ai_delegates: "«delegate»",
+  ai_guards: "«guard»",
   interface_provided: "«provided»",
   interface_required: "«required»",
 };
@@ -76,10 +80,6 @@ export function isLifeline(el) {
 
 export function isMessage(rel) {
   return MESSAGE_KINDS.has(rel.kind);
-}
-
-export function isBackElement(el) {
-  return BACK_LAYER_KINDS.has(el.kind) || LIFELINE_KINDS.has(el.kind);
 }
 
 export function lifelineHeaderHeight(el) {
@@ -107,57 +107,10 @@ export function selectionRect(el) {
   return rectOf(el);
 }
 
-export function centerOf(el) {
-  if (isLifeline(el)) {
-    const h = lifelineHeaderHeight(el);
-    return { x: el.x + el.width / 2, y: el.y + h / 2 };
-  }
-  return { x: el.x + el.width / 2, y: el.y + el.height / 2 };
-}
 
-function isEllipseLike(el) {
-  return el.kind === "use_case";
-}
-
+// Where a line toward `target` meets the drawn element (connect preview).
 export function anchorPoint(el, target) {
-  const c = centerOf(el);
-  const dx = target.x - c.x;
-  const dy = target.y - c.y;
-  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return { x: c.x, y: c.y };
-  const hw = Math.max(1, el.width / 2);
-  const hh = Math.max(1, el.height / 2);
-  if (isLifeline(el)) {
-    const h = lifelineHeaderHeight(el);
-    const box = { x: el.x, y: el.y, w: el.width, h };
-    return rectBoundary(c, box.w / 2, box.h / 2, dx, dy);
-  }
-  if (isEllipseLike(el)) {
-    const t = 1 / Math.sqrt((dx * dx) / (hw * hw) + (dy * dy) / (hh * hh));
-    return { x: c.x + dx * t, y: c.y + dy * t };
-  }
-  if (el.kind === "actor") {
-    // aim at the torso region
-    const boxY = el.y + 12;
-    const boxH = Math.min(el.height, 72);
-    const c2 = { x: el.x + hw, y: boxY + boxH / 2 };
-    const dx2 = target.x - c2.x;
-    const dy2 = target.y - c2.y;
-    if (Math.abs(dx2) < 0.001 && Math.abs(dy2) < 0.001) return c2;
-    return rectBoundary(c2, hw, boxH / 2, dx2, dy2);
-  }
-  if (["decision_node", "merge_node"].includes(el.kind)) {
-    // diamond intersection
-    const t = 1 / (Math.abs(dx) / hw + Math.abs(dy) / hh);
-    return { x: c.x + dx * t, y: c.y + dy * t };
-  }
-  return rectBoundary(c, hw, hh, dx, dy);
-}
-
-function rectBoundary(c, hw, hh, dx, dy) {
-  const sx = dx === 0 ? Infinity : hw / Math.abs(dx);
-  const sy = dy === 0 ? Infinity : hh / Math.abs(dy);
-  const t = Math.min(sx, sy);
-  return { x: c.x + dx * t, y: c.y + dy * t };
+  return shapeAnchor(isLifeline(el) ? { ...el, height: lifelineHeaderHeight(el) } : el, target);
 }
 
 export function diagramBounds(diagram) {
@@ -192,30 +145,6 @@ const NOTE_PAD_Y = 20;
 const NOTE_LINE_H = 16.5;
 const NOTE_MAX_WIDTH = 280;
 const NOTE_MIN_WIDTH = 96;
-
-// Element text is wrapped exactly as the SVG export wraps it (text.rs).
-function wrapText(text, maxWidth, fontSize, maxLines = 3) {
-  return wrapLines(text, maxWidth, fontSize, maxLines);
-}
-
-// Character budget of a compartment line (text.rs `per_char`).
-function perChar(width, px) {
-  return Math.max(Math.floor(width / px), 4);
-}
-
-function textBlock(lines, cx, y, { size = 12, weight = 500, cls = "", lineHeight = 1.3, anchor = "middle", italic = false, underline = false, fill = "" } = {}) {
-  if (!lines.length) return "";
-  const lh = size * lineHeight;
-  const style = fill ? ` style="fill:${fill}"` : "";
-  return lines
-    .map((line, i) => {
-      const yy = y + i * lh;
-      const dec = underline ? ` text-decoration="underline"` : "";
-      const it = italic ? ` font-style="italic"` : "";
-      return `<text x="${r(cx)}" y="${r(yy)}" text-anchor="${anchor}" font-size="${size}" font-weight="${weight}" class="${cls}"${fill ? ` style="fill:${fill}"` : ""}${it}${dec}>${esc(line)}</text>`;
-    })
-    .join("");
-}
 
 function r(v) {
   return Math.round(v * 10) / 10;
@@ -255,7 +184,7 @@ export function effectiveElementColor(diagram, el) {
 // Line weights. Mirrors flexuml_domain::LineWeight (stroke width and marker scale)
 // and flexuml_domain::effective_line_weight.
 const LINE_WEIGHTS = new Map([
-  ["thin", { stroke: 1.0, scale: 0.85 }],
+  ["thin", { stroke: 1.3, scale: 0.85 }],
   ["normal", { stroke: 1.6, scale: 1.0 }],
   ["bold", { stroke: 2.6, scale: 1.2 }],
 ]);
@@ -402,17 +331,14 @@ export function isAbstractElement(el) {
 // Inline custom properties recolouring one edge group (line, markers, label).
 function edgeColorStyle(rel, diagram) {
   const color = effectiveRelationshipColor(diagram, rel);
-  return color ? ` style="--c-edge:${color};--c-ink:${color}"` : "";
+  return color ? ` style="--c-edge:${color};--c-edge-soft:${color};--c-ink:${color}"` : "";
 }
 
-function strokeStyle(el) {
-  const c = safeColor(el.color);
-  return c ? ` style="stroke:${c}"` : "";
-}
-
-function textAccentStyle(el) {
-  const c = safeColor(el.color);
-  return c ? ` style="fill:${c}"` : "";
+// Opening tag of an element group: its family colours, or the user's colour.
+function nodeGroup(el) {
+  const color = safeColor(el.color);
+  const style = color ? ` style="${userPaint(color)}"` : "";
+  return `<g class="uml-node k-${familyOf(el, isAbstractElement(el))}" data-el-id="${esc(el.id)}"${style}>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -423,16 +349,15 @@ export function elementFrontMarkup(source, ctx = {}) {
   const el = withEffectiveColor(source, ctx);
   if (BACK_LAYER_KINDS.has(el.kind)) return "";
   if (isLifeline(el)) {
-    return `<g class="uml-node" data-el-id="${esc(el.id)}">${lifelineHeaderMarkup(el, ctx)}</g>`;
+    return `${nodeGroup(el)}${lifelineHeaderMarkup(el)}</g>`;
   }
-  const common = `data-el-id="${esc(el.id)}"`;
   const kind = el.kind;
   let inner = "";
   switch (kind) {
     case "note": inner = noteMarkup(el); break;
     case "package":
     case "profile": inner = packageMarkup(el, kind === "profile"); break;
-    case "component": inner = componentMarkup(el); break;
+    case "component": inner = componentMarkup(el, Boolean(ctx.diagram && ctx.diagram.elements.some((e) => e.parent === el.id))); break;
     case "provided_interface":
     case "required_interface": inner = interfaceCircleMarkup(el, kind === "required_interface"); break;
     case "port": inner = portMarkup(el); break;
@@ -441,7 +366,7 @@ export function elementFrontMarkup(source, ctx = {}) {
     case "device":
     case "container":
     case "process":
-    case "execution_environment": inner = nodeMarkup(el); break;
+    case "execution_environment": inner = nodeMarkup(el, Boolean(ctx.diagram && ctx.diagram.elements.some((e) => e.parent === el.id))); break;
     case "structured_classifier":
     case "part":
       inner = cardMarkup(el, { kind }); break;
@@ -460,6 +385,14 @@ export function elementFrontMarkup(source, ctx = {}) {
     case "c4_code":
     case "c4_database":
       inner = cardMarkup(el, { kind }); break;
+    case "ai_agent":
+    case "ai_model":
+    case "ai_tool":
+    case "ai_knowledge_store":
+    case "ai_data_source":
+    case "ai_memory":
+    case "ai_guardrail":
+      inner = aiMarkup(el, Boolean(ctx.diagram && ctx.diagram.elements.some((e) => e.parent === el.id))); break;
     case "activation": inner = activationMarkup(el); break;
     case "dag_node":
     case "dag_input":
@@ -480,7 +413,7 @@ export function elementFrontMarkup(source, ctx = {}) {
     case "final_node": inner = finalNodeMarkup(el); break;
     case "flow_final_node": inner = flowFinalMarkup(el); break;
     case "decision_node":
-    case "merge_node": inner = diamondMarkup(el, true); break;
+    case "merge_node": inner = diamondMarkup(el); break;
     case "fork_node":
     case "join_node": inner = barMarkup(el); break;
     case "partition": inner = ""; break;
@@ -489,7 +422,7 @@ export function elementFrontMarkup(source, ctx = {}) {
     case "composite_state": inner = stateMarkup(el, true); break;
     case "initial_pseudo": inner = initialNodeMarkup(el); break;
     case "final_state": inner = finalNodeMarkup(el); break;
-    case "choice_pseudo": inner = diamondMarkup(el, false); break;
+    case "choice_pseudo": inner = diamondMarkup(el); break;
     case "fork_bar":
     case "join_bar": inner = barMarkup(el); break;
     case "history_pseudo": inner = historyMarkup(el); break;
@@ -497,7 +430,7 @@ export function elementFrontMarkup(source, ctx = {}) {
     case "timing_state": inner = timingStateMarkup(el); break;
     default: inner = cardMarkup(el, { kind: "class" });
   }
-  return `<g class="uml-node" ${common}>${inner}</g>`;
+  return `${nodeGroup(el)}${inner}</g>`;
 }
 
 export function elementBackMarkup(source, ctx = {}) {
@@ -507,10 +440,10 @@ export function elementBackMarkup(source, ctx = {}) {
     if (el.kind === "system_boundary") inner = systemBoundaryMarkup(el);
     else if (el.kind === "architecture_boundary" || el.kind === "graph_group") inner = boundaryMarkup(el);
     else if (el.kind === "partition") inner = partitionMarkup(el);
-    else if (el.kind === "fragment") inner = fragmentMarkup(el, ctx);
+    else if (el.kind === "fragment") inner = fragmentMarkup(el);
     else if (el.kind === "state_region") inner = stateRegionMarkup(el);
     else if (el.kind === "timing_lifeline") inner = timingLifelineMarkup(el);
-    return `<g class="uml-node" data-el-id="${esc(el.id)}">${inner}</g>`;
+    return `${nodeGroup(el)}${inner}</g>`;
   }
   if (isLifeline(el)) {
     const cx = el.x + el.width / 2;
@@ -523,88 +456,159 @@ export function elementBackMarkup(source, ctx = {}) {
   return "";
 }
 
-// --- cards (class / interface / enum / object / stereotype / state ...) ----
+// --- shared pieces (mirroring the helpers of svg.rs) ------------------------
+// Family colours come from the `k-<family>` class of the node group (theme.js).
+
+const INK = "var(--c-ink)";
+const MUTED = "var(--c-muted)";
+const SURFACE = "var(--c-surface)";
+const BORDER = "var(--c-border)";
+const KEY = "var(--k-ink)";
+const SOFT = "var(--k-soft)";
+const EDGE_K = "var(--k-border)";
+const LINE_K = "var(--k-line)";
+
+function txt(x, y, content, { anchor = "middle", size = 12, weight = 500, fill = "", italic = false, underline = false } = {}) {
+  const style = fill ? ` style="fill:${fill}"` : "";
+  const it = italic ? ` font-style="italic"` : "";
+  const dec = underline ? ` text-decoration="underline"` : "";
+  return `<text x="${r(x)}" y="${r(y)}" text-anchor="${anchor}" font-size="${size}" font-weight="${weight}"${style}${it}${dec}>${esc(content)}</text>`;
+}
+
+function textLines(lines, x, y, pitch, options) {
+  return lines.map((line, i) => txt(x, y + i * pitch, line, options)).join("");
+}
+
+function keyword(x, y, size, word) {
+  return txt(x, y, `«${word}»`, { size, weight: 600, italic: true, fill: KEY });
+}
+
+// Name lines as text.rs wraps them: bold, except where noted.
+function nameLines(el, maxWidth, size, maxLines, bold = true) {
+  return wrapLines(el.name, maxWidth, size, maxLines, bold);
+}
+
+// Name of a single-compartment shape, centred on `cy`.
+function centredName(el, cx, cy, maxWidth, size, maxLines, pitch) {
+  const lines = nameLines(el, maxWidth, size, maxLines);
+  const base = cy + 4.5 - (Math.max(lines.length, 1) - 1) * pitch / 2;
+  return textLines(lines, cx, base, pitch, { size, weight: 600 });
+}
+
+// A member line: visibility marker and type muted, the text kept character for character.
+function memberText(x, y, size, line) {
+  const marker = /^[+\-#~]/.test(line) ? 1 : 0;
+  const rest = line.slice(marker);
+  let split = rest.includes("(")
+    ? (rest.lastIndexOf(")") < 0 ? -1 : rest.lastIndexOf(")") + 1)
+    : rest.indexOf(": ");
+  if (split < 0 || split >= rest.length) split = rest.length;
+  const body = rest.slice(0, split);
+  const kind = rest.slice(split);
+  const trimmed = kind.trimStart();
+  const gap = kind.slice(0, kind.length - trimmed.length);
+  const mark = marker ? `<tspan style="fill:${MUTED}">${esc(line[0])}</tspan>` : "";
+  const type = trimmed ? `<tspan style="fill:${MUTED}">${esc(trimmed)}</tspan>` : "";
+  return `<text x="${r(x)}" y="${r(y)}" font-size="${size}" font-weight="450" xml:space="preserve">${mark}${esc(body + gap)}${type}</text>`;
+}
+
+function plainLine(x, y, size, text) {
+  return `<text x="${r(x)}" y="${r(y)}" font-size="${size}" font-weight="450">${esc(text)}</text>`;
+}
+
+function box(x, y, w, h, rx, attrs) {
+  return `<rect x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${r(rx)}" ${attrs}/>`;
+}
+
+// Cheap shadows: faint shapes under the element, no filters.
+function shadow(x, y, w, h, rx) {
+  return box(x, y + 2, w, h, rx, `class="sh sh1"`) + box(x - 1.5, y + 2.5, w + 3, h + 2, rx + 2, `class="sh sh2"`);
+}
+
+function pathShadow(d) {
+  return `<path class="sh sh3" d="${d}" transform="translate(0 2.5)"/>`;
+}
+
+function ellipseShadow(cx, cy, rx, ry) {
+  return `<ellipse class="sh sh3" cx="${r(cx)}" cy="${r(cy + 2.5)}" rx="${r(rx)}" ry="${r(ry)}"/>`;
+}
+
+// Fill and outline of a symbolic shape.
+function symbol(width) {
+  return `class="uml-shape" style="fill:${SOFT};stroke:${LINE_K};stroke-opacity:var(--k-line-op);stroke-width:${width}"`;
+}
+
+function detail() {
+  return `class="uml-shape" style="fill:none;stroke:${LINE_K};stroke-opacity:var(--k-line-op);stroke-width:1.2"`;
+}
+
+function outlineAttrs() {
+  return `class="shape-card shape-outline"`;
+}
+
+// White box with shadow and family border.
+function cardBox(el, rx) {
+  const { x, y, width: w, height: h } = el;
+  return shadow(x, y, w, h, rx) + box(x, y, w, h, rx, `class="shape-card"`);
+}
+
+function rule(x, y, w) {
+  return `<line class="shape-line" x1="${r(x)}" y1="${r(y)}" x2="${r(x + w)}" y2="${r(y)}"/>`;
+}
+
+// Tinted header with rounded top corners. The outline is drawn again over it.
+function headerMarkup(el, height, rx) {
+  const { x, y, width: w, height: h } = el;
+  return `<path d="M ${r(x)} ${r(y + rx)} Q ${r(x)} ${r(y)} ${r(x + rx)} ${r(y)} H ${r(x + w - rx)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + rx)} V ${r(y + height)} H ${r(x)} Z" style="fill:${SOFT}"/>`
+    + rule(x, y + height, w)
+    + box(x, y, w, h, rx, outlineAttrs());
+}
+
+// --- cards (class / interface / enum / object / stereotype ...) -------------
+
+const CARD = { headerH: 36, stereoHeaderH: 46, first: 16, lineH: 16.5, separatorH: 10 };
 
 function cardMarkup(el, { kind }) {
   const { x, y, width: w, height: h } = el;
-  const rx = kind === "object" || kind === "class" ? 12 : 12;
-  const color = safeColor(el.color);
-  let stereotype = (el.stereotype || "").trim() || DEFAULT_STEREOTYPES[kind] || "";
-  const isEnum = kind === "enum";
-  const showComp = kind !== "enum" && kind !== "object" ? true : kind === "enum";
-  const hasStereo = !!stereotype;
-  const headerH = Math.min(h, hasStereo ? 46 : 36);
+  const stereotype = (el.stereotype || "").trim() || DEFAULT_STEREOTYPES[kind] || "";
+  const headerH = Math.min(h, stereotype ? CARD.stereoHeaderH : CARD.headerH);
   const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
   const methods = kind === "enum" ? [] : (el.methods || []).map((s) => String(s).trim()).filter(Boolean);
-  let out = "";
-
-  // card body
-  out += `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${rx}"${strokeStyle(el)}/>`;
-  // header tint
-  const headerPath = `M ${r(x)} ${r(y + rx)} Q ${r(x)} ${r(y)} ${r(x + rx)} ${r(y)} H ${r(x + w - rx)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + rx)} V ${r(y + headerH)} H ${r(x)} Z`;
-  if (color) {
-    out += `<path d="${headerPath}" fill="${color}" fill-opacity="0.14"/>`;
-  } else {
-    out += `<path d="${headerPath}" class="shape-header-fill"/>`;
-  }
-  // header separator
-  out += `<line class="shape-line" x1="${r(x)}" y1="${r(y + headerH)}" x2="${r(x + w)}" y2="${r(y + headerH)}"/>`;
-
-  if (hasStereo) {
-    out += textBlock([`«${stereotype}»`], x + w / 2, y + 15.5, {
-      size: 10.5, weight: 600, italic: true, cls: "t-accent", fill: color || "",
+  const rx = Math.min(12, h / 2);
+  let out = cardBox(el, rx) + headerMarkup(el, headerH, rx);
+  if (stereotype) out += keyword(x + w / 2, y + 16.5, 10.5, stereotype);
+  const name = wrapLines(el.name, w - 22, 13.5, 1, true)[0];
+  if (name) {
+    out += txt(x + w / 2, stereotype ? y + 34 : y + 23, name, {
+      size: 13.5, weight: 700, italic: isAbstractElement(el), underline: kind === "object",
     });
   }
-  const name = String(el.name ?? "");
-  const nameY = hasStereo ? y + 34 : y + 24;
-  const nameLines = wrapText(name, w - 22, 13.5, 1);
-  if (nameLines.length) {
-    if (isAbstractElement(el)) {
-      out += `<text x="${r(x + w / 2)}" y="${r(nameY)}" text-anchor="middle" font-size="13.5" font-weight="700" font-style="italic"${textAccentStyle(el)}>${esc(nameLines[0])}</text>`;
-    } else {
-      out += textBlock(nameLines, x + w / 2, nameY, {
-        size: 13.5, weight: 700, underline: kind === "object", fill: color || "",
-      });
-    }
-  }
-
-  // compartments
-  let cursor = y + headerH + 16;
-  const bottomLimit = y + h - 6;
-  const lineStep = 16.5;
+  // Grouped so a far zoom can skip them (see `.is-far`).
+  out += `<g class="card-members">`;
+  let cursor = y + headerH + CARD.first;
+  const bottom = y + h - 6;
+  const line = (text) => truncateWidth(text, w - 24, 12);
   const technology = String((el.props && el.props.technology) || "").trim();
-  if (technology) {
-    out += textBlock([`[${technology}]`], x + w / 2, cursor, { size: 11, weight: 500, italic: true, cls: "t-muted" });
-    cursor += lineStep;
+  if (technology && cursor <= bottom) {
+    out += txt(x + w / 2, cursor, truncateWidth(`[${technology}]`, w - 24, 11), { size: 11, italic: true, fill: MUTED });
+    cursor += CARD.lineH;
   }
-  if (attrs.length) {
-    for (const attr of attrs) {
-      if (cursor > bottomLimit) break;
-      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(attr, perChar(w - 24, 6.6)))}</text>`;
-      cursor += lineStep;
-    }
-    if (methods.length && cursor + 2 < bottomLimit) {
-      cursor += 1;
-      out += `<line class="shape-line" x1="${r(x)}" y1="${r(cursor - 8)}" x2="${r(x + w)}" y2="${r(cursor - 8)}"/>`;
-      cursor += 9;
-      for (const method of methods) {
-        if (cursor > bottomLimit) break;
-        out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(method, perChar(w - 24, 6.6)))}</text>`;
-        cursor += lineStep;
-      }
-    }
-  } else if (methods.length) {
-    for (const method of methods) {
-      if (cursor > bottomLimit) break;
-      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="12" font-weight="450">${esc(truncate(method, perChar(w - 24, 6.6)))}</text>`;
-      cursor += lineStep;
-    }
+  const plain = kind === "enum" || (kind.startsWith("c4_") && kind !== "c4_code");
+  for (const attr of attrs) {
+    if (cursor > bottom) break;
+    out += plain ? plainLine(x + 12, cursor, 12, line(attr)) : memberText(x + 12, cursor, 12, line(attr));
+    cursor += CARD.lineH;
   }
-  return out;
-}
-
-function truncate(text, maxChars) {
-  return truncateChars(String(text ?? ""), maxChars);
+  if (attrs.length && methods.length && cursor + 2 < bottom) {
+    out += rule(x, cursor - 9, w);
+    cursor += CARD.separatorH;
+  }
+  for (const method of methods) {
+    if (cursor > bottom) break;
+    out += memberText(x + 12, cursor, 12, line(method));
+    cursor += CARD.lineH;
+  }
+  return `${out}</g>`;
 }
 
 // Text a note shows: its body, or its name when the body is empty.
@@ -615,15 +619,15 @@ export function noteText(el) {
 // Wrapped note lines at width `w`. Mirrors the note rows of `text::text_blocks`.
 export function noteLines(el, w) {
   const hasText = String(el.text || "").trim() !== "";
-  return wrapText(noteText(el), w - NOTE_PAD_X, NOTE_FONT, hasText ? 10000 : 4);
+  return wrapLines(noteText(el), w - NOTE_PAD_X, NOTE_FONT, hasText ? 10000 : 4, false, hasText);
 }
 
 // Width and height that show `text` in full. Mirrors `text::note_size`.
 export function noteSize(text) {
-  const lines = wrapText(text, NOTE_MAX_WIDTH - NOTE_PAD_X, NOTE_FONT, 10000);
-  const longest = Math.max(0, ...lines.map((line) => [...line].length * NOTE_FONT * 0.56));
+  const wrap = (width) => wrapLines(text, width, NOTE_FONT, 10000, false, true);
+  const longest = Math.max(0, ...wrap(NOTE_MAX_WIDTH - NOTE_PAD_X).map((line) => textWidth(line, NOTE_FONT)));
   const width = Math.min(NOTE_MAX_WIDTH, Math.max(NOTE_MIN_WIDTH, Math.ceil(longest + NOTE_PAD_X)));
-  const count = Math.max(1, wrapText(text, width - NOTE_PAD_X, NOTE_FONT, 10000).length);
+  const count = Math.max(1, wrap(width - NOTE_PAD_X).length);
   return { width, height: Math.ceil(NOTE_PAD_Y + NOTE_LINE_H * count) };
 }
 
@@ -631,11 +635,11 @@ function noteMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const fold = Math.min(16, w / 4, h / 4);
   const d = `M ${r(x)} ${r(y)} H ${r(x + w - fold)} L ${r(x + w)} ${r(y + fold)} V ${r(y + h)} H ${r(x)} Z`;
-  let out = `<path class="uml-shape" d="${d}" fill="var(--c-note)" stroke="var(--c-note-border)" stroke-width="1.4" filter="url(#el-shadow)"/>`;
+  let out = pathShadow(d);
+  out += `<path class="uml-shape" d="${d}" fill="var(--c-note)" stroke="var(--c-note-border)" stroke-width="1.3"/>`;
   out += `<path d="M ${r(x + w - fold)} ${r(y)} V ${r(y + fold)} H ${r(x + w)}" fill="none" stroke="var(--c-note-border)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
   // A note with a body shows all of it (the height grows); otherwise the name, 4 lines at most.
-  const lines = noteLines(el, w);
-  out += textBlock(lines, x + 11, y + 21, { size: 12, weight: 500, cls: "t-note", anchor: "start", lineHeight: 1.375 });
+  out += textLines(noteLines(el, w), x + 11, y + 21, 16.5, { size: 12, anchor: "start", fill: "var(--c-note-ink)" });
   return out;
 }
 
@@ -645,87 +649,81 @@ function packageMarkup(el, isProfile) {
   const { x, y, width: w, height: h } = el;
   const tabW = Math.min(w * 0.46, 118);
   const tabH = 17;
-  let out = "";
-  // tab
-  out += `<path class="uml-shape" d="M ${r(x)} ${r(y + 8)} V ${r(y + tabH - 6)} Q ${r(x)} ${r(y)} ${r(x + 8)} ${r(y)} H ${r(x + tabW - 8)} Q ${r(x + tabW)} ${r(y)} ${r(x + tabW + 5)} ${r(y + 7)} L ${r(x + tabW + 8)} ${r(y + tabH)} H ${r(x)} Z" fill="var(--c-accent-soft)" stroke="var(--c-border)" stroke-width="1.5" vector-effect="non-scaling-stroke"${strokeStyle(el)}/>`;
-  // body
-  out += `<path class="uml-shape" d="M ${r(x)} ${r(y + tabH)} H ${r(x + w)} V ${r(y + h - 12)} Q ${r(x + w)} ${r(y + h)} ${r(x + w - 12)} ${r(y + h)} H ${r(x + 12)} Q ${r(x)} ${r(y + h)} ${r(x)} ${r(y + h - 12)} Z" fill="var(--c-surface)" stroke="var(--c-border)" stroke-width="1.5" vector-effect="non-scaling-stroke" filter="url(#el-shadow)"${strokeStyle(el)}/>`;
-  const color = safeColor(el.color);
-  const hasStereoS = isProfile || !!el.stereotype;
-  const stereo = isProfile ? (el.stereotype || "profile") : el.stereotype;
-  if (hasStereoS) {
-    out += textBlock([`«${stereo}»`], x + w / 2, y + tabH + 19, {
-      size: 10.5, weight: 600, italic: true, cls: "t-accent", fill: color || "",
-    });
+  const edge = `stroke-width="1.3" vector-effect="non-scaling-stroke"`;
+  let out = shadow(x, y + tabH, w, h - tabH, 10);
+  out += `<path class="uml-shape" d="M ${r(x)} ${r(y + 8)} V ${r(y + tabH - 6)} Q ${r(x)} ${r(y)} ${r(x + 8)} ${r(y)} H ${r(x + tabW - 8)} Q ${r(x + tabW)} ${r(y)} ${r(x + tabW + 5)} ${r(y + 7)} L ${r(x + tabW + 8)} ${r(y + tabH)} H ${r(x)} Z" style="fill:${SOFT};stroke:${EDGE_K}" ${edge}/>`;
+  out += `<path class="uml-shape" d="M ${r(x)} ${r(y + tabH)} H ${r(x + w)} V ${r(y + h - 12)} Q ${r(x + w)} ${r(y + h)} ${r(x + w - 12)} ${r(y + h)} H ${r(x + 12)} Q ${r(x)} ${r(y + h)} ${r(x)} ${r(y + h - 12)} Z" style="fill:${SURFACE};stroke:${EDGE_K}" ${edge}/>`;
+  const stereo = isProfile ? (el.stereotype || "profile") : (el.stereotype || "");
+  let nameY = y + tabH + 30;
+  if (String(stereo).trim()) {
+    out += keyword(x + w / 2, y + tabH + 19, 10.5, stereo);
+    nameY += 8;
   }
-  const nameY = y + tabH + (hasStereoS ? 38 : 30);
-  const lines = wrapText(el.name, w - 24, 13.5, 2);
-  out += textBlock(lines, x + w / 2, nameY, { size: 13.5, weight: 700, lineHeight: 1.28, fill: color || "" });
+  const lines = nameLines(el, w - 24, 13.5, 2);
+  out += textLines(lines, x + w / 2, nameY, 17.3, { size: 13.5, weight: 700 });
   // Attribute lines under the name (text.rs PACKAGE_ATTR_*, svg.rs package arm).
   const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
-  const maxChars = perChar(w - 24, PACKAGE_ATTR.font * 0.56);
-  let baseline = nameY + (lines.length - 1) * 17.3 + 15;
+  let baseline = nameY + (Math.max(lines.length, 1) - 1) * 17.3 + 15;
   for (const attr of attrs) {
     if (baseline > y + h - 4) break;
-    out += `<text x="${r(x + 12)}" y="${r(baseline)}" font-size="${PACKAGE_ATTR.font}" font-weight="450">${esc(truncate(attr, maxChars))}</text>`;
+    out += plainLine(x + 12, baseline, PACKAGE_ATTR.font, truncateWidth(attr, w - 24, PACKAGE_ATTR.font));
     baseline += PACKAGE_ATTR.lineH;
   }
   return out;
 }
 
-function componentMarkup(el) {
+function componentMarkup(el, holdsChildren = false) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  let out = `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="12"${strokeStyle(el)}/>`;
-  // top accent strip
-  out += `<path d="M ${r(x)} ${r(y + 12)} Q ${r(x)} ${r(y)} ${r(x + 12)} ${r(y)} H ${r(x + w - 12)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + 12)} V ${r(y + 30)} H ${r(x)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="${color ? 0.16 : 1}"/>`;
-  out += `<line class="shape-line" x1="${r(x)}" y1="${r(y + 30)}" x2="${r(x + w)}" y2="${r(y + 30)}"/>`;
-  // component icon (top-right)
-  const ix = x + w - 34;
-  const iy = y + 8;
-  out += `<g fill="var(--c-surface)" stroke="var(--c-accent)" stroke-width="1.5" vector-effect="non-scaling-stroke">
-    <rect x="${r(ix)}" y="${r(iy)}" width="20" height="24" rx="2.5" fill="var(--c-surface)"/>
-    <rect x="${r(ix - 6)}" y="${r(iy + 4)}" width="12" height="6" rx="1.5" fill="var(--c-accent-soft)"/>
-    <rect x="${r(ix - 6)}" y="${r(iy + 14)}" width="12" height="6" rx="1.5" fill="var(--c-accent-soft)"/>
-  </g>`;
+  const rx = Math.min(12, h / 2);
+  let out = cardBox(el, rx) + headerMarkup(el, Math.min(30, h), rx);
+  const ix = x + w - 30;
+  const iy = y + 4;
+  const icon = `style="fill:${SURFACE};stroke:${LINE_K};stroke-width:1.3" vector-effect="non-scaling-stroke"`;
+  out += box(ix, iy, 18, 22, 2.5, icon) + box(ix - 5, iy + 4, 10, 5, 1, icon) + box(ix - 5, iy + 13, 10, 5, 1, icon);
   const stereo = (el.stereotype || "").trim();
-  const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
-  if (attrs.length) return out + componentDetailsMarkup(el, color, stereo, attrs);
-  const nameLines = wrapText(el.name, w - 54, 13.5, 2);
-  const totalH = (nameLines.length - 1) * 17;
-  const cy = y + 30 + (h - 30) / 2;
-  let ty = cy - totalH / 2 + 4.5;
-  if (stereo) {
-    out += textBlock([`«${stereo}»`], x + (w - 24) / 2, ty - 12, { size: 10.5, weight: 600, italic: true, cls: "t-accent" });
-    ty += 2;
+  if (holdsChildren) {
+    // A container keeps its name (and stereotype) in the header band, clear of the icon.
+    const cx = x + (w - 34) / 2;
+    let by = y + 20;
+    if (stereo) {
+      out += keyword(cx, y + 11, 9, stereo);
+      by = y + 24;
+    }
+    return out + textLines(nameLines(el, w - 54, 13, 1), cx, by, 16, { size: 13, weight: 700 });
   }
-  out += textBlock(nameLines, x + (w - 24) / 2, ty, { size: 13.5, weight: 700, lineHeight: 1.27, fill: color || "" });
-  return out;
+  const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
+  if (attrs.length) return out + componentDetailsMarkup(el, stereo, attrs);
+  const lines = nameLines(el, w - 54, 13.5, 2);
+  let base = y + 30 + (h - 30) / 2 + 4.5 - (Math.max(lines.length, 1) - 1) * 8.5;
+  if (stereo) {
+    base += 7;
+    out += keyword(x + w / 2, base - 16, 10.5, stereo);
+  }
+  return out + textLines(lines, x + w / 2, base, 17.2, { size: 13.5, weight: 700 });
 }
 
 // Component with a details compartment. Geometry mirrors
 // text.rs `content_height` and svg.rs `render_component_details`.
 const COMPONENT_DETAILS = { stereoOffset: 12, nameFirst: 19, nameLineH: 17, gap: 8, lineH: 15, font: 11.5 };
 
-function componentDetailsMarkup(el, color, stereo, attrs) {
+function componentDetailsMarkup(el, stereo, attrs) {
   const { x, y, width: w, height: h } = el;
   let out = "";
   let top = 30;
   if (stereo) {
-    out += textBlock([`«${stereo}»`], x + w / 2, y + top + 14, { size: 10.5, weight: 600, italic: true, cls: "t-accent", fill: color || "" });
+    out += keyword(x + w / 2, y + top + 14, 10.5, stereo);
     top += COMPONENT_DETAILS.stereoOffset;
   }
-  const nameLines = wrapText(el.name, w - 24, 13.5, 2);
+  const lines = nameLines(el, w - 24, 13.5, 2);
   const first = y + top + COMPONENT_DETAILS.nameFirst;
-  out += textBlock(nameLines, x + w / 2, first, { size: 13.5, weight: 700, lineHeight: COMPONENT_DETAILS.nameLineH / 13.5, fill: color || "" });
-  const separator = first + (Math.max(nameLines.length, 1) - 1) * COMPONENT_DETAILS.nameLineH + COMPONENT_DETAILS.gap;
-  out += `<line class="shape-line" x1="${r(x)}" y1="${r(separator)}" x2="${r(x + w)}" y2="${r(separator)}"/>`;
+  out += textLines(lines, x + w / 2, first, COMPONENT_DETAILS.nameLineH, { size: 13.5, weight: 700 });
+  const separator = first + (Math.max(lines.length, 1) - 1) * COMPONENT_DETAILS.nameLineH + COMPONENT_DETAILS.gap;
+  out += rule(x, separator, w);
   const bottom = y + h - 6;
-  const maxChars = perChar(w - 26, COMPONENT_DETAILS.font * 0.56);
   let baseline = separator + COMPONENT_DETAILS.lineH;
   for (const attr of attrs) {
     if (baseline > bottom) break;
-    out += `<text x="${r(x + 13)}" y="${r(baseline)}" font-size="${COMPONENT_DETAILS.font}" font-weight="450">${esc(truncate(attr, maxChars))}</text>`;
+    out += plainLine(x + 13, baseline, COMPONENT_DETAILS.font, truncateWidth(attr, w - 26, COMPONENT_DETAILS.font));
     baseline += COMPONENT_DETAILS.lineH;
   }
   return out;
@@ -736,33 +734,24 @@ function interfaceCircleMarkup(el, required) {
   const cx = x + w / 2;
   const rad = Math.min(18, w / 4, h / 4);
   const cy = y + Math.min(30, h * 0.36);
-  const color = safeColor(el.color) || "var(--c-accent)";
-  let out = "";
-  if (required) {
-    const a = 65 * Math.PI / 180;
-    const ax = cx + rad * Math.cos(a);
-    const ay = cy - rad * Math.sin(a);
-    const bx = cx + rad * Math.cos(a);
-    const by = cy + rad * Math.sin(a);
-    out += `<path d="M ${r(ax)} ${r(ay)} A ${rad} ${rad} 0 1 0 ${r(bx)} ${r(by)}" fill="var(--c-surface)" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)"/>`;
-  } else {
-    out += `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(rad)}" fill="var(--c-surface)" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)"/>`;
-  }
+  // A required interface is a full dashed circle, as the routes assume.
+  const dash = required ? ` stroke-dasharray="5 4"` : "";
+  let out = ellipseShadow(cx, cy, rad, rad);
+  out += `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(rad)}" style="fill:${SOFT};stroke:${LINE_K}" stroke-width="2"${dash} vector-effect="non-scaling-stroke"/>`;
   // Label under the circle: same font, pitch and wrap as svg.rs (text.rs INTERFACE_LABEL_*).
-  const labelLines = wrapText(el.name, w - 8, 12.5, 3);
-  out += textBlock(labelLines, cx, cy + rad + 15, { size: 12.5, weight: 600, lineHeight: 15 / 12.5 });
+  out += textLines(nameLines(el, w - 8, 12.5, 3), cx, cy + rad + 15, 15, { size: 12.5, weight: 600 });
   return out;
 }
 
 function portMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const size = Math.min(24, w - 8, h - 20);
+  const size = Math.max(8, Math.min(22, w - 8, h - 20));
   const px = x + w / 2 - size / 2;
   const py = y + 7;
-  let out = `<rect class="uml-shape" x="${r(px)}" y="${r(py)}" width="${r(size)}" height="${r(size)}" rx="4" fill="var(--c-accent-soft)" stroke="var(--c-accent)" stroke-width="1.7" filter="url(#el-shadow-soft)"${strokeStyle(el)}/>`;
-  out += `<rect x="${r(px + size * 0.3)}" y="${r(py + size * 0.3)}" width="${r(size * 0.4)}" height="${r(size * 0.4)}" rx="1.5" fill="none" stroke="var(--c-accent)" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
-  const lines = wrapText(el.name, w - 4, 11, 2);
-  out += textBlock(lines, x + w / 2, py + size + 15, { size: 11, weight: 600, lineHeight: 1.25 });
+  let out = box(px, py, size, size, 4, symbol(1.6));
+  out += box(px + size * 0.3, py + size * 0.3, size * 0.4, size * 0.4, 1.5, detail());
+  // The halo keeps the owner's border from striking through the name.
+  out += `<g class="port-name">${textLines(nameLines(el, w - 4, 11, 2), x + w / 2, py + size + 13, 13.8, { size: 11, weight: 600 })}</g>`;
   return out;
 }
 
@@ -770,218 +759,192 @@ function artifactMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const fold = Math.min(16, w / 4, h / 4);
   const d = `M ${r(x)} ${r(y + 8)} Q ${r(x)} ${r(y)} ${r(x + 8)} ${r(y)} H ${r(x + w - fold)} L ${r(x + w)} ${r(y + fold)} V ${r(y + h - 8)} Q ${r(x + w)} ${r(y + h)} ${r(x + w - 8)} ${r(y + h)} H ${r(x + 8)} Q ${r(x)} ${r(y + h)} ${r(x)} ${r(y + h - 8)} Z`;
-  let out = `<path class="uml-shape" d="${d}" fill="var(--c-surface)" stroke="var(--c-border)" stroke-width="1.5" filter="url(#el-shadow)"${strokeStyle(el)}/>`;
-  out += `<path d="M ${r(x + w - fold)} ${r(y)} V ${r(y + fold)} H ${r(x + w)}" fill="none" stroke="var(--c-border)" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
-  const stereo = (el.stereotype || "artifact").trim();
-  out += textBlock([`«${stereo}»`], x + w / 2, y + 21, { size: 10.5, weight: 600, italic: true, cls: "t-accent" });
-  const lines = wrapText(el.name, w - 22, 13, 2);
-  const cy = y + 22 + (h - 22) / 2;
-  out += textBlock(lines, x + w / 2, cy + 4 - (lines.length - 1) * 8, { size: 13, weight: 700, lineHeight: 1.25, underline: false });
+  let out = pathShadow(d);
+  out += `<path class="shape-card" d="${d}"/>`;
+  out += `<path d="M ${r(x + w - fold)} ${r(y)} V ${r(y + fold)} H ${r(x + w)}" fill="none" style="stroke:${EDGE_K}" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
+  out += keyword(x + w / 2, y + 21, 10.5, (el.stereotype || "artifact").trim());
+  const lines = nameLines(el, w - 22, 13, 2);
+  const base = y + 28 + (h - 28) / 2 - (Math.max(lines.length, 1) - 1) * 8;
+  out += textLines(lines, x + w / 2, base, 16.2, { size: 13, weight: 700 });
   return out;
 }
 
-function nodeMarkup(el) {
+function nodeMarkup(el, holdsChildren = false) {
   const { x, y, width: w, height: h } = el;
   const d = Math.min(13, w / 6, h / 6);
-  const color = safeColor(el.color);
-  let out = "";
-  // top face
-  out += `<path class="uml-shape" d="M ${r(x)} ${r(y + d)} L ${r(x + d)} ${r(y)} H ${r(x + w)} L ${r(x + w - d)} ${r(y + d)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="${color ? 0.22 : 1}" stroke="var(--c-border)" stroke-width="1.5"${strokeStyle(el)}/>`;
-  // side face
-  out += `<path class="uml-shape" d="M ${r(x + w - d)} ${r(y + d)} L ${r(x + w)} ${r(y)} V ${r(y + h - d)} L ${r(x + w - d)} ${r(y + h)} Z" fill="var(--c-accent-soft)" stroke="var(--c-border)" stroke-width="1.5"${strokeStyle(el)}/>`;
-  // front
-  out += `<rect class="shape-card" x="${r(x)}" y="${r(y + d)}" width="${r(w - d)}" height="${r(h - d)}" rx="2"${strokeStyle(el)}/>`;
-  const kind = el.kind;
-  const stereo = (el.stereotype || "").trim() || (kind === "device" ? "device" : kind === "execution_environment" ? "executionEnvironment" : kind === "container" ? "container" : kind === "process" ? "process" : "");
-  let ty = y + d + 18;
+  const silhouette = `M ${r(x)} ${r(y + d)} L ${r(x + d)} ${r(y)} H ${r(x + w)} V ${r(y + h - d)} L ${r(x + w - d)} ${r(y + h)} H ${r(x)} Z`;
+  const face = `class="uml-shape" style="fill:${SOFT};stroke:${EDGE_K}" stroke-width="1.3" stroke-linejoin="round"`;
+  let out = pathShadow(silhouette);
+  out += `<path d="M ${r(x)} ${r(y + d)} L ${r(x + d)} ${r(y)} H ${r(x + w)} L ${r(x + w - d)} ${r(y + d)} Z" ${face}/>`;
+  out += `<path d="M ${r(x + w - d)} ${r(y + d)} L ${r(x + w)} ${r(y)} V ${r(y + h - d)} L ${r(x + w - d)} ${r(y + h)} Z" ${face}/>`;
+  out += box(x, y + d, w - d, h - d, 2, `class="shape-card"`);
+  const stereo = (el.stereotype || "").trim() || (el.kind === "device" ? "device" : el.kind === "execution_environment" ? "executionEnvironment" : el.kind === "container" ? "container" : el.kind === "process" ? "process" : "");
+  const lines = nameLines(el, w - d - 22, 13.5, 2);
+  let base = y + d + (h - d) / 2 + (stereo ? 9 : 5) - (Math.max(lines.length, 1) - 1) * 8.5;
+  // A container keeps its name in the header, above its children.
+  if (holdsChildren) base = y + d + (stereo ? 35 : 20);
   if (stereo) {
-    out += textBlock([`«${stereo}»`], x + (w - d) / 2, ty, { size: 10.5, weight: 600, italic: true, cls: "t-accent" });
-    ty += 15;
+    base = Math.max(base, y + d + 33);
+    out += keyword(x + (w - d) / 2, y + d + 18, 10.5, stereo);
   }
-  const lines = wrapText(el.name, w - d - 22, 13.5, 2);
-  const cy = y + d + (h - d) / 2 + (stereo ? 5 : 1);
-  out += textBlock(lines, x + (w - d) / 2, cy - (lines.length - 1) * 8.5 + 4, { size: 13.5, weight: 700, lineHeight: 1.26, fill: color || "" });
+  out += textLines(lines, x + (w - d) / 2, base, 17, { size: 13.5, weight: 700 });
   return out;
+}
+
+// Stick figure. Same proportions as `figure` in svg.rs.
+function figureMarkup(cx, top, small, color) {
+  const [radius, neck, hips, arm, span, feet, leg, width] = small
+    ? [8, 17, 38, 25, 14, 52, 11, 2]
+    : [10.5, 27.5, 51, 37, 18, 69, 13, 2.1];
+  const head = small ? 9 : 17;
+  const stroke = color ? LINE_K : "var(--c-actor)";
+  return `<g fill="none" style="stroke:${stroke}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
+    <circle cx="${r(cx)}" cy="${r(top + head)}" r="${radius}"/>
+    <line x1="${r(cx)}" y1="${r(top + neck)}" x2="${r(cx)}" y2="${r(top + hips)}"/>
+    <line x1="${r(cx - span)}" y1="${r(top + arm)}" x2="${r(cx + span)}" y2="${r(top + arm)}"/>
+    <line x1="${r(cx)}" y1="${r(top + hips)}" x2="${r(cx - leg)}" y2="${r(top + feet)}"/>
+    <line x1="${r(cx)}" y1="${r(top + hips)}" x2="${r(cx + leg)}" y2="${r(top + feet)}"/>
+  </g>`;
 }
 
 function actorMarkup(el) {
-  const { x, y, width: w, height: h } = el;
+  const { x, y, width: w } = el;
   const cx = x + w / 2;
-  const top = y + 6;
-  const stroke = "var(--c-actor)";
-  let out = `<g fill="none" stroke="${stroke}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)">
-    <circle cx="${r(cx)}" cy="${r(top + 11)}" r="10.5"/>
-    <line x1="${r(cx)}" y1="${r(top + 21.5)}" x2="${r(cx)}" y2="${r(top + 48)}"/>
-    <line x1="${r(cx - 18)}" y1="${r(top + 31)}" x2="${r(cx + 18)}" y2="${r(top + 31)}"/>
-    <line x1="${r(cx)}" y1="${r(top + 48)}" x2="${r(cx - 14)}" y2="${r(top + 66)}"/>
-    <line x1="${r(cx)}" y1="${r(top + 48)}" x2="${r(cx + 14)}" y2="${r(top + 66)}"/>
-  </g>`;
-  const lines = wrapText(el.name, w - 4, 12.5, 2);
-  out += textBlock(lines, cx, y + 84, { size: 12.5, weight: 600, lineHeight: 1.25 });
-  return out;
+  return figureMarkup(cx, y, false, safeColor(el.color))
+    + textLines(nameLines(el, w - 4, 12.5, 2), cx, y + 84, 15.6, { size: 12.5, weight: 600 });
+}
+
+function ellipseMarkup(el, maxWidth) {
+  const { x, y, width: w, height: h } = el;
+  const cx = x + w / 2, cy = y + h / 2;
+  return ellipseShadow(cx, cy, w / 2, h / 2)
+    + `<ellipse cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" ${symbol(1.5)}${dashAttr(el)}/>`
+    + centredName(el, cx, cy, maxWidth, 12.5, 3, 16.2);
 }
 
 function useCaseMarkup(el) {
+  return ellipseMarkup(el, el.width * 0.72);
+}
+
+// Tinted background of a container, its title at the top left.
+function areaMarkup(el, { rx = 14, opacity = 0.45, fill = 0.04, dash = "", size = 14.5, top = 24, pitch = 18.5 }) {
   const { x, y, width: w, height: h } = el;
-  const cx = x + w / 2, cy = y + h / 2;
-  const color = safeColor(el.color);
-  let out = `<ellipse class="uml-shape" cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" fill="var(--c-surface)" stroke="${color || "var(--c-accent)"}" stroke-width="1.6" filter="url(#el-shadow)"${color ? ` style="fill:${color}" fill-opacity="0.12"` : ""}/>`;
-  const lines = wrapText(el.name, w * 0.72, 12.5, 3);
-  out += textBlock(lines, cx, cy + 4.5 - (lines.length - 1) * 8.2, { size: 12.5, weight: 600, lineHeight: 1.3, fill: color || "" });
+  let out = box(x, y, w, h, rx, `class="uml-shape" style="fill:${LINE_K};fill-opacity:${fill};stroke:${LINE_K};stroke-opacity:${opacity}" stroke-width="1.3"${dash}`);
+  const lines = nameLines(el, Math.min(w - 32, 420), size, 2);
+  out += textLines(lines, x + 16, y + top, pitch, { size, weight: 700, anchor: "start" });
   return out;
 }
 
 function systemBoundaryMarkup(el) {
-  const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="16" fill="${color || "var(--c-accent)"}" fill-opacity="0.055" stroke="${color || "var(--c-accent)"}" stroke-opacity="0.55" stroke-width="1.5" filter="url(#el-shadow-soft)"/>`;
-  const lines = wrapText(el.name, Math.min(w - 32, 420), 15, 2);
-  out += textBlock(lines, x + 16, y + 26, { size: 15, weight: 700, anchor: "start", lineHeight: 1.25, cls: "t-accent", fill: color || "" });
-  // small corner glyph
-  out += `<g transform="translate(${r(x + w - 26)}, ${r(y + 10)})" opacity="0.75" fill="none" stroke="${color || "var(--c-accent)"}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="0" y="-2" width="12" height="9" rx="2"/>
-    <rect x="-5" y="5" width="12" height="9" rx="2" fill="var(--c-surface)"/>
-  </g>`;
-  return out;
+  return areaMarkup(el, { size: 15, top: 22, pitch: 19 });
 }
 
 function actionMarkup(el, variant) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  const stroke = color || "var(--c-accent)";
-  let shape = "";
-  const p = 1;
+  let d = "";
   if (variant === "send_signal") {
-    const d = `M ${r(x + 6)} ${r(y)} H ${r(x + w - 18)} L ${r(x + w)} ${r(y + h / 2)} L ${r(x + w - 18)} ${r(y + h)} H ${r(x + 6)} Q ${r(x)} ${r(y + h)} ${r(x)} ${r(y + h - 6)} V ${r(y + 6)} Q ${r(x)} ${r(y)} ${r(x + 6)} ${r(y)} Z`;
-    shape = `<path class="uml-shape" d="${d}" fill="var(--c-surface)" stroke="${stroke}" stroke-width="1.6" filter="url(#el-shadow)"/>`;
+    d = `M ${r(x + 6)} ${r(y)} H ${r(x + w - 18)} L ${r(x + w)} ${r(y + h / 2)} L ${r(x + w - 18)} ${r(y + h)} H ${r(x + 6)} Z`;
   } else if (variant === "accept_event") {
-    const d = `M ${r(x)} ${r(y)} H ${r(x + w)} V ${r(y + h)} H ${r(x)} L ${r(x + 16)} ${r(y + h / 2)} Z`;
-    shape = `<path class="uml-shape" d="${d}" fill="var(--c-surface)" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round" filter="url(#el-shadow)"/>`;
-  } else {
-    shape = `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${Math.min(18, h / 2)}"${color ? ` style="stroke:${color}"` : ""}/>`;
+    d = `M ${r(x)} ${r(y)} H ${r(x + w)} V ${r(y + h)} H ${r(x)} L ${r(x + 16)} ${r(y + h / 2)} Z`;
   }
+  const rx = Math.min(18, h / 2);
+  let out = d
+    ? pathShadow(d) + `<path d="${d}" ${symbol(1.4)} stroke-linejoin="round"/>`
+    : shadow(x, y, w, h, rx) + box(x, y, w, h, rx, symbol(1.4));
   const stereo = variant === "send_signal" ? (el.stereotype || "sendSignal") : variant === "accept_event" ? (el.stereotype || "acceptEvent") : (el.stereotype || "");
-  let out = shape;
-  const lines = wrapText(el.name, w - 26, 12.5, 3);
-  const extra = stereo ? 12 : 0;
-  const cy = y + h / 2 + 4.5 - ((lines.length - 1) * 8.2) / 2 - (stereo ? 4 : 0);
-  if (stereo) {
-    out += textBlock([`«${stereo}»`], x + w / 2 + (variant === "send_signal" ? -5 : 0), cy - 13, { size: 9.5, weight: 600, italic: true, cls: "t-accent" });
+  const lines = nameLines(el, w - 26, 12.5, 3);
+  let base = y + h / 2 + 4.5 - (Math.max(lines.length, 1) - 1) * 8.1;
+  if (stereo.trim()) {
+    base += 6;
+    out += keyword(x + w / 2, base - 14, 9.5, stereo);
   }
-  out += textBlock(lines, x + w / 2 + (variant === "send_signal" ? -5 : 0), cy + (stereo ? 0 : 1), { size: 12.5, weight: 600, lineHeight: 1.3, fill: color || "" });
-  return out;
+  return out + textLines(lines, x + w / 2, base, 16.2, { size: 12.5, weight: 600 });
 }
 
 function objectNodeMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  let out = `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="8"${strokeStyle(el)}/>`;
-  const lines = wrapText(el.name, w - 20, 12.5, 2);
-  out += textBlock(lines, x + w / 2, y + h / 2 + 4.5 - (lines.length - 1) * 8, {
-    size: 12.5, weight: 600, underline: true, lineHeight: 1.28, fill: color || "",
-  });
-  return out;
+  return shadow(x, y, w, h, 8) + box(x, y, w, h, 8, symbol(1.4))
+    + centredName(el, x + w / 2, y + h / 2, w - 20, 12.5, 2, 16);
 }
 
 function interactionUseMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  let out = `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="8"${strokeStyle(el)}/>`;
-  const tabW = 34, tabH = 19;
-  out += `<path d="M ${r(x)} ${r(y + 8)} Q ${r(x)} ${r(y)} ${r(x + 8)} ${r(y)} H ${r(x + tabW)} V ${r(y + tabH)} H ${r(x + 9)} L ${r(x)} ${r(y + tabH + 1)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="0.9" stroke="${color || "var(--c-accent)"}" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
-  out += textBlock(["ref"], x + tabW / 2, y + 13.5, { size: 10.5, weight: 700, cls: "t-accent" });
-  const lines = wrapText(el.name, w - 22, 12.5, 2);
-  out += textBlock(lines, x + w / 2, y + h / 2 + 6 - (lines.length - 1) * 8, { size: 12.5, weight: 600, lineHeight: 1.28, fill: color || "" });
-  return out;
+  let out = cardBox(el, 8);
+  out += `<path d="M ${r(x)} ${r(y)} H ${r(x + 34)} V ${r(y + 19)} H ${r(x + 9)} L ${r(x)} ${r(y + 20)} Z" ${symbol(1.2)}/>`;
+  out += txt(x + 17, y + 13.5, "ref", { size: 10.5, weight: 700 });
+  return out + centredName(el, x + w / 2, y + h / 2 - 2.5, w - 22, 12.5, 2, 16);
 }
 
 function initialNodeMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const rad = Math.max(4, Math.min(w, h) / 2 - 3);
-  return `<circle class="uml-shape" cx="${r(x + w / 2)}" cy="${r(y + h / 2)}" r="${r(rad)}" fill="var(--c-ink)" stroke="var(--c-ink)" stroke-width="1.5"/>`;
+  return `<circle class="uml-shape" cx="${r(x + w / 2)}" cy="${r(y + h / 2)}" r="${r(rad)}" style="fill:${INK};stroke:${INK}" stroke-width="1.5"/>`;
+}
+
+function ringMarkup(cx, cy, radius, width) {
+  return `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(radius)}" style="fill:${SURFACE};stroke:${INK}" stroke-width="${width}" vector-effect="non-scaling-stroke"/>`;
 }
 
 function finalNodeMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const cy = y + h / 2, cx = x + w / 2;
   const ro = Math.max(6, Math.min(w, h) / 2 - 3);
-  const ri = ro * 0.56;
-  return `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(ro)}" fill="var(--c-surface)" stroke="var(--c-ink)" stroke-width="2" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)"/>
-    <circle cx="${r(cx)}" cy="${r(cy)}" r="${r(ri)}" fill="var(--c-ink)"/>`;
+  return ringMarkup(cx, cy, ro, 2) + `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(ro * 0.56)}" style="fill:${INK}"/>`;
 }
 
 function flowFinalMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const cx = x + w / 2, cy = y + h / 2;
   const ro = Math.max(6, Math.min(w, h) / 2 - 3);
-  const k = ro * 0.7;
-  return `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(ro)}" fill="var(--c-surface)" stroke="var(--c-ink)" stroke-width="2" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)"/>
-    <path d="M ${r(cx - k / 1.4)} ${r(cy - k / 1.4)} L ${r(cx + k / 1.4)} ${r(cy + k / 1.4)} M ${r(cx + k / 1.4)} ${r(cy - k / 1.4)} L ${r(cx - k / 1.4)} ${r(cy + k / 1.4)}" stroke="var(--c-ink)" stroke-width="1.9" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+  const k = ro * 0.7 / 1.4;
+  return ringMarkup(cx, cy, ro, 2)
+    + `<path d="M ${r(cx - k)} ${r(cy - k)} L ${r(cx + k)} ${r(cy + k)} M ${r(cx + k)} ${r(cy - k)} L ${r(cx - k)} ${r(cy + k)}" style="stroke:${INK}" stroke-width="1.9" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
 }
 
-function diamondMarkup(el, isActivity) {
+function diamondMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const cx = x + w / 2, cy = y + h / 2;
-  const pad = 2;
-  const color = safeColor(el.color);
-  const pts = `${r(cx)},${r(y + pad)} ${r(x + w - pad)},${r(cy)} ${r(cx)},${r(y + h - pad)} ${r(x + pad)},${r(cy)}`;
-  let out = `<polygon class="uml-shape" points="${pts}" fill="var(--c-surface)" stroke="${color || (isActivity ? "var(--c-accent)" : "var(--c-border)")}" stroke-width="1.6" stroke-linejoin="round" filter="url(#el-shadow-soft)"/>`;
-  if (el.name && el.name.trim()) {
-    const lines = wrapText(el.name, w * 0.55, 11, 2);
-    out += textBlock(lines, cx, cy + 4 - (lines.length - 1) * 6.5, { size: 11, weight: 600, lineHeight: 1.2, fill: color || "" });
-  }
+  const pts = [[cx, y + 2], [x + w - 2, cy], [cx, y + h - 2], [x + 2, cy]];
+  const d = pts.map(([px, py], i) => `${i ? "L" : "M"} ${r(px)} ${r(py)}`).join(" ") + " Z";
+  let out = pathShadow(d);
+  out += `<polygon points="${pts.map(([px, py]) => `${r(px)},${r(py)}`).join(" ")}" ${symbol(1.6)} stroke-linejoin="round"/>`;
+  if (el.name && el.name.trim()) out += centredName(el, cx, cy - 1, w * 0.55, 11, 2, 13.2);
   return out;
 }
 
 function barMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  return `<rect x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(Math.max(h, 8))}" rx="${Math.min(6, h / 2)}" fill="var(--c-ink)" filter="url(#el-shadow-soft)"/>`;
+  return box(x, y, w, Math.max(h, 8), Math.min(6, h / 2), `style="fill:${INK}"`);
 }
 
 function historyMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const cx = x + w / 2, cy = y + h / 2;
   const rad = Math.max(6, Math.min(w, h) / 2 - 3);
-  return `<circle cx="${r(cx)}" cy="${r(cy)}" r="${r(rad)}" fill="var(--c-surface)" stroke="var(--c-ink)" stroke-width="1.8" vector-effect="non-scaling-stroke" filter="url(#el-shadow-soft)"/>
-    <text x="${r(cx)}" y="${r(cy + 5)}" text-anchor="middle" font-size="13" font-weight="700" fill="var(--c-ink)">H</text>`;
+  return ringMarkup(cx, cy, rad, 1.8) + txt(cx, cy + 5, "H", { size: 13, weight: 700 });
 }
 
 function stateMarkup(el, composite) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  const rx = composite ? 18 : 16;
   const attrs = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
   const stereo = (el.stereotype || "").trim();
-  let out = "";
-  if (composite) {
-    out += `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${rx}"${strokeStyle(el)}/>`;
-    out += `<path d="M ${r(x)} ${r(y + rx)} Q ${r(x)} ${r(y)} ${r(x + rx)} ${r(y)} H ${r(x + w - rx)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + rx)} V ${r(y + 30)} H ${r(x)} Z" fill="${color || "var(--c-accent)"}" fill-opacity="${color ? 0.16 : 0.1}"/>`;
-    out += `<line class="shape-line" x1="${r(x)}" y1="${r(y + 30)}" x2="${r(x + w)}" y2="${r(y + 30)}"/>`;
-    const lines = wrapText(el.name, w - 24, 13, 1);
-    out += textBlock(lines, x + 14, y + 20, { size: 13, weight: 700, anchor: "start", fill: color || "" });
-    return out;
+  const rx = Math.min(composite ? 18 : 16, h / 2);
+  if (!(composite || attrs.length || stereo)) {
+    return shadow(x, y, w, h, rx) + box(x, y, w, h, rx, symbol(1.4))
+      + centredName(el, x + w / 2, y + h / 2 - 0.5, w - 22, 13, 2, 16.6);
   }
-  out += `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${rx}"${strokeStyle(el)}/>`;
-  const hasBody = attrs.length > 0 || stereo;
-  if (hasBody) {
-    out += `<path d="M ${r(x)} ${r(y + rx)} Q ${r(x)} ${r(y)} ${r(x + rx)} ${r(y)} H ${r(x + w - rx)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + rx)} V ${r(y + 32)} H ${r(x)} Z" fill="${color || "var(--c-accent)"}" fill-opacity="${color ? 0.16 : 0.1}"/>`;
-    out += `<line class="shape-line" x1="${r(x)}" y1="${r(y + 32)}" x2="${r(x + w)}" y2="${r(y + 32)}"/>`;
-    let ty = y + 21.5;
-    if (stereo) {
-      out += textBlock([`«${stereo}»`], x + w / 2, y + 14, { size: 9.5, weight: 600, italic: true, cls: "t-accent" });
-      ty += 5;
-    }
-    const nameLines = wrapText(el.name, w - 22, 13, 1);
-    out += textBlock(nameLines, x + w / 2, ty, { size: 13, weight: 700, fill: color || "" });
-    let cursor = y + 48;
-    for (const attr of attrs) {
-      if (cursor > y + h - 6) break;
-      out += `<text x="${r(x + 13)}" y="${r(cursor)}" font-size="11.5" font-weight="450">${esc(truncate(attr, perChar(w - 24, 6.4)))}</text>`;
-      cursor += 16;
-    }
-  } else {
-    const lines = wrapText(el.name, w - 22, 13, 2);
-    out += textBlock(lines, x + w / 2, y + h / 2 + 4.5 - (lines.length - 1) * 8.2, { size: 13, weight: 700, lineHeight: 1.28, fill: color || "" });
+  let out = cardBox(el, rx) + headerMarkup(el, Math.min(composite ? 30 : 32, h), rx);
+  const lines = nameLines(el, w - (composite ? 24 : 22), 13, 1);
+  if (stereo && !composite) out += keyword(x + w / 2, y + 12, 9.5, stereo);
+  const nameY = composite ? y + 20 : stereo ? y + 25.5 : y + 21;
+  out += textLines(lines, composite ? x + 14 : x + w / 2, nameY, 16, {
+    size: 13, weight: 700, anchor: composite ? "start" : "middle",
+  });
+  let cursor = y + 48;
+  for (const attr of attrs) {
+    if (cursor > y + h - 6) break;
+    out += plainLine(x + 12, cursor, 11.5, truncateWidth(attr, w - 24, 11.5));
+    cursor += 16;
   }
   return out;
 }
@@ -990,136 +953,91 @@ function partitionMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const color = safeColor(el.color);
   const horizontal = !!el.props && el.props.orientation === "horizontal";
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="16" fill="${color || "var(--c-accent)"}" fill-opacity="0.035" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.5" filter="url(#el-shadow-soft)"/>`;
+  const rx = Math.min(14, h / 2);
+  // A user colour tints the title, mixed with the ink so it reads in both themes.
+  const titleInk = color ? `color-mix(in srgb, ${color} 70%, var(--c-ink))` : INK;
+  let out = box(x, y, w, h, 14, `class="uml-shape" style="fill:none;stroke:${LINE_K};stroke-opacity:0.55" stroke-width="1.3" stroke-dasharray="6 5"`);
   if (horizontal) {
     // horizontal swimlane: the lane title sits in a band on the left edge
-    const label = wrapText(el.name, Math.min(h - 30, 380), 13, 1)[0] || "";
+    const label = String(el.name ?? "").trim();
     const bandW = 30;
-    out += `<path d="M ${r(x)} ${r(y)} H ${r(x + bandW)} V ${r(y + h)} H ${r(x)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="0.6" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
+    out += `<path d="M ${r(x)} ${r(y + rx)} Q ${r(x)} ${r(y)} ${r(x + rx)} ${r(y)} H ${r(x + bandW)} V ${r(y + h)} H ${r(x + rx)} Q ${r(x)} ${r(y + h)} ${r(x)} ${r(y + h - rx)} Z" style="fill:${SOFT};fill-opacity:0.6;stroke:${EDGE_K}" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
     if (label) {
-      out += `<text transform="translate(${r(x + 20)}, ${r(y + h / 2)}) rotate(-90)" text-anchor="middle" font-size="12.5" font-weight="700" class="t-accent"${textAccentStyle(el)}>${esc(label)}</text>`;
+      out += `<text transform="translate(${r(x + 20)}, ${r(y + h / 2)}) rotate(-90)" text-anchor="middle" font-size="12.5" font-weight="700" style="fill:${titleInk}">${esc(truncateWidth(label, h - 16, 12.5, true))}</text>`;
     }
     return out;
   }
-  const label = wrapText(el.name, Math.min(w - 30, 380), 13, 1)[0] || "";
+  const label = wrapLines(el.name, Math.min(w - 48, 380), 12.5, 1, true)[0] || "";
   if (label) {
-    const tw = Math.min(w - 24, Math.max(64, label.length * 7.4 + 24));
-    out += `<path d="M ${r(x + 12)} ${r(y + 10)} H ${r(x + 12 + tw - 10)} L ${r(x + 12 + tw)} ${r(y + 20)} V ${r(y + 38)} H ${r(x + 12)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="0.85" stroke="${color || "var(--c-accent)"}" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
-    out += `<text x="${r(x + 23)}" y="${r(y + 28)}" font-size="12.5" font-weight="700" class="t-accent"${textAccentStyle(el)}>${esc(label)}</text>`;
+    const tw = Math.min(w - 24, Math.max(64, textWidth(label, 12.5, true) + 24));
+    out += `<path d="M ${r(x + 12)} ${r(y + 10)} H ${r(x + 12 + tw - 10)} L ${r(x + 12 + tw)} ${r(y + 20)} V ${r(y + 38)} H ${r(x + 12)} Z" style="fill:${SOFT};fill-opacity:0.6;stroke:${EDGE_K}" stroke-width="1.2" vector-effect="non-scaling-stroke"/>`;
+    out += txt(x + 23, y + 28, label, { size: 12.5, weight: 700, anchor: "start", fill: titleInk });
   }
   return out;
 }
 
-function fragmentMarkup(el, ctx = {}) {
+function fragmentMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  const op = (el.props && el.props.operator) || "alt";
-  const opUpper = op.toUpperCase();
-  const tabW = Math.max(46, opUpper.length * 8 + 20);
-  const tabH = 24;
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="10" fill="var(--c-surface)" fill-opacity="0.5" stroke="${color || "var(--c-border-strong)"}" stroke-width="1.4"${dashAttr(el)}/>`;
-  out += `<path d="M ${r(x)} ${r(y + 8)} Q ${r(x)} ${r(y)} ${r(x + 8)} ${r(y)} H ${r(x + tabW)} V ${r(y + tabH - 8)} L ${r(x + tabW - 8)} ${r(y + tabH)} H ${r(x + 9)} Q ${r(x)} ${r(y + tabH)} ${r(x)} ${r(y + tabH - 9)} Z" fill="${color || "var(--c-accent-soft)"}" stroke="${color || "var(--c-accent)"}" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
-  out += textBlock([opUpper], x + (tabW - 6) / 2, y + 16, { size: 11, weight: 800, cls: "t-accent" });
+  const op = String((el.props && el.props.operator) || "alt").toUpperCase();
+  const tabW = Math.max(46, textWidth(op, 11, true) + 20);
+  let out = box(x, y, w, h, 10, `class="uml-shape" style="fill:${SURFACE};fill-opacity:0.55;stroke:${LINE_K};stroke-opacity:var(--k-line-op)" stroke-width="1.3"${dashAttr(el)}`);
+  out += `<path d="M ${r(x)} ${r(y)} H ${r(x + tabW)} V ${r(y + 16)} L ${r(x + tabW - 8)} ${r(y + 24)} H ${r(x)} Z" ${symbol(1.2)}/>`;
+  out += txt(x + (tabW - 6) / 2, y + 16, op, { size: 11, weight: 700 });
   // the fragment name is the guard/condition; nested fragments show theirs too
-  const guard = wrapText(el.name, w - tabW - 40, 11.5, 1)[0] || "";
-  if (guard) {
-    out += textBlock([guard], x + tabW + 10, y + 16, { size: 11, weight: 600, cls: "t-muted", anchor: "start" });
+  const guard = wrapLines(el.name, w - 80, 11, 1, true)[0] || "";
+  if (guard) out += txt(x + tabW + 10, y + 16, guard, { size: 11, weight: 600, anchor: "start" });
+  // Operand guards (alt/else operands, par threads, ...) are listed under the
+  // header, one per line, exactly as in the SVG export.
+  const branches = (el.attributes || []).map((v) => String(v).trim()).filter(Boolean);
+  let cursor = y + 38;
+  for (const label of branches) {
+    if (cursor > y + h - 8) break;
+    out += txt(x + 12, cursor, truncateWidth(label, w - 20, 10.5, true), { size: 10.5, weight: 600, anchor: "start", fill: MUTED });
+    cursor += 15;
   }
-  // branch labels (alt/else operands, par threads, ...). When the sequence
-  // layout is known, each branch after the first starts below a dashed
-  // separator placed just above its first message.
-  const branches = (el.attributes || []).map((s) => String(s).trim()).filter(Boolean);
-  const layout = ctx.sequenceLayout;
-  branches.forEach((label, i) => {
-    let ly = y + 38 + i * 15;
-    if (i > 0 && layout) {
-      const tops = layout.messages
-        .filter(({ rel }) => rel.props && rel.props.fragment === el.id && String(rel.props.branch ?? "0") === String(i))
-        .map(({ rel }) => layout.positions.get(rel.id))
-        .filter((v) => v !== undefined);
-      if (tops.length) {
-        const sepY = Math.min(...tops) - 26;
-        out += `<line x1="${r(x)}" y1="${r(sepY)}" x2="${r(x + w)}" y2="${r(sepY)}" stroke="var(--c-border-strong)" stroke-width="1" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`;
-        ly = sepY + 14;
-      }
-    }
-    out += textBlock([truncate(label, 48)], x + 12, ly, { size: 10.5, weight: 600, cls: "t-muted", anchor: "start" });
-  });
   return out;
 }
 
-function lifelineHeaderMarkup(el, ctx) {
+function lifelineHeaderMarkup(el) {
   const { x, y, width: w } = el;
   const hh = lifelineHeaderHeight(el);
-  const color = safeColor(el.color);
+  const cx = x + w / 2;
   if (el.kind === "actor_lifeline") {
-    const cx = x + w / 2;
-    let out = `<g fill="none" stroke="var(--c-actor)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
-      <circle cx="${r(cx)}" cy="${r(y + 9)}" r="8"/>
-      <line x1="${r(cx)}" y1="${r(y + 17)}" x2="${r(cx)}" y2="${r(y + 38)}"/>
-      <line x1="${r(cx - 14)}" y1="${r(y + 25)}" x2="${r(cx + 14)}" y2="${r(y + 25)}"/>
-      <line x1="${r(cx)}" y1="${r(y + 38)}" x2="${r(cx - 11)}" y2="${r(y + 52)}"/>
-      <line x1="${r(cx)}" y1="${r(y + 38)}" x2="${r(cx + 11)}" y2="${r(y + 52)}"/>
-    </g>`;
-    const lines = wrapText(el.name, w - 4, 12.5, 2);
-    out += textBlock(lines, cx, y + 68, { size: 12.5, weight: 700, lineHeight: 1.2, fill: color || "" });
-    return out;
+    return figureMarkup(cx, y, true, safeColor(el.color))
+      + textLines(nameLines(el, w - 4, 12.5, 2), cx, y + 66, 15.5, { size: 12.5, weight: 700 });
   }
   const stereo = (el.stereotype || "").trim() || LIFELINE_STEREOTYPES[el.kind] || "";
-  let out = `<rect class="shape-card" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(hh)}" rx="10"${strokeStyle(el)}/>`;
+  let out = shadow(x, y, w, hh, 10) + box(x, y, w, hh, 10, `class="shape-card shape-head"`);
   if (stereo) {
-    out += `<path d="M ${r(x)} ${r(y + 10)} Q ${r(x)} ${r(y)} ${r(x + 10)} ${r(y)} H ${r(x + w - 10)} Q ${r(x + w)} ${r(y)} ${r(x + w)} ${r(y + 10)} V ${r(y + 22)} H ${r(x)} Z" fill="${color || "var(--c-accent-soft)"}" fill-opacity="${color ? 0.18 : 1}"/>`;
-    out += `<line class="shape-line" x1="${r(x)}" y1="${r(y + 22)}" x2="${r(x + w)}" y2="${r(y + 22)}"/>`;
-    out += textBlock([`«${stereo}»`], x + w / 2, y + 15, { size: 9.5, weight: 600, italic: true, cls: "t-accent" });
-    const lines = wrapText(el.name, w - 14, 12.5, 1);
-    out += textBlock(lines, x + w / 2, y + 38, { size: 12.5, weight: 700, underline: true, fill: color || "" });
+    out += keyword(cx, y + 17, 9.5, stereo);
+    out += textLines(nameLines(el, w - 14, 12.5, 1), cx, y + 36, 16, { size: 12.5, weight: 700 });
   } else {
-    const lines = wrapText(el.name, w - 14, 13, 2);
-    out += textBlock(lines, x + w / 2, y + 27 - (lines.length - 1) * 7.5, { size: 13, weight: 700, lineHeight: 1.22, underline: true, fill: color || "" });
+    const lines = nameLines(el, w - 14, 13, 2);
+    out += textLines(lines, cx, y + 27 - (Math.max(lines.length, 1) - 1) * 7.5, 15.8, { size: 13, weight: 700 });
   }
   return out;
 }
 
 function timingLifelineMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
   const labelW = Math.min(140, Math.max(84, w * 0.26));
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="13" fill="var(--c-accent-soft)" fill-opacity="0.38" stroke="var(--c-border)" stroke-width="1.3"/>`;
+  let out = box(x, y, w, h, 13, `class="uml-shape" style="fill:${SOFT};fill-opacity:0.5;stroke:${EDGE_K}" stroke-width="1.3"`);
   // ticks
-  const tickStart = x + labelW + 16;
-  let ticks = "";
-  for (let tx = tickStart; tx < x + w - 10; tx += 48) {
-    ticks += `<line x1="${r(tx)}" y1="${r(y + h - 7)}" x2="${r(tx)}" y2="${r(y + h - 1)}" stroke="var(--c-muted)" stroke-width="1" stroke-opacity="0.55" vector-effect="non-scaling-stroke"/>`;
+  for (let tx = x + labelW + 16; tx < x + w - 10; tx += 48) {
+    out += `<line x1="${r(tx)}" y1="${r(y + h - 7)}" x2="${r(tx)}" y2="${r(y + h - 1)}" style="stroke:${MUTED}" stroke-width="1" stroke-opacity="0.55" vector-effect="non-scaling-stroke"/>`;
   }
-  out += ticks;
   // label block
-  out += `<rect x="${r(x + 6)}" y="${r(y + 6)}" width="${r(labelW - 12)}" height="${r(h - 12)}" rx="9" fill="var(--c-surface)" stroke="${color || "var(--c-border)"}" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
-  const lines = wrapText(el.name, labelW - 24, 12.5, 2);
-  out += textBlock(lines, x + labelW / 2, y + h / 2 + 4.5 - (lines.length - 1) * 7.8, { size: 12.5, weight: 700, lineHeight: 1.24, fill: color || "" });
+  out += box(x + 6, y + 6, labelW - 12, h - 12, 9, `class="shape-card"`);
+  const lines = nameLines(el, labelW - 24, 12.5, 2);
+  out += textLines(lines, x + labelW / 2, y + h / 2 + 4.5 - (Math.max(lines.length, 1) - 1) * 7.8, 15.5, { size: 12.5, weight: 700 });
   return out;
 }
 
 function timingStateMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const fill = safeColor(el.color) || "var(--c-accent)";
-  const isVar = fill.startsWith("var(");
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${Math.min(10, h / 2)}" fill="${fill}"${isVar ? "" : ' fill-opacity="0.92"'} stroke="${fill}" stroke-width="1.2" filter="url(#el-shadow-soft)"/>`;
-  const lines = wrapText(el.name, w - 14, 12, 2);
-  const isLight = isVar ? false : luminance(fill) > 0.62;
-  out += textBlock(lines, x + w / 2, y + h / 2 + 4 - (lines.length - 1) * 7.5, {
-    size: 12, weight: 700, lineHeight: 1.22,
-    fill: isLight ? "#1e293b" : "#ffffff",
-  });
-  return out;
-}
-
-function luminance(hex) {
-  let c = hex.replace("#", "");
-  if (c.length === 3) c = c.split("").map((ch) => ch + ch).join("");
-  if (c.length < 6) return 0.5;
-  const n = parseInt(c.slice(0, 6), 16);
-  const rr = ((n >> 16) & 255) / 255, gg = ((n >> 8) & 255) / 255, bb = (n & 255) / 255;
-  return 0.299 * rr + 0.587 * gg + 0.114 * bb;
+  const rx = Math.min(10, h / 2);
+  return shadow(x, y, w, h, rx) + box(x, y, w, h, rx, symbol(1.4))
+    + centredName(el, x + w / 2, y + h / 2 - 0.5, w - 14, 12, 2, 14.6);
 }
 
 // --- boundaries, regions, activations, DAG / DFD / graph nodes -------------
@@ -1129,47 +1047,34 @@ function dashAttr(el) {
 }
 
 function boundaryMarkup(el) {
-  const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color) || "var(--c-accent)";
-  const dash = el.kind === "graph_group" ? dashAttr(el) : ` stroke-dasharray="8 5"`;
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="18" fill="${color}" fill-opacity="0.05" stroke="${color}" stroke-opacity="0.7" stroke-width="1.5"${dash}/>`;
-  const lines = wrapText(el.name, Math.min(w - 32, 420), 14.5, 2);
-  out += textBlock(lines, x + 16, y + 24, { size: 14.5, weight: 700, anchor: "start", lineHeight: 1.28, cls: "t-accent", fill: color });
-  return out;
+  const group = el.kind === "graph_group";
+  return areaMarkup(el, { opacity: 0.55, dash: group ? "" : ` stroke-dasharray="8 5"` });
 }
 
 function stateRegionMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="8" fill="none" stroke="var(--c-border-strong)" stroke-width="1.1" stroke-dasharray="6 5"${strokeStyle(el)}/>`;
+  let out = box(x, y, w, h, 8, `class="uml-shape" style="fill:none;stroke:${BORDER}" stroke-width="1.1" stroke-dasharray="6 5"`);
   const name = String(el.name ?? "").trim();
-  if (name) {
-    out += textBlock([truncate(`region: ${name}`, 40)], x + 10, y + 15, { size: 10.5, weight: 600, anchor: "start", cls: "t-muted" });
-  }
+  if (name) out += txt(x + 10, y + 15, truncateWidth(`region: ${name}`, w - 16, 10.5, true), { size: 10.5, weight: 600, anchor: "start", fill: MUTED });
   return out;
 }
 
 function activationMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  return `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(Math.max(w, 10))}" height="${r(h)}" rx="2" fill="${color || "var(--c-accent-soft)"}" stroke="${color || "var(--c-accent)"}" stroke-width="1.3" vector-effect="non-scaling-stroke"/>`;
+  return box(x, y, Math.max(w, 10), h, 2, symbol(1.3));
 }
 
-// Plain rounded box used by DAG nodes, inputs/outputs and DFD external entities.
+// Box of DAG nodes, inputs/outputs and DFD external entities.
 function flatBoxMarkup(el, stereotype, rx) {
   const { x, y, width: w, height: h } = el;
-  const color = safeColor(el.color);
-  const tint = color || "var(--c-accent)";
-  let out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${r(rx)}" fill="var(--c-surface)" stroke="${tint}" stroke-width="1.6"${dashAttr(el)} filter="url(#el-shadow-soft)"/>`;
-  const stereo = (el.stereotype || "").trim() || stereotype;
-  const lines = wrapText(el.name, w - 20, 12.5, 2);
-  const stereoH = stereo ? 15 : 0;
-  let ty = y + h / 2 - (stereoH + (lines.length - 1) * 16) / 2 + (stereo ? 10 : 12);
-  if (stereo) {
-    out += textBlock([`«${stereo}»`], x + w / 2, ty, { size: 10.5, weight: 600, italic: true, cls: "t-accent", fill: tint });
-    ty += 15;
+  let out = shadow(x, y, w, h, rx) + box(x, y, w, h, rx, `${symbol(1.4)}${dashAttr(el)}`);
+  const lines = nameLines(el, w - 20, 12.5, 2);
+  let base = y + h / 2 + 4 - (Math.max(lines.length, 1) - 1) * 7.8;
+  if (stereotype) {
+    base += 7;
+    out += keyword(x + w / 2, base - 15, 9.5, stereotype);
   }
-  out += textBlock(lines, x + w / 2, ty, { size: 12.5, weight: 700, lineHeight: 1.28, fill: tint });
-  return out;
+  return out + textLines(lines, x + w / 2, base, 15.8, { size: 12.5, weight: 700 });
 }
 
 function dagMarkup(el) {
@@ -1178,64 +1083,120 @@ function dagMarkup(el) {
   return flatBoxMarkup(el, "", 6);
 }
 
-function dfdProcessMarkup(el) {
+const AI_KEYWORDS = {
+  ai_agent: "agent",
+  ai_model: "model",
+  ai_tool: "tool",
+  ai_knowledge_store: "knowledge store",
+  ai_data_source: "data source",
+  ai_memory: "memory",
+  ai_guardrail: "guardrail",
+};
+
+// AI architecture shapes: each kind has its own outline (readable without
+// colour) and a keyword above the name. Mirrors `render_ai` in svg.rs.
+function aiMarkup(el, holdsChildren) {
   const { x, y, width: w, height: h } = el;
-  const cx = x + w / 2, cy = y + h / 2;
-  const tint = safeColor(el.color) || "var(--c-accent)";
-  let out = `<ellipse class="uml-shape" cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" fill="var(--c-surface)" stroke="${tint}" stroke-width="1.6"${dashAttr(el)} filter="url(#el-shadow-soft)"/>`;
-  const lines = wrapText(el.name, w * 0.68, 12.5, 3);
-  out += textBlock(lines, cx, cy + 4.5 - (lines.length - 1) * 8, { size: 12.5, weight: 700, lineHeight: 1.28, fill: tint });
+  const paint = symbol(1.5);
+  const line = detail();
+  // Centre of the free area that holds the keyword and the name.
+  let cx = x + w / 2;
+  let cy = y + h / 2;
+  let out = "";
+  switch (el.kind) {
+    case "ai_agent": {
+      const c = Math.min(16, h / 4, w / 4);
+      const d = `M ${r(x + c)} ${r(y)} H ${r(x + w - c)} L ${r(x + w)} ${r(y + c)} V ${r(y + h - c)} L ${r(x + w - c)} ${r(y + h)} H ${r(x + c)} L ${r(x)} ${r(y + h - c)} V ${r(y + c)} Z`;
+      out += pathShadow(d) + `<path d="${d}" ${paint}/>`;
+      break;
+    }
+    case "ai_model":
+      out += shadow(x, y, w, h, 10) + box(x, y, w, h, 10, paint) + box(x + 4, y + 4, w - 8, h - 8, 7, line);
+      break;
+    case "ai_tool":
+      out += shadow(x, y, w, h, 2) + box(x, y, w, h, 2, paint);
+      out += `<path d="M ${r(x + 10)} ${r(y)} V ${r(y + h)} M ${r(x + w - 10)} ${r(y)} V ${r(y + h)}" ${line}/>`;
+      break;
+    case "ai_knowledge_store": {
+      const ry = Math.min(12, h / 8);
+      const d = `M ${r(x)} ${r(y + ry)} A ${r(w / 2)} ${r(ry)} 0 0 1 ${r(x + w)} ${r(y + ry)} V ${r(y + h - ry)} A ${r(w / 2)} ${r(ry)} 0 0 1 ${r(x)} ${r(y + h - ry)} Z`;
+      out += pathShadow(d) + `<path d="${d}" ${paint}/>`;
+      out += `<path d="M ${r(x)} ${r(y + ry)} A ${r(w / 2)} ${r(ry)} 0 0 0 ${r(x + w)} ${r(y + ry)}" ${line}/>`;
+      cy += ry / 2;
+      break;
+    }
+    case "ai_data_source": {
+      const d = `M ${r(x)} ${r(y)} H ${r(x + w)} V ${r(y + h - 8)} Q ${r(x + w * 0.75)} ${r(y + h - 20)} ${r(x + w / 2)} ${r(y + h - 8)} Q ${r(x + w / 4)} ${r(y + h + 4)} ${r(x)} ${r(y + h - 8)} Z`;
+      out += pathShadow(d) + `<path d="${d}" ${paint}/>`;
+      cy -= 6;
+      break;
+    }
+    case "ai_memory":
+      out += shadow(x, y + 8, w - 8, h - 8, 8);
+      out += box(x + 8, y, w - 8, h - 8, 8, paint) + box(x, y + 8, w - 8, h - 8, 8, paint);
+      cx -= 4;
+      cy += 4;
+      break;
+    default: {
+      // Hatched barrier band on the left.
+      const band = 14;
+      out += shadow(x, y, w, h, 2) + box(x, y, w, h, 2, paint);
+      let path = `M ${r(x + band)} ${r(y)} V ${r(y + h)}`;
+      for (let top = y + 4; top + 10 <= y + h - 2; top += 9) {
+        path += ` M ${r(x)} ${r(top + 10)} L ${r(x + band)} ${r(top)}`;
+      }
+      out += `<path d="${path}" ${line}/>`;
+      cx += band / 2;
+    }
+  }
+  const stereo = (el.stereotype || "").trim() || AI_KEYWORDS[el.kind];
+  const lines = nameLines(el, w - 40, 13, 2);
+  // A container shows its title at the top, above its children.
+  const keyY = holdsChildren ? y + 20 : cy - (14 + Math.max(lines.length, 1) * 16) / 2 + 10;
+  out += keyword(cx, keyY, 10.5, stereo);
+  out += textLines(lines, cx, keyY + 17, 16, { size: 13, weight: 700 });
   return out;
+}
+
+function dfdProcessMarkup(el) {
+  return ellipseMarkup(el, el.width * 0.68);
 }
 
 function dfdDataStoreMarkup(el) {
   const { x, y, width: w, height: h } = el;
-  const tint = safeColor(el.color) || "var(--c-accent)";
-  // Interior fill starts at the notch so edges behind the store stay hidden, as in the export.
-  let out = `<rect x="${r(x + 22)}" y="${r(y)}" width="${r(w - 22)}" height="${r(h)}" fill="var(--c-surface)"/>`;
-  out += `<path d="M ${r(x + 22)} ${r(y)} H ${r(x + w)} M ${r(x + 22)} ${r(y + h)} H ${r(x + w)} M ${r(x + w)} ${r(y)} V ${r(y + h)} M ${r(x + 22)} ${r(y)} V ${r(y + h)}" fill="none" stroke="${tint}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
-  const lines = wrapText(el.name, w - 40, 12.5, 2);
-  out += textBlock(lines, x + (w + 22) / 2, y + h / 2 + 4 - (lines.length - 1) * 7.8, { size: 12.5, weight: 700, lineHeight: 1.24, fill: tint });
-  return out;
+  // Open-ended on the right (data store notation). The tint, from the notch,
+  // ends where routes from that side arrive. Mirrors svg.rs.
+  let out = box(x + 22, y, w - 22, h, 0, `style="fill:${SOFT}"`);
+  out += `<path d="M ${r(x + w)} ${r(y)} H ${r(x + 22)} V ${r(y + h)} H ${r(x + w)}" class="uml-shape" style="fill:none;stroke:${LINE_K};stroke-opacity:var(--k-line-op)" stroke-width="1.6"/>`;
+  return out + centredName(el, x + (w + 22) / 2, y + h / 2 - 0.5, w - 40, 12.5, 2, 15.8);
 }
 
 function graphNodeMarkup(el) {
   const { x, y, width: w, height: h } = el;
   const shape = (el.props && el.props.shape) || "box";
-  const color = safeColor(el.color);
-  const stroke = color || "var(--c-accent)";
   const cx = x + w / 2, cy = y + h / 2;
-  const common = `fill="${color || "var(--c-accent)"}" fill-opacity="${color ? 0.15 : 0.07}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"${dashAttr(el)}`;
-  let out;
-  switch (shape) {
-    case "hexagon": {
-      const inset = Math.min(h * 0.28, w * 0.22);
-      out = `<polygon class="uml-shape" points="${r(x + inset)},${r(y)} ${r(x + w - inset)},${r(y)} ${r(x + w)},${r(cy)} ${r(x + w - inset)},${r(y + h)} ${r(x + inset)},${r(y + h)} ${r(x)},${r(cy)}" ${common}/>`;
-      break;
-    }
-    case "diamond":
-      out = `<polygon class="uml-shape" points="${r(cx)},${r(y)} ${r(x + w)},${r(cy)} ${r(cx)},${r(y + h)} ${r(x)},${r(cy)}" ${common}/>`;
-      break;
-    case "ellipse":
-    case "circle":
-      out = `<ellipse class="uml-shape" cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" ${common}/>`;
-      break;
-    case "rounded":
-    case "pill":
-      out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="${r(Math.min(h / 2, 30))}" ${common}/>`;
-      break;
-    case "parallelogram": {
-      const skew = Math.min(h * 0.32, w * 0.2);
-      out = `<polygon class="uml-shape" points="${r(x + skew)},${r(y)} ${r(x + w)},${r(y)} ${r(x + w - skew)},${r(y + h)} ${r(x)},${r(y + h)}" ${common}/>`;
-      break;
-    }
-    default:
-      out = `<rect class="uml-shape" x="${r(x)}" y="${r(y)}" width="${r(w)}" height="${r(h)}" rx="10" ${common}/>`;
+  const paint = `${symbol(1.5)} stroke-linejoin="round"${dashAttr(el)}`;
+  let points = null;
+  if (shape === "hexagon") {
+    const inset = Math.min(h * 0.28, w * 0.22);
+    points = [[x + inset, y], [x + w - inset, y], [x + w, cy], [x + w - inset, y + h], [x + inset, y + h], [x, cy]];
+  } else if (shape === "diamond") {
+    points = [[cx, y], [x + w, cy], [cx, y + h], [x, cy]];
+  } else if (shape === "parallelogram") {
+    const skew = Math.min(h * 0.32, w * 0.2);
+    points = [[x + skew, y], [x + w, y], [x + w - skew, y + h], [x, y + h]];
   }
-  const lines = wrapText(el.name, w * 0.68, 12.5, 3);
-  const textFill = shape === "diamond" ? stroke : color && color.startsWith("#") && luminance(color) < 0.5 ? "#ffffff" : "";
-  out += textBlock(lines, cx, cy + 4 - (lines.length - 1) * 7.8, { size: 12.5, weight: 700, lineHeight: 1.26, fill: textFill });
-  return out;
+  let out;
+  if (points) {
+    const d = points.map(([px, py], i) => `${i ? "L" : "M"} ${r(px)} ${r(py)}`).join(" ") + " Z";
+    out = pathShadow(d) + `<polygon points="${points.map(([px, py]) => `${r(px)},${r(py)}`).join(" ")}" ${paint}/>`;
+  } else if (shape === "ellipse" || shape === "circle") {
+    out = ellipseShadow(cx, cy, w / 2, h / 2) + `<ellipse cx="${r(cx)}" cy="${r(cy)}" rx="${r(w / 2)}" ry="${r(h / 2)}" ${paint}/>`;
+  } else {
+    const rx = shape === "rounded" || shape === "pill" ? Math.min(h / 2, 30) : 10;
+    out = shadow(x, y, w, h, rx) + box(x, y, w, h, rx, paint);
+  }
+  return out + centredName(el, cx, cy - 0.5, w * 0.68, 12.5, 3, 15.8);
 }
 
 // ---------------------------------------------------------------------------
@@ -1325,6 +1286,20 @@ export function paletteGlyph(kind) {
       return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M7 6h12M7 18h12M7 6v12"/></svg>`;
     case "graph_node":
       return `<svg width="22" height="22" viewBox="0 0 24 24"><circle ${s} cx="12" cy="12" r="8"/></svg>`;
+    case "ai_agent":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M8 4h8l5 5v6l-5 5H8l-5-5V9z"/></svg>`;
+    case "ai_model":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="5" width="18" height="14" rx="3"/><rect ${s} x="6" y="8" width="12" height="8" rx="1.5"/></svg>`;
+    case "ai_tool":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="6" width="18" height="12" rx="1"/><path ${s} d="M7 6v12M17 6v12"/></svg>`;
+    case "ai_knowledge_store":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><ellipse ${s} cx="12" cy="6" rx="7" ry="2.6"/><path ${s} d="M5 6v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6"/></svg>`;
+    case "ai_data_source":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><path ${s} d="M4 4h16v14q-4-3-8 0t-8 0z"/></svg>`;
+    case "ai_memory":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="8" width="15" height="12" rx="2"/><path ${s} d="M6 8V6a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-1"/></svg>`;
+    case "ai_guardrail":
+      return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="3" y="5" width="18" height="14" rx="1"/><path ${s} d="M8 5v14M3 10l5-4M3 15l5-4M3 19l5-4"/></svg>`;
     default:
       return `<svg width="22" height="22" viewBox="0 0 24 24"><rect ${s} x="4" y="4" width="16" height="16" rx="3"/></svg>`;
   }
@@ -1374,6 +1349,18 @@ export function relationshipGlyph(kind) {
       line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="4 3"/>`;
       extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
       break;
+    case "ai_guards":
+      line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="1 3"/>`;
+      extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
+      break;
+    case "ai_retrieves":
+      line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="4 3"/>`;
+      extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
+      break;
+    case "ai_invokes":
+      extra = `<path d="M24 4l5 4-5 4" ${s}/>`;
+      break;
+    case "ai_delegates":
     case "exception_handler": case "c4_uses": case "c4_contains":
       line = `<line x1="3" y1="8" x2="29" y2="8" ${s} stroke-dasharray="4 3"/>`;
       extra = `<path d="M24 4l5 4-5 4z" fill="currentColor"/>`;
@@ -1416,12 +1403,16 @@ const REL_STYLE = {
   interface_provided: {},
   interface_required: { end: "open", dash: true },
   exception_handler: { end: "filled", dash: true },
+  ai_invokes: { end: "open" },
+  ai_retrieves: { end: "open", dash: true },
+  ai_delegates: { end: "filled", dash: true },
+  ai_guards: { end: "open", dash: true, pattern: "2 4" },
   c4_uses: { end: "filled", dash: true },
   c4_contains: { end: "filled", dash: true },
   dag_dependency: { end: "filled" },
   data_flow: { end: "filled" },
   graph_edge: { end: "filled" },
-  graph_link: { end: "open" },
+  graph_link: {},
   deployment: { end: "open", dash: true },
   communication_path: {},
   manifest: { end: "open", dash: true },
@@ -1467,7 +1458,8 @@ function edgeLabelText(rel, ctx) {
 }
 
 function edgeGeometry(rel, from, to, diagram, ctx = {}) {
-  const self = rel.from === rel.to;
+  const routedLoop = Array.isArray(rel.waypoints) && rel.waypoints.some((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)));
+  const self = rel.from === rel.to && !routedLoop;
   let points;
   let labelPos;
   let multStart = null, multEnd = null;
@@ -1489,8 +1481,8 @@ function edgeGeometry(rel, from, to, diagram, ctx = {}) {
     // SVG export and the layout checks always agree.
     points = relationshipPoints(diagram, rel);
     labelPos = labelAnchorFor(rel, diagram, points, ctx);
-    multStart = multPoint(points, 0.18, -8);
-    multEnd = multPoint(points, 0.82, -8);
+    multStart = multiplicityAnchor(points, rel.sourceMultiplicity, true, rel.from === rel.to);
+    multEnd = multiplicityAnchor(points, rel.targetMultiplicity, false, rel.from === rel.to);
   }
   return { self, points, labelPos, multStart, multEnd };
 }
@@ -1521,20 +1513,19 @@ export function relationshipMarkup(rel, diagram, ctx = {}) {
   const ms = spec.scale;
 
   // Trim line ends for markers
+  const startTrim = !self && style.start && style.start.startsWith("diamond") ? 17 * ms : 0;
+  const endTrim = style.end ? (style.end === "triangle" ? 13 : 10) * ms : 0;
   let linePoints = points.map((p) => ({ ...p }));
-  if (!self) {
-    if (style.start) linePoints = trimStart(linePoints, style.start.startsWith("diamond") ? 17 * ms : 0);
-    if (style.end) {
-      const len = (style.end === "triangle" ? 13 : 10) * ms;
-      linePoints = trimEnd(linePoints, len);
-    }
-  } else if (style.end) {
-    linePoints = trimEnd(linePoints, (style.end === "triangle" ? 13 : 10) * ms);
-  }
+  if (startTrim) linePoints = trimStart(linePoints, startTrim);
+  if (endTrim) linePoints = trimEnd(linePoints, endTrim);
+  // Marker lengths as in the SVG export.
+  const startMarker = !self && style.start ? 16 * ms : 0;
+  const endMarker = style.end ? { triangle: 14, open: 12, filled: 12 }[style.end] * ms : 0;
+  const rest = (marker, trim) => (marker ? Math.max(marker - trim, 0.1) : 0);
 
   let out = `<g class="${cls}" data-rel-id="${esc(rel.id)}"${edgeColorStyle(rel, diagram)}>`;
-  out += `<path class="edge-line" d="${pathFrom(linePoints)}"${style.dash ? ' stroke-dasharray="7 5"' : ""} style="stroke-width:${sw}"/>`;
-  out += `<path class="edge-halo" d="${pathFrom(points)}"/>`;
+  out += `<path class="edge-line${style.dash ? " is-dashed" : ""}" d="${pathFrom(linePoints, rest(startMarker, startTrim), rest(endMarker, endTrim))}"${style.dash ? ` stroke-dasharray="${style.pattern || "7 5"}"` : ""} style="stroke-width:${sw}"/>`;
+  out += `<path class="edge-halo" d="${pathFrom(points, startMarker, endMarker)}"/>`;
 
   // markers at target
   const tip = points[points.length - 1];
@@ -1623,26 +1614,20 @@ function sequenceMessageMarkup(rel, diagram, ctx, cls, label, labelsOnly = false
     labelY = y - 9;
   }
   let out = `<g class="${cls}" data-rel-id="${esc(rel.id)}"${edgeColorStyle(rel, diagram)}>${line}`;
-  // activation tick
-  out += `<rect x="${r(x1 - 4)}" y="${r(y - 5)}" width="8" height="10" rx="2" fill="var(--c-surface)" stroke="var(--c-edge)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>`;
   out += extra;
   // Labels are drawn in the label layer (above activation bars), see relationshipLabelMarkup.
   let labelOut = "";
-  if (label) {
-    // Opaque backing so lifelines and activation bars do not cut through the label.
-    const labelW = [...label].length * 6.4 + 10;
-    const bgX = anchor === "start" ? labelX - 5 : labelX - labelW / 2;
-    labelOut += `<rect class="edge-label-bg" x="${r(bgX)}" y="${r(labelY - 19)}" width="${r(labelW)}" height="16" rx="3"/>`;
-    labelOut += `<text class="edge-label" x="${r(labelX)}" y="${r(labelY)}" text-anchor="${anchor}">${esc(label)}</text>`;
-  }
+  // UML writes a message guard before the name: `[guard] name()`.
   const guard = String((rel.props && rel.props.guard) || "").trim();
-  if (guard) {
-    // Same opaque backing as the message label, so lifelines do not cut through the guard.
-    const guardText = `[${guard}]`;
-    const guardW = [...guardText].length * 6.2 + 10;
-    const guardBgX = anchor === "start" ? labelX - 5 : labelX - guardW / 2;
-    labelOut += `<rect class="edge-label-bg" x="${r(guardBgX)}" y="${r(labelY - 32)}" width="${r(guardW)}" height="14" rx="3"/>`;
-    labelOut += textBlock([guardText], labelX, labelY - 13, { size: 11, weight: 600, italic: true, cls: "t-muted", anchor });
+  const guardText = guard ? `[${guard}]` : "";
+  const plain = [guardText, label].filter(Boolean).join(" ");
+  if (plain) {
+    // Opaque backing so lifelines and activation bars do not cut through the label.
+    const labelW = textWidth(plain, 12) + 10;
+    const bgX = anchor === "start" ? labelX - 5 : labelX - labelW / 2;
+    labelOut += `<rect class="edge-label-bg" x="${r(bgX)}" y="${r(labelY - 10)}" width="${r(labelW)}" height="16" rx="3"/>`;
+    const guardSpan = guardText ? `<tspan class="edge-guard">${esc(guardText)}</tspan> ` : "";
+    labelOut += `<text class="edge-label" x="${r(labelX)}" y="${r(labelY)}" text-anchor="${anchor}">${guardSpan}${esc(label)}</text>`;
   }
   if (labelsOnly) return labelOut;
   if (!ctx.skipLabels) out += labelOut;
@@ -1663,41 +1648,65 @@ function destroyMark(tip) {
   return `<path d="M ${r(tip.x - s)} ${r(tip.y - s)} L ${r(tip.x + s)} ${r(tip.y + s)} M ${r(tip.x + s)} ${r(tip.y - s)} L ${r(tip.x - s)} ${r(tip.y + s)}" fill="none" stroke="var(--c-edge)" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
 }
 
-function pathFrom(points) {
-  if (!points.length) return "";
-  // simplify duplicates
-  const pts = [points[0]];
-  for (let i = 1; i < points.length; i++) {
+const BEND_RADIUS = 9;
+
+// The polyline with rounded bends. Mirrors `rounded_path` in svg.rs. `start`
+// and `end` are what the markers still need of the end segments (0: no
+// marker), so a line stays straight under them and where it meets a shape.
+function pathFrom(points, start = 0, end = 0) {
+  const pts = [];
+  for (const point of points) {
     const prev = pts[pts.length - 1];
-    if (Math.hypot(points[i].x - prev.x, points[i].y - prev.y) > 0.5) pts.push(points[i]);
+    if (prev && Math.hypot(point.x - prev.x, point.y - prev.y) <= 0.5) continue;
+    if (pts.length >= 2) {
+      const a = pts[pts.length - 2];
+      const cross = (prev.x - a.x) * (point.y - prev.y) - (prev.y - a.y) * (point.x - prev.x);
+      const dot = (prev.x - a.x) * (point.x - prev.x) + (prev.y - a.y) * (point.y - prev.y);
+      if (Math.abs(cross) < 0.01 && dot >= 0) pts.pop();
+    }
+    pts.push(point);
   }
   if (pts.length < 2) return "";
+  const last = pts.length - 1;
+  const room = (length, atEnd, marker) => (atEnd && marker > 0 ? Math.max(length - marker, 0) : length / 2);
   let d = `M ${r(pts[0].x)} ${r(pts[0].y)}`;
-  for (let i = 1; i < pts.length - 1; i++) {
+  for (let i = 1; i < last; i++) {
     const prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
     const v1 = norm(sub(prev, cur)), v2 = norm(sub(next, cur));
-    const radius = 9;
-    const l1 = dist(prev, cur), l2 = dist(cur, next);
-    const r1 = Math.min(radius, l1 / 2), r2 = Math.min(radius, l2 / 2);
-    const p1 = { x: cur.x + v1.x * r1, y: cur.y + v1.y * r1 };
-    const p2 = { x: cur.x + v2.x * r2, y: cur.y + v2.y * r2 };
+    const radius = Math.min(BEND_RADIUS, room(dist(prev, cur), i === 1, start), room(dist(cur, next), i + 1 === last, end));
+    if (radius < 1) {
+      d += ` L ${r(cur.x)} ${r(cur.y)}`;
+      continue;
+    }
+    const p1 = { x: cur.x + v1.x * radius, y: cur.y + v1.y * radius };
+    const p2 = { x: cur.x + v2.x * radius, y: cur.y + v2.y * radius };
     d += ` L ${r(p1.x)} ${r(p1.y)} Q ${r(cur.x)} ${r(cur.y)} ${r(p2.x)} ${r(p2.y)}`;
   }
-  const last = pts[pts.length - 1];
-  d += ` L ${r(last.x)} ${r(last.y)}`;
+  d += ` L ${r(pts[last].x)} ${r(pts[last].y)}`;
   return d;
 }
 
 // Baseline of a non-message relationship label: the anchor the domain chose
 // (`relationship_label_anchors`, fetched from the backend and passed in through
 // ctx.labelAnchors as a Map), centred on its x. Until the backend answers (or
-// in the browser mock) the label sits on the midpoint of the route.
+// in the browser mock) the label sits on the midpoint of the route, below a
+// horizontal run (the multiplicities are above it).
 function labelAnchorFor(rel, diagram, points, ctx = {}) {
   const anchor = ctx.labelAnchors ? ctx.labelAnchors.get(rel.id) : null;
-  return anchor ? { x: anchor.x, y: anchor.y, anchor: "middle" } : labelAnchor(points);
+  // An anchor computed for an older route (the edge moved since) is stale: use the fallback.
+  if (anchor && (anchor.sig === undefined || anchor.sig === polylineSignature(points))) {
+    return { x: anchor.x, y: anchor.y, anchor: "middle" };
+  }
+  const hasMult = Boolean(String(rel.sourceMultiplicity ?? "").trim() || String(rel.targetMultiplicity ?? "").trim());
+  return labelAnchor(points, hasMult);
 }
 
-function labelAnchor(points) {
+// Compact identity of a route, to tell whether a backend label anchor still applies.
+export function polylineSignature(points) {
+  return points.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(";");
+}
+
+function labelAnchor(points, hasMult = false) {
   let total = 0;
   const lens = [];
   for (let i = 1; i < points.length; i++) {
@@ -1714,8 +1723,13 @@ function labelAnchor(points) {
       const mx = a.x + (b.x - a.x) * t;
       const my = a.y + (b.y - a.y) * t;
       if (Math.abs(b.y - a.y) < Math.abs(b.x - a.x)) {
-        return { x: mx, y: my - 9, anchor: "middle" };
+        // Below the line: multiplicities sit above a horizontal end segment
+        // (see multiplicityAnchor), so the two never collide.
+        return { x: mx, y: my + 16, anchor: "middle" };
       }
+      // Multiplicities sit to the right of a vertical end segment, so with
+      // multiplicities the label goes to the left of the line.
+      if (hasMult) return { x: mx - 9, y: my + 4, anchor: "end" };
       return { x: mx + 9, y: my + 4, anchor: "start" };
     }
     remaining -= lens[i];
@@ -1723,25 +1737,31 @@ function labelAnchor(points) {
   return { x: points[0].x, y: points[0].y, anchor: "middle" };
 }
 
-function multPoint(points, fraction, offset) {
-  let total = 0;
-  for (let i = 1; i < points.length; i++) total += dist(points[i - 1], points[i]);
-  if (!total) return null;
-  let target = total * fraction;
-  for (let i = 1; i < points.length; i++) {
-    const l = dist(points[i - 1], points[i]);
-    if (target <= l) {
-      const t = l ? target / l : 0;
-      const a = points[i - 1], b = points[i];
-      const x = a.x + (b.x - a.x) * t;
-      const y = a.y + (b.y - a.y) * t;
-      const horizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
-      if (horizontal) return { x, y: y + offset };
-      return { x: x + 14, y: y + 4 };
-    }
-    target -= l;
+// Mirror of `multiplicity_anchor` in the domain (texts.rs): next to the end
+// point, above a horizontal end segment, right of a vertical one, past the
+// arrowhead. The SVG export uses the same rule.
+function multiplicityAnchor(points, text, atStart, selfLoop) {
+  const t = String(text ?? "").trim();
+  if (!t || points.length < 2) return null;
+  const p0 = atStart ? points[0] : points[points.length - 1];
+  const p1 = atStart ? points[1] : points[points.length - 2];
+  const len = dist(p0, p1);
+  if (!len) return null;
+  const dx = (p1.x - p0.x) / len, dy = (p1.y - p0.y) / len;
+  const w = [...String(text ?? "")].length * 11 * 0.56;
+  const horizontal = Math.abs(dx) >= Math.abs(dy);
+  const wanted = horizontal ? 18 + w / 2 : 20;
+  const along = Math.min(wanted, Math.max(len - 4, len / 2));
+  // Where the route goes after the end segment: a turn toward the text's side
+  // too close to it would run the own line through the text.
+  const next = points.length > 2 ? points[atStart ? 2 : points.length - 3] : null;
+  if (horizontal) {
+    const below = next && next.y < p1.y - 0.5 && len < along + w / 2 + 2;
+    return { x: p0.x + dx * along, y: p0.y + dy * along + (below ? 14 : -6) };
   }
-  return { x: points[0].x, y: points[0].y + offset };
+  let side = selfLoop && atStart ? -1 : 1;
+  if (!selfLoop && len < 30 && next && next.x > p1.x + 0.5) side = -1;
+  return { x: p0.x + side * (w / 2 + 6), y: p0.y + dy * along + 4 };
 }
 
 function trimEnd(points, amount) {

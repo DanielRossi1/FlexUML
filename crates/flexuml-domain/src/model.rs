@@ -242,6 +242,39 @@ impl Element {
     }
 }
 
+/// A side of an element. Relationships may be pinned to leave or enter an
+/// element on one side (`Relationship::source_side` / `target_side`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Side {
+    /// Parses the file and UI spelling (`top`, `right`, `bottom`, `left`, any
+    /// case).
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "top" => Some(Self::Top),
+            "right" => Some(Self::Right),
+            "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+        }
+    }
+}
+
 /// Stroke weight of a relationship line. `Normal` is the historical width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineWeight {
@@ -272,7 +305,7 @@ impl LineWeight {
     /// Stroke width in canvas units. Mirrored by `lineWeightStroke` in shapes.js.
     pub fn stroke_width(self) -> f64 {
         match self {
-            Self::Thin => 1.0,
+            Self::Thin => 1.3,
             Self::Normal => 1.6,
             Self::Bold => 2.6,
         }
@@ -338,6 +371,14 @@ pub struct Relationship {
     /// Explicit stroke weight. `None` means automatic (see
     /// [`effective_line_weight`]).
     pub line_weight: Option<LineWeight>,
+    /// When true the route is the user's: moves, settle, re-route and
+    /// auto-layout never recompute its waypoints (it still acts as an obstacle
+    /// for the other routes). Only an end that moves alone is re-attached.
+    pub locked: bool,
+    /// Side of the source element the route leaves from. `None` is automatic.
+    pub source_side: Option<Side>,
+    /// Side of the target element the route arrives at. `None` is automatic.
+    pub target_side: Option<Side>,
     pub props: BTreeMap<String, String>,
 }
 
@@ -361,8 +402,22 @@ impl Relationship {
             waypoints: Vec::new(),
             color: None,
             line_weight: None,
+            locked: false,
+            source_side: None,
+            target_side: None,
             props: BTreeMap::new(),
         }
+    }
+
+    pub fn with_locked(mut self, locked: bool) -> Self {
+        self.locked = locked;
+        self
+    }
+
+    pub fn with_sides(mut self, source: Option<Side>, target: Option<Side>) -> Self {
+        self.source_side = source;
+        self.target_side = target;
+        self
     }
 
     pub fn with_color(mut self, color: impl Into<String>) -> Self {
@@ -428,8 +483,22 @@ pub struct Diagram {
     pub description: String,
     /// Document metadata and export decoration switches (front matter).
     pub meta: DiagramMeta,
+    /// Layout spacing stored in the document. `None` means the defaults.
+    pub layout: Option<LayoutMargins>,
     pub elements: Vec<Element>,
     pub relationships: Vec<Relationship>,
+}
+
+/// Layout spacing carried by the document, in world units, so every tool
+/// (GUI, CLI, MCP, CI) lays out and checks the same diagram the same way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutMargins {
+    /// Minimum distance between nodes (`nodeSpacing`).
+    pub node_node: f64,
+    /// Minimum distance between a route and an unrelated node (`nodeClearance`).
+    pub node_edge: f64,
+    /// Minimum distance between routes (`edgeClearance`).
+    pub edge_edge: f64,
 }
 
 /// Metadata stored in the front matter and used by the SVG/PNG export to
@@ -478,6 +547,7 @@ impl Diagram {
             kind,
             description: String::new(),
             meta: DiagramMeta::default(),
+            layout: None,
             elements: Vec::new(),
             relationships: Vec::new(),
         }
@@ -528,12 +598,6 @@ impl Diagram {
     pub fn relationship(&self, id: &str) -> Option<&Relationship> {
         self.relationships
             .iter()
-            .find(|relationship| relationship.id == id)
-    }
-
-    pub fn relationship_mut(&mut self, id: &str) -> Option<&mut Relationship> {
-        self.relationships
-            .iter_mut()
             .find(|relationship| relationship.id == id)
     }
 
@@ -801,6 +865,99 @@ impl Diagram {
             Err(issues)
         }
     }
+
+    /// Design advice that never makes a diagram invalid. Only AI architecture
+    /// diagrams have rules, limited to what is nearly always a mistake:
+    ///
+    /// * a delegation whose source or target is not an agent,
+    /// * an agent whose internals are modelled (it has children or invokes,
+    ///   retrieves or delegates) but that reaches no model, directly or through
+    ///   services and guardrails. A black-box agent is not reported.
+    pub fn warnings(&self) -> Vec<ValidationIssue> {
+        let mut warnings = Vec::new();
+        if self.kind != DiagramKind::AiArchitecture {
+            return warnings;
+        }
+        let kind_of = |id: &str| self.element(id).map(|e| e.kind.as_str());
+        for (index, rel) in self.relationships.iter().enumerate() {
+            if rel.kind.as_str() != "ai_delegates" {
+                continue;
+            }
+            let not_agent = [&rel.from, &rel.to]
+                .into_iter()
+                .any(|end| kind_of(end).is_some_and(|kind| kind != "ai_agent"));
+            if not_agent {
+                warnings.push(ValidationIssue::new(
+                    format!("relationships[{index}] ({})", rel.id),
+                    "delegation connects two agents; use `ai_invokes` for models and tools",
+                ));
+            }
+        }
+        for (index, agent) in self.elements.iter().enumerate() {
+            if agent.kind.as_str() != "ai_agent" {
+                continue;
+            }
+            let has_internals = self
+                .elements
+                .iter()
+                .any(|e| e.parent.as_deref() == Some(agent.id.as_str()))
+                || self.relationships.iter().any(|rel| {
+                    rel.from == agent.id
+                        && matches!(
+                            rel.kind.as_str(),
+                            "ai_invokes" | "ai_retrieves" | "ai_delegates"
+                        )
+                });
+            if has_internals && !self.agent_reaches_model(&agent.id) {
+                warnings.push(ValidationIssue::new(
+                    format!("elements[{index}] ({})", agent.id),
+                    format!("agent `{}` has no model: it invokes none", agent.name),
+                ));
+            }
+        }
+        warnings
+    }
+
+    /// True when a model is inside the agent (or an enclosing agent) or can be
+    /// reached from them by calls that only pass through services and
+    /// guardrails.
+    fn agent_reaches_model(&self, agent: &str) -> bool {
+        let mut pending = vec![agent];
+        let mut ancestor = self.element(agent);
+        for _ in 0..self.elements.len() {
+            ancestor = ancestor
+                .and_then(|e| e.parent.as_deref())
+                .and_then(|id| self.element(id));
+            match ancestor {
+                Some(e) if e.kind.as_str() == "ai_agent" => pending.push(&e.id),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        let mut seen: BTreeSet<&str> = pending.iter().copied().collect();
+        while let Some(id) = pending.pop() {
+            let children = self
+                .elements
+                .iter()
+                .filter(|e| e.parent.as_deref() == Some(id))
+                .map(|e| e.id.as_str());
+            let called = self
+                .relationships
+                .iter()
+                .filter(|rel| {
+                    rel.from == id && matches!(rel.kind.as_str(), "ai_invokes" | "data_flow")
+                })
+                .map(|rel| rel.to.as_str());
+            for next in children.chain(called) {
+                match self.element(next).map(|e| e.kind.as_str()) {
+                    Some("ai_model") => return true,
+                    Some("component" | "ai_guardrail") if seen.insert(next) => pending.push(next),
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -927,6 +1084,68 @@ mod tests {
             }
             assert!(spec.relationships.contains(&spec.default_relationship));
         }
+    }
+
+    fn ai(elements: &[(&str, &str)], rels: &[(&str, &str, &str)]) -> Diagram {
+        Diagram::new(DiagramKind::AiArchitecture, "AI")
+            .with_elements(
+                elements
+                    .iter()
+                    .map(|(id, kind)| Element::with_catalog_size(*id, *kind, *id, 0.0, 0.0)),
+            )
+            .with_relationships(
+                rels.iter().enumerate().map(|(i, (kind, from, to))| {
+                    Relationship::new(format!("r{i}"), *kind, *from, *to)
+                }),
+            )
+    }
+
+    #[test]
+    fn warns_about_an_agent_that_uses_tools_but_no_model() {
+        let d = ai(
+            &[("a", "ai_agent"), ("t", "ai_tool")],
+            &[("ai_invokes", "a", "t")],
+        );
+        assert!(d.validate().is_ok(), "warnings never invalidate");
+        let warnings = d.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].message.contains("no model"));
+    }
+
+    #[test]
+    fn a_model_behind_a_service_or_in_an_enclosing_agent_satisfies_an_agent() {
+        let through = ai(
+            &[("a", "ai_agent"), ("g", "component"), ("m", "ai_model")],
+            &[("ai_invokes", "a", "g"), ("ai_invokes", "g", "m")],
+        );
+        assert!(through.warnings().is_empty());
+        let mut nested = ai(
+            &[
+                ("outer", "ai_agent"),
+                ("inner", "ai_agent"),
+                ("m", "ai_model"),
+                ("t", "ai_tool"),
+            ],
+            &[("ai_invokes", "outer", "m"), ("ai_invokes", "inner", "t")],
+        );
+        nested.element_mut("inner").unwrap().parent = Some("outer".to_owned());
+        assert!(nested.warnings().is_empty());
+        // A black-box agent is left alone.
+        assert!(ai(&[("a", "ai_agent")], &[]).warnings().is_empty());
+    }
+
+    #[test]
+    fn warns_about_delegation_to_something_that_is_not_an_agent() {
+        let bad = ai(
+            &[("a", "ai_agent"), ("m", "ai_model"), ("t", "ai_tool")],
+            &[("ai_invokes", "a", "m"), ("ai_delegates", "a", "t")],
+        );
+        assert_eq!(bad.warnings().len(), 1);
+        let good = ai(
+            &[("a", "ai_agent"), ("b", "ai_agent"), ("m", "ai_model")],
+            &[("ai_invokes", "a", "m"), ("ai_delegates", "a", "b")],
+        );
+        assert!(good.warnings().is_empty());
     }
 
     #[test]

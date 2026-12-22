@@ -6,12 +6,17 @@ import { applyIcons, icon, escapeHtml as esc } from "./icons.js";
 import { livePathFor } from "./live-document.js";
 import { welcomeThumb } from "./thumbs.js";
 import {
-  BACK_LAYER_KINDS, isLifeline, isMessage, elementById, selectionRect,
+  BACK_LAYER_KINDS, isLifeline, elementById, selectionRect,
   anchorPoint, diagramBounds, elementFrontMarkup, elementBackMarkup,
   relationshipMarkup, relationshipLabelMarkup, sequenceLayout, paletteGlyph,
   effectiveElementColor, effectiveRelationshipColor, effectiveLineWeight,
-  relationshipGlyph, lifelineHeaderHeight, relationshipPolyline, noteLines,
+  relationshipGlyph, relationshipPolyline, polylineSignature, noteLines,
 } from "./shapes.js";
+import {
+  alignMoves, distributeMoves, topLevelIds, boxesInside,
+  mayHaveContainer, containerChoices, containerAtPoint, parentAfterMove, subtreeIds, dropOutcome, spotIn, hasRoom,
+  containerPadding, headerHeight, innerArea, insideArea, freeSpot, innerWaypoints,
+} from "./arrange.js";
 import {
   api, runtime, chooseOpenPath, chooseImportPath, chooseSavePath, copyToClipboard, fileNameOf,
   baseNameOf, onMcpRequest, appVersion,
@@ -43,6 +48,7 @@ const els = {
   btnRedo: $("#btn-redo"),
   btnTheme: $("#btn-theme"),
   btnLayout: $("#btn-layout"),
+  btnRoute: $("#btn-route"),
   layoutDirection: $("#layout-direction"),
   btnLock: $("#btn-lock"),
   btnWarnings: $("#btn-warnings"),
@@ -91,6 +97,10 @@ const els = {
   settingsClose: $("#settings-close"),
   settingSmart: $("#setting-smart-layout"),
   settingCrossings: $("#setting-count-crossings"),
+  settingNodeNode: $("#setting-spacing-node-node"),
+  settingNodeEdge: $("#setting-spacing-node-edge"),
+  settingEdgeEdge: $("#setting-spacing-edge-edge"),
+  settingSpacingReset: $("#setting-spacing-reset"),
   btnMcp: $("#btn-mcp"),
   mcpPanel: $("#mcp-panel"),
   mcpClose: $("#mcp-close"),
@@ -115,6 +125,11 @@ const els = {
   mcpGuide: $("#mcp-guide"),
 };
 
+// Layout spacing margins (diagram units). The keys match the backend LayoutOptionsDto.
+const SPACING_DEFAULTS = { nodeNode: 24, nodeEdge: 24, edgeEdge: 16 };
+const SPACING_MIN = 4; // mirrors flexuml_domain MARGIN_RANGE
+const SPACING_MAX = 200;
+
 const S = {
   catalog: null,
   kindMap: {},
@@ -123,6 +138,7 @@ const S = {
   screen: "welcome",
   diagram: null,
   selection: { type: "diagram", id: null },
+  marquee: null,
   filePath: null,
   dirty: false,
   undo: [],
@@ -136,13 +152,15 @@ const S = {
   hoverTargetId: null,
   activeRelKind: null,
   draggingPaletteKind: null,
+  // Containers that would receive what is being dragged.
+  dropTargets: new Set(),
   interaction: null,
   lastPointerWorld: null,
   warnings: { items: [], elements: new Set(), relationships: new Set(), blocking: 0 },
   // Relationship label anchors chosen by the backend (id -> point), refreshed with the warnings.
   labelAnchors: new Map(),
   // View of the persisted editor settings (see `S.store`), loaded at boot.
-  settings: { smartLayout: true, countCrossingsAsErrors: false },
+  settings: { smartLayout: true, countCrossingsAsErrors: false, ...SPACING_DEFAULTS },
   store: null,
 };
 
@@ -168,8 +186,17 @@ function defaultStore() {
     export: { format: "svg", scale: 2, folder: "" },
     palette: "", theme: "", layoutDirection: "",
     smartLayout: true, countCrossingsAsErrors: false,
+    nodeNodeSpacing: SPACING_DEFAULTS.nodeNode, nodeEdgeSpacing: SPACING_DEFAULTS.nodeEdge, edgeEdgeSpacing: SPACING_DEFAULTS.edgeEdge,
     panels: {}, recents: [],
   };
+}
+
+// Clamps a spacing to SPACING_MIN..SPACING_MAX (whole units). Anything that is
+// not a finite number, including an empty input, becomes the fallback.
+function spacingValue(value, fallback) {
+  const number = typeof value === "number" ? value : (typeof value === "string" && value.trim() !== "" ? Number(value) : NaN);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(SPACING_MAX, Math.max(SPACING_MIN, Math.round(number)));
 }
 
 function mergeStore(remote) {
@@ -191,6 +218,9 @@ function mergeStore(remote) {
     layoutDirection: r.layoutDirection === "TB" || r.layoutDirection === "LR" ? r.layoutDirection : "",
     smartLayout: r.smartLayout !== false,
     countCrossingsAsErrors: r.countCrossingsAsErrors === true,
+    nodeNodeSpacing: spacingValue(r.nodeNodeSpacing, SPACING_DEFAULTS.nodeNode),
+    nodeEdgeSpacing: spacingValue(r.nodeEdgeSpacing, SPACING_DEFAULTS.nodeEdge),
+    edgeEdgeSpacing: spacingValue(r.edgeEdgeSpacing, SPACING_DEFAULTS.edgeEdge),
     panels: r.panels && typeof r.panels === "object" ? { ...r.panels } : {},
     recents: Array.isArray(r.recents) ? r.recents.filter((item) => item && item.path).slice(0, MAX_RECENTS) : [],
   };
@@ -257,7 +287,13 @@ async function loadStore() {
   if (remote === null || typeof remote !== "object") remote = {};
   S.store = mergeStore(remote);
   migrateLocalStorage(S.store, remote);
-  S.settings = { smartLayout: S.store.smartLayout, countCrossingsAsErrors: S.store.countCrossingsAsErrors };
+  S.settings = {
+    smartLayout: S.store.smartLayout,
+    countCrossingsAsErrors: S.store.countCrossingsAsErrors,
+    nodeNode: S.store.nodeNodeSpacing,
+    nodeEdge: S.store.nodeEdgeSpacing,
+    edgeEdge: S.store.edgeEdgeSpacing,
+  };
 }
 
 const PRESET_COLORS = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#ef4444", "#64748b"];
@@ -266,6 +302,7 @@ const modalStack = [];
 let mdRefreshTimer = null;
 let mdToken = 0;
 let renderQueued = false;
+let viewQueued = false;
 let spacePressed = false;
 let activeTextSnapshot = null;
 let activeTextSnapshotTarget = null;
@@ -300,6 +337,26 @@ function normalizeMeta(meta) {
   return out;
 }
 
+// Per-document layout spacing. Null means the defaults.
+function normalizeLayout(layout) {
+  if (!layout || typeof layout !== "object") return null;
+  const pick = (value, fallback) =>
+    Number.isFinite(Number(value)) && value != null ? Math.min(SPACING_MAX, Math.max(SPACING_MIN, Number(value))) : fallback;
+  const margins = {
+    nodeNode: pick(layout.nodeNode, SPACING_DEFAULTS.nodeNode),
+    nodeEdge: pick(layout.nodeEdge, SPACING_DEFAULTS.nodeEdge),
+    edgeEdge: pick(layout.edgeEdge, SPACING_DEFAULTS.edgeEdge),
+  };
+  return Object.keys(SPACING_DEFAULTS).every((key) => margins[key] === SPACING_DEFAULTS[key]) ? null : margins;
+}
+
+const PORT_SIDES = ["top", "right", "bottom", "left"];
+
+function normalizeSide(value) {
+  const side = value == null ? "" : String(value).trim().toLowerCase();
+  return PORT_SIDES.includes(side) ? side : null;
+}
+
 function normalizeDiagram(d) {
   const out = d && typeof d === "object" ? d : {};
   return {
@@ -308,6 +365,7 @@ function normalizeDiagram(d) {
     kind: String(out.kind || ""),
     description: String(out.description ?? ""),
     meta: normalizeMeta(out.meta),
+    layout: normalizeLayout(out.layout),
     elements: Array.isArray(out.elements)
       ? out.elements.map((el) => ({
           id: String(el.id),
@@ -346,6 +404,9 @@ function normalizeDiagram(d) {
             : [],
           color: rel.color != null && String(rel.color).trim() !== "" ? String(rel.color) : null,
           lineWeight: rel.lineWeight != null && String(rel.lineWeight).trim() !== "" ? String(rel.lineWeight) : null,
+          locked: rel.locked === true,
+          sourceSide: normalizeSide(rel.sourceSide),
+          targetSide: normalizeSide(rel.targetSide),
           props: rel.props && typeof rel.props === "object" ? { ...rel.props } : {},
         }))
       : [],
@@ -356,9 +417,45 @@ function normalizeDiagram(d) {
 // Layout guardrails, lock and warnings
 // ---------------------------------------------------------------------------
 
+// The single selected element. Null for no selection and for a multi-selection.
 function selectedElement() {
-  if (!S.diagram || S.selection.type !== "element") return null;
+  if (!S.diagram || S.selection.type !== "element" || isMultiSelection()) return null;
   return elementById(S.diagram, S.selection.id);
+}
+
+// Ids of the selected elements ({ type: "element", id, ids }: `id` is the
+// primary one, `ids` every selected element). [] when no element is selected.
+function selectedIds() {
+  const sel = S.selection;
+  if (!S.diagram || sel.type !== "element") return [];
+  const ids = sel.ids && sel.ids.length ? sel.ids : [sel.id];
+  return ids.filter((id) => elementById(S.diagram, id));
+}
+
+function isMultiSelection() {
+  return selectedIds().length > 1;
+}
+
+function setElementSelection(ids, primary = ids[ids.length - 1]) {
+  if (!ids.length) { S.selection = { type: "diagram", id: null }; return; }
+  S.selection = { type: "element", id: primary, ids: [...ids] };
+}
+
+// Elements that move together for `ids`: the top-level ones (a selected
+// container carries its selected children) and their unlocked descendants.
+function groupMoveSet(ids) {
+  const parentOf = (id) => elementById(S.diagram, id)?.parent || null;
+  const roots = topLevelIds(ids, parentOf);
+  const moved = new Set();
+  const visit = (id, root) => {
+    if (moved.has(id)) return;
+    const el = elementById(S.diagram, id);
+    if (!el || (!root && el.locked)) return;
+    moved.add(id);
+    for (const child of S.diagram.elements) if (child.parent === id) visit(child.id, false);
+  };
+  for (const id of roots) visit(id, true);
+  return { roots, ids: [...moved] };
 }
 
 function issueKey(issue) {
@@ -371,57 +468,404 @@ function issueKey(issue) {
 // reports node spacing conflicts (see settleGeometryChange).
 
 // Keys of the node spacing conflicts that already involve `ids` (baseline of a move).
-async function conflictKeys(ids) {
-  if (!S.diagram || !smartLayoutOn()) return new Set();
+async function conflictKeys(ids, diagram = S.diagram) {
+  if (!diagram || !smartLayoutOn()) return new Set();
   try {
-    const result = await api.settleMove(S.diagram, ids, false, layoutOptions());
+    const result = await api.settleMove(diagram, ids, false, layoutOptions());
     return new Set(result.conflicts.map(issueKey));
   } catch {
     return new Set();
   }
 }
 
+// Moves wait here until a reply covers them. Only the latest request counts.
+let pendingGestures = [];
+let settleSeq = 0;
+
+function geometryOf(el) {
+  return { x: el.x, y: el.y, width: el.width, height: el.height, parent: el.parent };
+}
+
+// Two moves of the same element are judged together, from the older start.
+function mergeGestures(older, newer) {
+  return {
+    diagram: newer.diagram,
+    ids: new Set([...older.ids, ...newer.ids]),
+    before: new Map([...newer.before, ...older.before]),
+    snapshots: [...older.snapshots, ...newer.snapshots],
+    previous: older.previous,
+    baseline: Promise.all([older.baseline, newer.baseline]).then(([first, second]) => new Set([
+      ...first,
+      ...[...second].filter((key) => !key.split("|")[1].split(",").some((id) => older.ids.has(id))),
+    ])),
+    bypass: newer.bypass,
+    created: [...older.created, ...newer.created],
+  };
+}
+
 // Finishes a move, resize or nudge of `ids`. With smart routing on, the backend
-// re-routes the attached arrows and reports node spacing conflicts; a move that
+// re-routes the attached arrows and reports node spacing conflicts. A move that
 // introduces new conflicts is undone unless `bypass` (Alt) is set.
-async function settleGeometryChange(ids, { baseline, snapshot, bypass }) {
+async function settleGeometryChange(ids, { baseline, snapshot, bypass, created = [] }) {
   const diagram = S.diagram;
   if (!diagram) return;
+  const previous = JSON.parse(snapshot);
+  const before = new Map();
+  for (const id of ids) {
+    const old = elementById(previous, id);
+    if (old) before.set(id, geometryOf(old));
+  }
+  let gesture = { diagram, ids: new Set(ids), before, snapshots: [snapshot], previous, baseline: baseline || new Set(), bypass, created };
+  const apart = [];
+  for (const other of pendingGestures) {
+    if (other.diagram !== diagram) continue;
+    if ([...other.ids].some((id) => gesture.ids.has(id))) gesture = mergeGestures(other, gesture);
+    else apart.push(other);
+  }
+  pendingGestures = [...apart, gesture];
+  await runSettle();
+}
+
+async function runSettle() {
+  const diagram = S.diagram;
+  pendingGestures = pendingGestures.filter((gesture) => gesture.diagram === diagram);
+  if (!diagram || !pendingGestures.length) return;
+  const seq = ++settleSeq;
+  const edits = editSeq;
+  const smart = smartLayoutOn();
+  const ids = [...new Set(pendingGestures.flatMap((gesture) => [...gesture.ids]))].filter((id) => elementById(diagram, id));
+  const lockedBefore = new Set(diagram.relationships.filter((rel) => rel.locked).map((rel) => rel.id));
   let settled = null;
-  if (smartLayoutOn()) {
+  // Without smart routing a locked route still follows its elements.
+  if (smart || lockedBefore.size) {
     try {
-      settled = await api.settleMove(diagram, ids, true, layoutOptions());
+      settled = await api.settleMove(diagram, ids, smart, layoutOptions(), pendingGestures[0].previous);
     } catch (error) {
       toast(String(error), "error");
     }
   }
-  const known = settled ? await baseline : new Set();
-  if (S.diagram !== diagram) return; // replaced meanwhile (undo, open, MCP)
-  if (settled) {
-    const fresh = settled.conflicts.filter((issue) => !known.has(issueKey(issue)));
-    if (fresh.length && !bypass) {
-      S.diagram = normalizeDiagram(JSON.parse(snapshot));
-      if (S.undo[S.undo.length - 1] === snapshot) S.undo.pop();
-      updateUndoButtons();
+  const baselines = await Promise.all(pendingGestures.map((gesture) => gesture.baseline));
+  // An older reply, or a diagram replaced meanwhile (undo, open, MCP).
+  if (seq !== settleSeq || S.diagram !== diagram) return;
+  // A drag in progress settles again when it ends.
+  if (S.interaction && (S.interaction.type === "drag" || S.interaction.type === "resize")) return;
+  if (editSeq !== edits) { await runSettle(); return; } // edited meanwhile: ask again
+
+  if (settled && smart) {
+    const blocked = pendingGestures.filter((gesture, index) => !gesture.bypass && settled.conflicts.some(
+      (issue) => issue.elements.some((id) => gesture.ids.has(id)) && !baselines[index].has(issueKey(issue)),
+    ));
+    if (blocked.length) {
+      for (const gesture of blocked) revertGesture(gesture);
+      pendingGestures = pendingGestures.filter((gesture) => !blocked.includes(gesture));
       ensureValidSelection();
-      renderInspector();
+      markDirty();
+      updateUndoButtons();
+      syncTopbar();
+      refreshElementInspector();
       renderCanvas();
-      toast("Move blocked by the layout guardrails (hold Alt to bypass)", "error");
+      scheduleMdRefresh();
+      const what = blocked.some((gesture) => gesture.created.length) ? "Drop" : "Move";
+      toast(`${what} blocked by the layout guardrails (hold Alt to bypass)`, "error");
+      await runSettle();
       return;
     }
+  }
+  let rerouted = false;
+  if (settled) {
     const routed = new Map(settled.diagram.relationships.map((rel) => [rel.id, rel.waypoints]));
     for (const rel of diagram.relationships) {
+      // Without smart routing only locked routes follow. A route locked after the request stays.
+      if (rel.locked ? !lockedBefore.has(rel.id) : !smart) continue;
       const waypoints = routed.get(rel.id);
-      if (waypoints) rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+      if (!waypoints || JSON.stringify(waypoints) === JSON.stringify(rel.waypoints)) continue;
+      rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+      rerouted = true;
     }
   }
-  markDirty();
-  scheduleMdRefresh();
+  const done = pendingGestures;
+  pendingGestures = [];
+  if (rerouted) {
+    markDirty();
+    scheduleMdRefresh();
+  }
   renderCanvas();
+  announceContainers(done);
 }
 
-function childIdsOf(id) {
-  return S.diagram.elements.filter((child) => child.parent === id).map((child) => child.id);
+// Keeps the arrows inside moved containers in step with `ids`.
+function followInnerArrows(previous, ids, diagram = S.diagram) {
+  const bends = innerWaypoints(diagram.elements, previous, new Set(ids));
+  for (const rel of diagram.relationships) {
+    if (bends.has(rel.id) && !rel.locked) rel.waypoints = bends.get(rel.id);
+  }
+}
+
+// Puts the moved elements (and their parent) back, and takes the move out of
+// the undo history. Edits made while waiting are kept.
+function revertGesture(gesture) {
+  const created = new Set(gesture.created);
+  const restore = (diagram) => {
+    diagram.elements = diagram.elements.filter((el) => !created.has(el.id));
+    diagram.relationships = diagram.relationships.filter((rel) => !created.has(rel.from) && !created.has(rel.to));
+    for (const [id, geometry] of gesture.before) {
+      const el = elementById(diagram, id);
+      if (el) Object.assign(el, geometry);
+    }
+    followInnerArrows(gesture.previous, gesture.ids, diagram);
+    return diagram;
+  };
+  restore(S.diagram);
+  const first = S.undo.indexOf(gesture.snapshots[0]);
+  if (first < 0) return;
+  const own = new Set(gesture.snapshots);
+  const later = S.undo.slice(first).filter((snap) => !own.has(snap))
+    .map((snap) => JSON.stringify(restore(JSON.parse(snap))));
+  S.undo.length = first;
+  S.undo.push(...later);
+}
+
+// Called before history replaces the diagram: the moves still waiting.
+function unsettledGestures() {
+  return pendingGestures.filter((gesture) => gesture.diagram === S.diagram);
+}
+
+// Undo and redo drop a pending settle. If an earlier move is still part of the
+// restored diagram, settle it once so its arrows are routed.
+function settleRestored(waiting) {
+  const diagram = S.diagram;
+  const kept = waiting.filter((gesture) => [...gesture.ids].some((id) => {
+    const now = elementById(diagram, id);
+    const start = elementById(gesture.previous, id);
+    return now && start && JSON.stringify(geometryOf(now)) !== JSON.stringify(geometryOf(start));
+  }));
+  if (!kept.length) return;
+  pendingGestures = [{
+    diagram, ids: new Set(kept.flatMap((gesture) => [...gesture.ids])), before: new Map(), snapshots: [],
+    previous: kept[0].previous, baseline: new Set(), bypass: true, created: [],
+  }];
+  runSettle().catch((error) => toast(String(error), "error"));
+}
+
+// Redraws the element inspector without taking the focus from a field in use.
+function refreshElementInspector() {
+  const active = document.activeElement;
+  if (active && els.propsPanel.contains(active) && active.matches("input, textarea")) {
+    const el = selectedElement();
+    if (el) updateInspectorGeometry(el);
+    return;
+  }
+  renderInspector();
+}
+
+// ---------------------------------------------------------------------------
+// Containment
+// ---------------------------------------------------------------------------
+
+function isBackKind(kind) {
+  return !!S.elementSpecs[kind]?.backLayer;
+}
+
+function elementName(el) {
+  return el.name || S.elementSpecs[el.kind]?.label || el.id;
+}
+
+// Parent each of `roots` gets where it now is. `moving` are all elements in the move.
+function parentsAfterMove(roots, moving, previous) {
+  const travelling = new Set(moving);
+  const result = new Map();
+  for (const id of roots) {
+    const el = elementById(S.diagram, id);
+    const before = previous.get(id);
+    if (el && before) result.set(id, parentAfterMove(S.diagram.elements, el, before, travelling, isBackKind));
+  }
+  return result;
+}
+
+function adoptContainers(roots, moving, snapshot) {
+  const old = JSON.parse(snapshot);
+  const previous = new Map(roots.map((id) => [id, elementById(old, id)]));
+  for (const [id, parent] of parentsAfterMove(roots, moving, previous)) elementById(S.diagram, id).parent = parent;
+}
+
+// What the drag in progress would do to each of its roots if dropped now.
+function dragOutcomes(it) {
+  const moving = new Set(it.ids);
+  const margins = layoutOptions();
+  return it.roots.map((id) => {
+    const el = elementById(S.diagram, id);
+    if (!el) return null;
+    const before = { ...geometryOf(el), ...it.origins.get(id) };
+    const grabbed = subtreeIds(S.diagram.elements, id).has(it.id);
+    return { el, ...dropOutcome(S.diagram.elements, el, before, moving, isBackKind, margins, grabbed ? it.pointer : null) };
+  }).filter(Boolean);
+}
+
+// Ends a drag: parents change, elements placed in a container move inside it,
+// containers grow, then the whole gesture settles as one.
+async function finishDrag(it, bypass) {
+  const diagram = S.diagram;
+  const outcomes = dragOutcomes(it);
+  for (const { el, parent } of outcomes) el.parent = parent;
+  const placed = outcomes.filter((outcome) => outcome.place).map((outcome) => outcome.el);
+  for (const el of placed) {
+    const spot = spotIn(diagram.elements, elementById(diagram, el.parent), el, layoutOptions(), isBackKind);
+    const dx = spot.x - el.x;
+    const dy = spot.y - el.y;
+    const own = subtreeIds(diagram.elements, el.id);
+    for (const item of diagram.elements) {
+      if (own.has(item.id) && it.ids.includes(item.id)) { item.x += dx; item.y += dy; }
+    }
+  }
+  if (placed.length) followInnerArrows(it.previous, it.ids);
+  markDirty();
+  scheduleMdRefresh();
+  renderInspector();
+  renderCanvas();
+  for (const el of placed) {
+    await growContainers(diagram, el.id);
+    if (S.diagram !== diagram) return;
+  }
+  const previous = JSON.parse(it.snapshot);
+  const grown = resizedIds(previous, diagram);
+  if (grown.length) {
+    markDirty();
+    scheduleMdRefresh();
+    renderCanvas();
+  }
+  const ids = [...new Set([...it.ids, ...grown])];
+  // Grown containers are judged by the guardrails like anything moved.
+  const baseline = grown.length ? conflictKeys(ids, previous) : it.baseline;
+  await settleGeometryChange(ids, { baseline, snapshot: it.snapshot, bypass });
+}
+
+// Elements whose size differs from the one in `previous`.
+function resizedIds(previous, diagram) {
+  return diagram.elements.filter((item) => {
+    const was = elementById(previous, item.id);
+    return was && (was.width !== item.width || was.height !== item.height);
+  }).map((item) => item.id);
+}
+
+// One short message when a gesture changed containers.
+function announceContainers(gestures) {
+  const changes = [];
+  for (const gesture of gestures) {
+    for (const [id, before] of gesture.before) {
+      const el = elementById(S.diagram, id);
+      if (el && (el.parent || null) !== (before.parent || null)) changes.push({ el, from: before.parent, to: el.parent });
+    }
+  }
+  if (!changes.length) return;
+  refreshElementInspector();
+  const subject = changes.length === 1 ? `«${elementName(changes[0].el)}»` : `${changes.length} elements`;
+  const host = (id) => {
+    const el = id && elementById(S.diagram, id);
+    return el ? `«${elementName(el)}»` : null;
+  };
+  const into = new Set(changes.map((change) => change.to));
+  const from = new Set(changes.map((change) => change.from));
+  if (into.size === 1 && host(changes[0].to)) toast(`${subject} moved into ${host(changes[0].to)}`, "info");
+  else if (into.size === 1 && from.size === 1 && host(changes[0].from)) toast(`${subject} moved out of ${host(changes[0].from)}`, "info");
+  else toast(`${subject} changed container`, "info");
+}
+
+// Container a palette element dropped at `point` goes into.
+function paletteHost(kind, point) {
+  if (!mayHaveContainer(kind)) return null;
+  const size = S.elementSpecs[kind];
+  if (!size) return null;
+  const margins = layoutOptions();
+  const child = { id: null, x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height };
+  return containerAtPoint(S.diagram.elements, kind, point, isBackKind,
+    (host) => !host.locked || hasRoom(S.diagram.elements, host, child, margins, isBackKind));
+}
+
+// Grows the containers around `childId` where it does not fit. Never shrinks.
+async function growContainers(diagram, childId) {
+  let child = elementById(diagram, childId);
+  const seen = new Set();
+  while (child && child.parent && !seen.has(child.parent)) {
+    const host = elementById(diagram, child.parent);
+    if (!host || host.locked) return;
+    seen.add(host.id);
+    const margins = layoutOptions();
+    if (!insideArea(child, innerArea(host, margins, isBackKind))) {
+      let fitted = null;
+      try {
+        fitted = await api.fitContainer(diagram, host.id, margins);
+      } catch (error) {
+        toast(String(error), "error");
+      }
+      if (S.diagram !== diagram) return;
+      const pad = containerPadding(margins);
+      const header = headerHeight(host.kind, isBackKind);
+      const boxes = [host, { x: child.x - pad, y: child.y - header, width: child.width + 2 * pad, height: child.height + header + pad }];
+      const fit = fitted && fitted.elements.find((el) => el.id === host.id);
+      if (fit) boxes.push(fit);
+      const x = Math.floor(Math.min(...boxes.map((box) => box.x)));
+      const y = Math.floor(Math.min(...boxes.map((box) => box.y)));
+      const right = Math.ceil(Math.max(...boxes.map((box) => box.x + box.width)));
+      const bottom = Math.ceil(Math.max(...boxes.map((box) => box.y + box.height)));
+      Object.assign(host, { x, y, width: right - x, height: bottom - y });
+    }
+    child = host;
+  }
+}
+
+// Inspector choice of a container (null for none), as one undo step.
+async function setContainer(el, hostId) {
+  const diagram = S.diagram;
+  if (!diagram || el.locked || (el.parent || null) === hostId) return;
+  const snapshot = snapshotDiagram();
+  const margins = layoutOptions();
+  // A locked container cannot grow, so it only takes what fits.
+  const chosen = hostId ? elementById(diagram, hostId) : null;
+  if (chosen && chosen.locked && !hasRoom(diagram.elements, chosen, el, margins, isBackKind)) {
+    toast(`«${elementName(chosen)}» is locked and has no room`, "info");
+    renderInspector();
+    return;
+  }
+  const own = subtreeIds(diagram.elements, el.id);
+  const old = el.parent ? elementById(diagram, el.parent) : null;
+  el.parent = hostId;
+  let spot = null;
+  if (hostId) {
+    const host = elementById(diagram, hostId);
+    const area = innerArea(host, margins, isBackKind);
+    if (!insideArea(el, area)) {
+      const siblings = diagram.elements.filter((item) => item.parent === hostId && item.id !== el.id && item.kind !== "port");
+      spot = freeSpot(area, el, siblings, margins.nodeNode);
+    }
+  } else if (old && !isBackKind(old.kind)) {
+    // Out of a solid container, to its right, so it is not left drawn on top of it.
+    let outer = old;
+    for (let i = 0; outer.parent && i < diagram.elements.length; i += 1) outer = elementById(diagram, outer.parent) || outer;
+    const area = { x: outer.x + outer.width + margins.nodeNode, y: el.y, width: el.width, height: 0 };
+    const others = diagram.elements.filter((item) => !own.has(item.id) && !isBackKind(item.kind));
+    spot = freeSpot(area, el, others, margins.nodeNode);
+  }
+  if (spot) {
+    const dx = spot.x - el.x;
+    const dy = spot.y - el.y;
+    for (const item of diagram.elements) {
+      if (own.has(item.id) && (item === el || !item.locked)) { item.x += dx; item.y += dy; }
+    }
+  }
+  pushUndo(snapshot);
+  markDirty();
+  if (hostId) await growContainers(diagram, el.id);
+  if (S.diagram !== diagram) return;
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+  // Containers that grew settle too, so their arrows follow.
+  const start = JSON.parse(snapshot);
+  const ids = diagram.elements.filter((item) => {
+    const was = elementById(start, item.id);
+    return own.has(item.id) || (was && (was.x !== item.x || was.y !== item.y || was.width !== item.width || was.height !== item.height));
+  }).map((item) => item.id);
+  await settleGeometryChange(ids, { baseline: new Set(), snapshot, bypass: true });
 }
 
 function issueDisplay(issue) {
@@ -429,10 +873,30 @@ function issueDisplay(issue) {
     case "node_overlap":
     case "edge_overlap":
       return { dataKind: "overlap", label: "Overlap" };
+    case "node_too_close":
+      return { dataKind: "margin", label: "Too close" };
+    case "edge_near_node":
+      return { dataKind: "margin", label: "Near node" };
+    case "edge_too_close":
+      return { dataKind: "margin", label: "Lines too close" };
+    case "edge_along_band":
+      return { dataKind: "margin", label: "Along title band" };
     case "edge_through_node":
       return { dataKind: "overlap", label: "Through node" };
     case "edge_crossing":
       return { dataKind: "crossing", label: "Crossing" };
+    case "edge_along_border":
+      return { dataKind: "margin", label: "Along border" };
+    case "edge_short_stub":
+      return { dataKind: "margin", label: "Short stub" };
+    case "edge_jog":
+      return { dataKind: "margin", label: "Tiny jog" };
+    case "edge_end_detached":
+      return { dataKind: "overlap", label: "End touches nothing" };
+    case "edge_side_ignored":
+      return { dataKind: "margin", label: "Side not honoured" };
+    case "edge_reenters_container":
+      return { dataKind: "margin", label: "Re-enters container" };
     case "label_overlap":
       return { dataKind: "overlap", label: "Label overlap" };
     case "label_over_node":
@@ -443,6 +907,8 @@ function issueDisplay(issue) {
       return { dataKind: "overlap", label: "Label over title" };
     case "edge_over_text":
       return { dataKind: "overlap", label: "Line over text" };
+    case "label_over_border":
+      return { dataKind: "overlap", label: "Label on container border" };
     case "container_too_small":
       return { dataKind: "overlap", label: "Container too small" };
     case "container_too_loose":
@@ -451,6 +917,8 @@ function issueDisplay(issue) {
       return { dataKind: "margin", label: "Truncated text" };
     case "isolated_element":
       return { dataKind: "isolated", label: "Isolated" };
+    case "design":
+      return { dataKind: "margin", label: "Design advice" };
     default:
       return { dataKind: "margin", label: "Too close" };
   }
@@ -497,10 +965,50 @@ function setWarnings(items, labelAnchors) {
     item.relationships.forEach((id) => relationships.add(id));
   }
   const blocking = items.filter((item) => item.blocking).length;
+  const previous = S.warnings;
+  const sameMarks = previous && sameSet(previous.elements, elements) && sameSet(previous.relationships, relationships);
   S.warnings = { items, elements, relationships, blocking };
   S.labelAnchors = labelAnchors;
   renderWarnings();
+  // Only warning marks and label positions changed: toggle the marks in place
+  // and repaint the label layer, not the whole diagram (a full rebuild repaints
+  // every shadow and costs far more than the change).
+  if (!renderQueued && (sameMarks || applyWarningMarks()) && refreshLabelLayer()) return;
   requestRender();
+}
+
+// Syncs the `is-warning` class of the drawn nodes and edges with S.warnings.
+function applyWarningMarks() {
+  if (!els.canvas || !els.canvas.querySelector(".layer-nodes")) return false;
+  const { elements, relationships } = S.warnings;
+  els.canvas.querySelectorAll(".uml-node[data-el-id]").forEach((node) => {
+    node.classList.toggle("is-warning", elements.has(node.getAttribute("data-el-id")));
+  });
+  els.canvas.querySelectorAll(".layer-edges > .uml-edge[data-rel-id]").forEach((edge) => {
+    edge.classList.toggle("is-warning", relationships.has(edge.getAttribute("data-rel-id")));
+  });
+  return true;
+}
+
+function sameSet(a, b) {
+  if (a.size !== b.size) return false;
+  for (const value of a) if (!b.has(value)) return false;
+  return true;
+}
+
+function refreshLabelLayer() {
+  const layer = els.canvas && els.canvas.querySelector(".layer-labels");
+  const diagram = S.diagram;
+  if (!layer || !diagram) return false;
+  const ctx = {
+    selected: S.selection,
+    defaultLabels: defaultLabelsMap(),
+    sequenceLayout: diagram.kind === "sequence" ? sequenceLayout(diagram) : null,
+    diagram,
+    labelAnchors: S.labelAnchors,
+  };
+  layer.innerHTML = diagram.relationships.map((rel) => relationshipLabelMarkup(rel, diagram, ctx)).join("");
+  return true;
 }
 
 // Recomputes the warnings and the label anchors in the backend after a short
@@ -519,6 +1027,8 @@ async function runAnalysis() {
   const diagram = S.diagram;
   if (!diagram) return;
   const token = ++warningToken;
+  // Route of every edge as sent to the backend, so an anchor is only reused while its route is unchanged.
+  const routeSigs = new Map(diagram.relationships.map((rel) => [rel.id, polylineSignature(relationshipPolyline(rel, diagram))]));
   let analysis;
   try {
     analysis = await api.analyzeLayout(diagram, layoutOptions());
@@ -530,8 +1040,12 @@ async function runAnalysis() {
   }
   lastAnalysisError = "";
   if (token !== warningToken || S.diagram !== diagram) return; // a newer analysis is on its way
-  setWarnings(warningItems(analysis), new Map(Object.entries(analysis.labelAnchors)));
+  const anchors = new Map(Object.entries(analysis.labelAnchors).map(([id, a]) => [id, { ...a, sig: routeSigs.get(id) }]));
+  setWarnings(warningItems(analysis), anchors);
 }
+
+const WARN_PAGE = 40;
+let warnLimit = WARN_PAGE;
 
 function renderWarnings() {
   const { items, blocking } = S.warnings;
@@ -539,11 +1053,17 @@ function renderWarnings() {
   els.warningCount.textContent = String(blocking);
   els.warningCount.classList.toggle("hidden", blocking === 0);
   els.warnCount.textContent = String(items.length);
-  els.warnList.innerHTML = items.map((item, index) => `
+  // A long list (hundreds of crossings on a big diagram) is laid out in pages:
+  // the first layout of all of it costs about a second.
+  if (items.length <= WARN_PAGE) warnLimit = WARN_PAGE;
+  const shown = items.slice(0, warnLimit);
+  els.warnList.innerHTML = shown.map((item, index) => `
     <li class="warn-item" data-kind="${item.dataKind}" data-warn-index="${index}" tabindex="0" title="${esc(item.message)}">
       <span class="warn-kind">${esc(item.label || WARNING_LABELS[item.dataKind] || item.dataKind)}</span>
       <span class="warn-msg">${esc(item.message)}</span>
-    </li>`).join("");
+    </li>`).join("") + (items.length > shown.length
+    ? `<li class="warn-more"><button type="button" class="btn btn-small btn-ghost" data-warn-more>Show ${Math.min(WARN_PAGE, items.length - shown.length)} more (${items.length - shown.length} hidden)</button></li>`
+    : "");
   let empty = els.layoutWarnings.querySelector(".warn-empty");
   if (items.length === 0 && !empty) {
     empty = document.createElement("p");
@@ -562,37 +1082,210 @@ function setWarningsOpen(open) {
 
 function selectWarningTarget(item) {
   const elementId = item.elements.find((id) => elementById(S.diagram, id));
-  if (elementId) { selectElement(elementId); return; }
-  const relId = item.relationships.find((id) => S.diagram.relationships.some((rel) => rel.id === id));
-  if (relId) selectRelationship(relId);
+  if (elementId) { selectElement(elementId); revealWorldBox(elementBox(elementById(S.diagram, elementId))); return; }
+  const rel = item.relationships.map((id) => S.diagram.relationships.find((r) => r.id === id)).find(Boolean);
+  if (rel) { selectRelationship(rel.id); revealWorldBox(pointsBox(relationshipPolyline(rel, S.diagram))); }
+}
+
+function elementBox(el) {
+  return { x: el.x, y: el.y, width: el.width, height: el.height };
+}
+
+function pointsBox(points) {
+  if (!points || !points.length) return null;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+// Brings a box of the diagram into view: nothing when it is already visible,
+// a pan when it fits at the current zoom, a zoom-out (to fit) otherwise.
+function revealWorldBox(box) {
+  if (!box) return;
+  const { w, h } = canvasSize();
+  const pad = 48;
+  let zoom = S.view.zoom;
+  const visible = box.x >= S.view.x + pad / zoom && box.y >= S.view.y + pad / zoom
+    && box.x + box.width <= S.view.x + (w - pad) / zoom && box.y + box.height <= S.view.y + (h - pad) / zoom;
+  if (visible) return;
+  const fits = Math.min((w - pad * 2) / Math.max(box.width, 1), (h - pad * 2) / Math.max(box.height, 1));
+  if (fits < zoom) zoom = clamp(fits, 0.2, zoom);
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
+  S.view = { zoom, x: cx - w / (2 * zoom), y: cy - h / (2 * zoom) };
+  renderCanvas();
 }
 
 function updateLockButton() {
+  if (isMultiSelection()) {
+    const group = selectedIds().map((id) => elementById(S.diagram, id));
+    const allLocked = group.every((el) => el.locked);
+    els.btnLock.disabled = false;
+    els.btnLock.setAttribute("aria-pressed", allLocked ? "true" : "false");
+    els.btnLock.title = allLocked ? "Unlock the selected elements" : "Lock the selected elements";
+    els.btnLock.innerHTML = icon(allLocked ? "lock" : "unlock", 18);
+    return;
+  }
   const el = selectedElement();
-  const locked = !!(el && el.locked);
-  els.btnLock.disabled = !el;
+  const rel = el ? null : selectedRelationship();
+  const target = el || (rel && isRoutableRelationship(rel) ? rel : null);
+  const locked = !!(target && target.locked);
+  const what = rel ? "route" : "element";
+  els.btnLock.disabled = !target;
   els.btnLock.setAttribute("aria-pressed", locked ? "true" : "false");
-  els.btnLock.title = locked ? "Unlock the selected element" : "Lock the selected element";
+  els.btnLock.title = locked ? `Unlock the selected ${what}` : `Lock the selected ${what}`;
   els.btnLock.innerHTML = icon(locked ? "lock" : "unlock", 18);
 }
 
 function toggleLockSelected() {
+  if (isMultiSelection()) {
+    const group = selectedIds().map((id) => elementById(S.diagram, id));
+    const lock = group.some((el) => !el.locked);
+    pushUndo();
+    for (const el of group) el.locked = lock;
+    markDirty();
+    renderInspector();
+    renderCanvas();
+    scheduleMdRefresh();
+    return;
+  }
   const el = selectedElement();
-  if (!el) {
-    toast("Select an element to lock or unlock it", "info");
+  const rel = el ? null : selectedRelationship();
+  const target = el || (rel && isRoutableRelationship(rel) ? rel : null);
+  if (!target) {
+    toast("Select an element or an arrow to lock or unlock it", "info");
+    return;
+  }
+  if (target === rel) {
+    setRouteLocked(rel, !(rel.locked || pendingLocks.has(rel.id)));
     return;
   }
   pushUndo();
-  el.locked = !el.locked;
+  target.locked = !target.locked;
   markDirty();
   renderInspector();
   renderCanvas();
   scheduleMdRefresh();
 }
 
+// Arrows waiting for a route before they are locked.
+const pendingLocks = new Set();
+
+// Locking keeps the stored route, so an arrow without one is routed first.
+async function setRouteLocked(rel, locked) {
+  const diagram = S.diagram;
+  if (!locked) pendingLocks.delete(rel.id);
+  let points = null;
+  if (locked && !rel.waypoints.length && isRoutableRelationship(rel)) {
+    if (pendingLocks.has(rel.id)) return;
+    pendingLocks.add(rel.id);
+    routeSeq.set(rel.id, (routeSeq.get(rel.id) || 0) + 1); // older route replies are dropped
+    let edits;
+    do {
+      edits = editSeq;
+      points = await requestRoute(rel);
+      if (S.diagram !== diagram || !diagram.relationships.includes(rel) || !pendingLocks.has(rel.id)) {
+        pendingLocks.delete(rel.id);
+        return;
+      }
+    } while (points && editSeq !== edits);
+    pendingLocks.delete(rel.id);
+  }
+  if (rel.locked === locked) return;
+  pushUndo();
+  if (points && points.length && !rel.waypoints.length) rel.waypoints = points;
+  rel.locked = locked;
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+// Routes every unlocked arrow again around the current element positions:
+// one undo step, element geometry untouched.
+async function rerouteAllArrows() {
+  if (!S.diagram) return;
+  if (!S.diagram.relationships.length) {
+    toast("There are no arrows to re-route", "info");
+    return;
+  }
+  if (!runtime.isTauri) {
+    toast("Re-routing needs the desktop app, the browser preview keeps routes as given", "info");
+    return;
+  }
+  const diagram = S.diagram;
+  const seq = editSeq;
+  const snapshot = snapshotDiagram();
+  const ids = diagram.elements.map((el) => el.id);
+  let settled;
+  try {
+    settled = await api.settleMove(diagram, ids, true, layoutOptions(), JSON.parse(snapshot));
+  } catch (error) {
+    toast(String(error), "error");
+    return;
+  }
+  if (S.diagram !== diagram || editSeq !== seq) {
+    toast("The diagram changed while re-routing: run Re-route again", "info");
+    return;
+  }
+  pushUndo(snapshot);
+  const routed = new Map(settled.diagram.relationships.map((rel) => [rel.id, rel.waypoints]));
+  for (const rel of diagram.relationships) {
+    const waypoints = routed.get(rel.id);
+    if (waypoints && !rel.locked) rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+  }
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+  toast("Arrows re-routed", "success");
+}
+
+// Resizes container `id` to its content (children stay in place) as one undo step.
+async function fitContainerToContent(id) {
+  const diagram = S.diagram;
+  const el = diagram && elementById(diagram, id);
+  if (!el) return;
+  if (el.locked) {
+    toast("The container is locked: unlock it to fit it", "info");
+    return;
+  }
+  const seq = editSeq;
+  let fitted;
+  try {
+    fitted = await api.fitContainer(diagram, id, layoutOptions());
+  } catch (error) {
+    toast(String(error), "error");
+    return;
+  }
+  if (S.diagram !== diagram || editSeq !== seq) return; // edited meanwhile: drop the stale fit
+  if (!fitted) {
+    toast("Nothing to fit: the container has no content or fitting is unavailable here", "info");
+    return;
+  }
+  const snapshot = snapshotDiagram();
+  const next = normalizeDiagram(fitted);
+  const box = elementById(next, id);
+  pushUndo(snapshot);
+  Object.assign(el, { x: box.x, y: box.y, width: box.width, height: box.height });
+  const routed = new Map(next.relationships.map((rel) => [rel.id, rel.waypoints]));
+  for (const rel of diagram.relationships) {
+    const waypoints = routed.get(rel.id);
+    if (waypoints && !rel.locked) rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+  }
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+  toast("Container fitted to its content", "success");
+}
+
 async function runAutoLayout() {
   if (!S.diagram) return;
   const before = S.diagram;
+  const seq = editSeq;
   const direction = els.layoutDirection.value === "TB" ? "top-to-bottom" : "left-to-right";
   let result;
   try {
@@ -601,7 +1294,7 @@ async function runAutoLayout() {
     toast(String(error), "error");
     return;
   }
-  if (S.diagram !== before) {
+  if (S.diagram !== before || editSeq !== seq) {
     toast("The diagram changed during layout: run Auto layout again", "error");
     return;
   }
@@ -623,8 +1316,7 @@ async function runAutoLayout() {
   markDirty();
   renderPalette();
   renderInspector();
-  renderCanvas();
-  fitView();
+  fitView(); // renders the new layout once
   scheduleMdRefresh();
   const issues = result.report.issues.filter((issue) => issue.kind !== "isolated_element").length;
   if (!result.changed) {
@@ -758,6 +1450,8 @@ function updateStatus() {
   els.statusPath.textContent = S.filePath || "Not saved";
   const hint = S.connectMode
     ? "Connecting…"
+    : isMultiSelection()
+      ? "Drag to move the group · arrows nudge · Shift+click toggles · Shift+drag on empty canvas selects an area"
     : S.selection.type === "element"
       ? "Drag to move · handles to resize · circles to connect"
       : S.selection.type === "relationship"
@@ -806,21 +1500,34 @@ function loadSettings() {
 function saveSettings() {
   S.store.smartLayout = !!S.settings.smartLayout;
   S.store.countCrossingsAsErrors = !!S.settings.countCrossingsAsErrors;
+  S.store.nodeNodeSpacing = spacingValue(S.settings.nodeNode, SPACING_DEFAULTS.nodeNode);
+  S.store.nodeEdgeSpacing = spacingValue(S.settings.nodeEdge, SPACING_DEFAULTS.nodeEdge);
+  S.store.edgeEdgeSpacing = spacingValue(S.settings.edgeEdge, SPACING_DEFAULTS.edgeEdge);
   persistStore();
 }
 
 function syncSettingsControls() {
   els.settingSmart.checked = S.settings.smartLayout;
   els.settingCrossings.checked = S.settings.countCrossingsAsErrors;
+  els.settingNodeNode.value = S.settings.nodeNode;
+  els.settingNodeEdge.value = S.settings.nodeEdge;
+  els.settingEdgeEdge.value = S.settings.edgeEdge;
 }
 
 function smartLayoutOn() {
   return !!S.settings.smartLayout;
 }
 
-// Spacing margins use the backend defaults; only the crossing rule is a setting.
+// Options sent with every layout, routing and analysis call: the margins of
+// the current document (the defaults when it stores none).
 function layoutOptions() {
-  return { countCrossingsAsErrors: !!S.settings.countCrossingsAsErrors };
+  const margins = (S.diagram && S.diagram.layout) || SPACING_DEFAULTS;
+  return {
+    nodeNode: margins.nodeNode,
+    nodeEdge: margins.nodeEdge,
+    edgeEdge: margins.edgeEdge,
+    countCrossingsAsErrors: !!S.settings.countCrossingsAsErrors,
+  };
 }
 
 function rememberPanel(name, open) {
@@ -845,9 +1552,21 @@ function setSettingsPanelOpen(open) {
 }
 
 function onSettingChange(key, value) {
-  S.settings = { ...S.settings, [key]: value };
+  onSettingsPatch({ [key]: value });
+}
+
+// Applies one or more settings at once, then re-runs the layout analysis.
+function onSettingsPatch(patch) {
+  S.settings = { ...S.settings, ...patch };
   saveSettings();
   refreshWarnings();
+}
+
+// Reads one spacing input back into the settings (clamped, or the default when invalid).
+function onSpacingInput(key, input, fallback) {
+  const value = spacingValue(input.value, fallback);
+  input.value = value;
+  onSettingChange(key, value);
 }
 
 // Asks the backend for the route of one relationship, optionally bent through
@@ -864,12 +1583,26 @@ async function requestRoute(rel, hint = null) {
   }
 }
 
-// Routes a relationship in the background and applies the result unless the
-// diagram was replaced (undo, open) or the relationship removed meanwhile.
+// Latest route request of every relationship (id -> number).
+const routeSeq = new Map();
+
+// Routes a relationship in the background. Older replies are dropped, and after
+// other edits it asks again, so the route fits the diagram as it now is.
 async function routeInBackground(rel, hint = null) {
   const diagram = S.diagram;
-  const points = await requestRoute(rel, hint);
-  if (!points || S.diagram !== diagram || !diagram.relationships.includes(rel)) return;
+  const seq = (routeSeq.get(rel.id) || 0) + 1;
+  routeSeq.set(rel.id, seq);
+  await null; // the caller finishes its own edit first
+  const stale = () => S.diagram !== diagram || routeSeq.get(rel.id) !== seq
+    || !diagram.relationships.includes(rel) || rel.locked;
+  let points;
+  let edits;
+  do {
+    if (stale()) return;
+    edits = editSeq;
+    points = await requestRoute(rel, hint);
+    if (!points || stale()) return;
+  } while (editSeq !== edits);
   rel.waypoints = points;
   markDirty();
   renderInspector();
@@ -935,6 +1668,7 @@ function welcomeCardIcon(kind) {
     "interaction-overview": "diagram", timing: "waveform",
     "c4-context": "square", "c4-container": "square", "c4-component": "hexagon",
     "c4-code": "rows", dag: "branch", dfd: "arrow", graph: "grid",
+    "ai-architecture": "sparkles",
   };
   return map[kind] || "diagram";
 }
@@ -1110,6 +1844,7 @@ function loadIntoEditor({ diagram, markdown, path = null, dirty = false, modifie
   syncTopbar();
   renderPalette();
   renderInspector();
+  els.propsPanel.scrollTop = 0; // a different document starts at the top
   updateConnectBanner();
   updateDirtyUI();
   updateUndoButtons();
@@ -1174,6 +1909,9 @@ async function openNew(kind, { example = false } = {}) {
       markdown = result.markdown;
     } else {
       diagram = await api.newDiagram(kind, null);
+      // The app settings are the starting spacing of a new document.
+      const start = { nodeNode: S.settings.nodeNode, nodeEdge: S.settings.nodeEdge, edgeEdge: S.settings.edgeEdge };
+      if (Object.keys(SPACING_DEFAULTS).some((key) => start[key] !== SPACING_DEFAULTS[key])) diagram.layout = start;
       markdown = await api.encodeMarkdown(diagram);
     }
     loadIntoEditor({ diagram, markdown, path, dirty: false });
@@ -1319,7 +2057,36 @@ async function openImported(modal, diagram) {
   }
 }
 
-async function saveFileFlow(forceDialog = false) {
+let saveRun = null;
+let saveAgain = null;
+let savedSeq = -1;
+
+// One save at a time. A request made while one runs is served afterwards, if
+// there are newer edits or it asked for a new file.
+function saveFileFlow(forceDialog = false) {
+  if (saveRun) {
+    saveAgain = { forceDialog: forceDialog || !!saveAgain?.forceDialog };
+    return saveRun;
+  }
+  saveRun = (async () => {
+    let request = { forceDialog };
+    let ok = false;
+    try {
+      do {
+        saveAgain = null;
+        ok = await saveOnce(request.forceDialog);
+        request = saveAgain;
+      } while (ok && request && (request.forceDialog || editSeq !== savedSeq));
+    } finally {
+      saveRun = null;
+      saveAgain = null;
+    }
+    return ok;
+  })();
+  return saveRun;
+}
+
+async function saveOnce(forceDialog) {
   if (!S.diagram) return false;
   const error = validateDiagramForSave(S.diagram);
   if (error) {
@@ -1340,6 +2107,7 @@ async function saveFileFlow(forceDialog = false) {
   const seqBeforeSave = editSeq;
   try {
     const saved = await api.saveDocument(path, S.diagram);
+    savedSeq = seqBeforeSave;
     S.filePath = saved.path;
     S.lastMarkdown = saved.markdown;
     if (editSeq === seqBeforeSave) S.dirty = false;
@@ -1397,7 +2165,7 @@ function openNewModal() {
       <div class="modal-head">
         <div>
           <h2 id="new-title">New diagram</h2>
-          <p>Choose one of the 21 diagram types (UML 2.5, C4, DAG, DFD and graphs): you can add elements from the palette.</p>
+          <p>Choose one of the 22 diagram types (UML 2.5, C4, DAG, DFD, graphs and AI architecture): you can add elements from the palette.</p>
         </div>
         <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
       </div>
@@ -1417,18 +2185,6 @@ function openNewModal() {
 // Canvas rendering
 // ---------------------------------------------------------------------------
 
-const SVG_DEFS = `<defs>
-  <filter id="el-shadow" x="-20%" y="-20%" width="140%" height="150%">
-    <feDropShadow dx="0" dy="2" stdDeviation="2.1" flood-color="#0f172a" flood-opacity="0.13"/>
-  </filter>
-  <filter id="el-shadow-lift" x="-25%" y="-25%" width="150%" height="160%">
-    <feDropShadow dx="0" dy="7" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.22"/>
-  </filter>
-  <filter id="el-shadow-soft" x="-25%" y="-25%" width="150%" height="160%">
-    <feDropShadow dx="0" dy="1" stdDeviation="1.3" flood-color="#0f172a" flood-opacity="0.1"/>
-  </filter>
-</defs>`;
-
 function canvasSize() {
   const rect = els.canvasWrap.getBoundingClientRect();
   return { w: Math.max(1, rect.width), h: Math.max(1, rect.height) };
@@ -1447,8 +2203,41 @@ function requestRender() {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
+    viewQueued = false;
     renderCanvas();
   });
+}
+
+// Zoom and pan only move the viewport: the diagram markup is untouched, so
+// only the viewBox, the background grid and the zoom-dependent overlay (handles,
+// selection outlines) are refreshed, once per frame.
+function requestViewUpdate() {
+  if (viewQueued || renderQueued) return;
+  viewQueued = true;
+  requestAnimationFrame(() => {
+    if (!viewQueued) return;
+    viewQueued = false;
+    applyView();
+    const overlay = els.canvas && els.canvas.querySelector(".layer-overlay");
+    if (overlay && S.diagram) overlay.innerHTML = selectionOverlayMarkup();
+  });
+}
+
+const FAR_ZOOM = 0.4;
+const LARGE_DIAGRAM = 100;
+
+function applyView() {
+  const { w, h } = canvasSize();
+  const zoom = S.view.zoom;
+  els.canvas.setAttribute("viewBox", `${S.view.x} ${S.view.y} ${w / zoom} ${h / zoom}`);
+  // Seen from far away, member lines are a few pixels high and are most of
+  // the repaint cost of a large diagram: they are left out until zooming in.
+  els.canvas.classList.toggle("is-far", zoom < FAR_ZOOM && (S.diagram?.elements.length ?? 0) > LARGE_DIAGRAM);
+  // Hollow arrowheads keep a proportional outline from afar, or they fill up.
+  els.canvas.classList.toggle("is-small", zoom < FAR_ZOOM);
+  els.canvasWrap.style.backgroundSize = `${22 * zoom}px ${22 * zoom}px`;
+  els.canvasWrap.style.backgroundPosition = `${-S.view.x * zoom}px ${-S.view.y * zoom}px`;
+  updateZoomLabel();
 }
 
 function defaultLabelsMap() {
@@ -1465,15 +2254,10 @@ function updateZoomLabel() {
 
 function renderCanvas() {
   if (!els.canvas) return;
-  const { w, h } = canvasSize();
-  const zoom = S.view.zoom;
-  els.canvas.setAttribute("viewBox", `${S.view.x} ${S.view.y} ${w / zoom} ${h / zoom}`);
-  els.canvasWrap.style.backgroundSize = `${22 * zoom}px ${22 * zoom}px`;
-  els.canvasWrap.style.backgroundPosition = `${-S.view.x * zoom}px ${-S.view.y * zoom}px`;
-  updateZoomLabel();
+  applyView();
   const diagram = S.diagram;
   if (!diagram) {
-    els.canvas.innerHTML = SVG_DEFS;
+    els.canvas.innerHTML = "";
     return;
   }
   const seqLayout = diagram.kind === "sequence" ? sequenceLayout(diagram) : null;
@@ -1483,18 +2267,27 @@ function renderCanvas() {
     sequenceLayout: seqLayout,
     diagram,
   };
-  const back = diagram.elements
+  const backAll = diagram.elements
     .filter((el) => BACK_LAYER_KINDS.has(el.kind) || isLifeline(el))
     .sort((a, b) => (b.width * b.height) - (a.width * a.height));
+  // A background shape inside a drawn container (e.g. a state region in a
+  // composite state) is painted after the containers, or their fill hides it.
+  const insideContainer = (el) => {
+    const parent = el.parent && diagram.elements.find((other) => other.id === el.parent);
+    return Boolean(parent) && !BACK_LAYER_KINDS.has(parent.kind) && !isLifeline(parent);
+  };
+  const back = backAll.filter((el) => !insideContainer(el));
+  const backInside = backAll.filter(insideContainer);
   // Containers (elements holding children) sit under the edges, outer first,
   // so their opaque fill never hides routes drawn inside them.
   const parentIds = new Set(diagram.elements.map((el) => el.parent).filter(Boolean));
+  const byId = new Map(diagram.elements.map((el) => [el.id, el]));
   const depthOf = (el) => {
     let depth = 0;
     let parent = el.parent;
     while (parent && depth <= diagram.elements.length) {
       depth += 1;
-      parent = diagram.elements.find((other) => other.id === parent)?.parent;
+      parent = byId.get(parent)?.parent;
     }
     return depth;
   };
@@ -1503,19 +2296,49 @@ function renderCanvas() {
     .map((el, index) => ({ el, index, depth: depthOf(el) }))
     .sort((a, b) => a.depth - b.depth || a.index - b.index)
     .map((entry) => entry.el);
-  const leaves = front.filter((el) => !parentIds.has(el.id));
+  const leaves = front.filter((el) => !parentIds.has(el.id) && el.kind !== "activation");
+  // Activation bars go under the messages, so no arrowhead is hidden by one.
+  const bars = front.filter((el) => !parentIds.has(el.id) && el.kind === "activation");
   const labelAnchors = S.labelAnchors;
   const edgeCtx = { ...ctx, skipLabels: true, labelAnchors };
-  let markup = SVG_DEFS;
+  let markup = "";
   markup += `<g class="layer-back">${back.map((el) => decorateNodeMarkup(el, elementBackMarkup(el, ctx))).join("")}</g>`;
   markup += `<g class="layer-containers">${containers.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
+  if (backInside.length) markup += `<g class="layer-back-inner">${backInside.map((el) => decorateNodeMarkup(el, elementBackMarkup(el, ctx))).join("")}</g>`;
+  markup += `<g class="layer-bars">${bars.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
   markup += `<g class="layer-edges">${diagram.relationships.map((rel) => decorateEdgeMarkup(rel, relationshipMarkup(rel, diagram, edgeCtx))).join("")}</g>`;
   markup += `<g class="layer-nodes">${leaves.map((el) => decorateNodeMarkup(el, elementFrontMarkup(el, ctx))).join("")}</g>`;
   markup += `<g class="layer-labels">${diagram.relationships.map((rel) => relationshipLabelMarkup(rel, diagram, { ...ctx, labelAnchors })).join("")}</g>`;
   markup += `<g class="layer-marks">${lockBadgesMarkup()}</g>`;
-  markup += selectionOverlayMarkup();
-  els.canvas.innerHTML = markup;
+  markup += `<g class="layer-overlay">${selectionOverlayMarkup()}</g>`;
+  patchCanvas(markup);
   els.emptyHint.classList.toggle("hidden", diagram.elements.length > 0);
+}
+
+// Replaces only the nodes that differ, so the browser does not lay out the
+// whole diagram again for one change.
+function patchCanvas(markup) {
+  const next = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  next.innerHTML = markup;
+  const layers = [...els.canvas.children];
+  const fresh = [...next.children];
+  const same = layers.length === fresh.length
+    && layers.every((layer, i) => layer.getAttribute("class") === fresh[i].getAttribute("class"));
+  if (!same) {
+    els.canvas.replaceChildren(...fresh);
+    return;
+  }
+  fresh.forEach((layer, i) => {
+    const old = [...layers[i].children];
+    const items = [...layer.children];
+    if (old.length !== items.length) {
+      layers[i].replaceChildren(...items);
+      return;
+    }
+    items.forEach((item, j) => {
+      if (!old[j].isEqualNode(item)) old[j].replaceWith(item);
+    });
+  });
 }
 
 // Adds lock / warning state classes to the root node or edge group of a markup fragment.
@@ -1558,7 +2381,21 @@ function selectionOverlayMarkup() {
   const zoom = S.view.zoom;
   let out = "";
   const sel = S.selection;
-  if (sel.type === "element" && S.diagram) {
+  if (sel.type === "element" && S.diagram && isMultiSelection()) {
+    const p = 4 / zoom;
+    const rects = [];
+    for (const id of selectedIds()) {
+      const r = selectionRect(elementById(S.diagram, id));
+      rects.push({ x: r.x, y: r.y, width: r.w, height: r.h });
+      out += `<rect class="sel-outline${id === sel.id ? "" : " secondary"}" x="${r.x - p}" y="${r.y - p}" width="${r.w + 2 * p}" height="${r.h + 2 * p}" rx="8"/>`;
+    }
+    const x1 = Math.min(...rects.map((r) => r.x));
+    const y1 = Math.min(...rects.map((r) => r.y));
+    const x2 = Math.max(...rects.map((r) => r.x + r.width));
+    const y2 = Math.max(...rects.map((r) => r.y + r.height));
+    const g = 10 / zoom;
+    out += `<rect class="sel-outline sel-group" x="${x1 - g}" y="${y1 - g}" width="${x2 - x1 + 2 * g}" height="${y2 - y1 + 2 * g}" rx="10"/>`;
+  } else if (sel.type === "element" && S.diagram) {
     const el = elementById(S.diagram, sel.id);
     if (el) {
       const r = selectionRect(el);
@@ -1585,7 +2422,17 @@ function selectionOverlayMarkup() {
       }
     }
   }
+  for (const id of S.dropTargets) {
+    const host = elementById(S.diagram, id);
+    if (!host) continue;
+    const r = selectionRect(host);
+    out += `<rect class="drop-target" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="10"/>`;
+  }
   if (sel.type === "relationship") out += waypointHandlesMarkup();
+  if (S.marquee) {
+    const m = S.marquee;
+    out += `<rect class="marquee" x="${m.x}" y="${m.y}" width="${m.w}" height="${m.h}"/>`;
+  }
   if (S.connectMode) {
     const src = S.connectMode.sourceId ? elementById(S.diagram, S.connectMode.sourceId) : null;
     if (src) {
@@ -1700,7 +2547,7 @@ function zoomAt(clientX, clientY, factor) {
   S.view.zoom = zoom;
   S.view.x = before.x - (clientX - rect.left) / zoom;
   S.view.y = before.y - (clientY - rect.top) / zoom;
-  renderCanvas();
+  requestViewUpdate();
 }
 
 function zoomBy(factor) {
@@ -1708,19 +2555,23 @@ function zoomBy(factor) {
   zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
 }
 
-function zoomTo100() {
-  const rect = els.canvasWrap.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  zoomAt(cx, cy, 1 / S.view.zoom);
-}
-
 // ---------------------------------------------------------------------------
 // Selection & diagram mutations
 // ---------------------------------------------------------------------------
 
 function selectElement(id) {
-  S.selection = { type: "element", id };
+  S.selection = { type: "element", id, ids: [id] };
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+}
+
+// Ctrl+A: every top-level element (containers carry their children).
+function selectAllElements() {
+  if (!S.diagram || S.connectMode) return;
+  const ids = S.diagram.elements.filter((el) => !el.parent).map((el) => el.id);
+  if (!ids.length) return;
+  setElementSelection(ids);
   renderInspector();
   updateStatus();
   renderCanvas();
@@ -1803,6 +2654,15 @@ async function addElement(kind, drop = null, { bypassGuard = false } = {}) {
       y = bottom + 34;
     }
   }
+  // Dropped onto a container: the new element belongs to it, placed inside.
+  const host = drop ? paletteHost(kind, drop) : null;
+  if (host) {
+    parent = host.id;
+    if (!bypassGuard) {
+      const child = { id: null, x, y, width: es.width, height: es.height };
+      ({ x, y } = spotIn(S.diagram.elements, host, child, layoutOptions(), isBackKind));
+    }
+  }
   // Free placement: new nodes never land on top of existing ones (Alt bypasses).
   // The backend keeps background layers and ports where they were dropped.
   const autoPlace = !bypassGuard && !parent
@@ -1819,7 +2679,9 @@ async function addElement(kind, drop = null, { bypassGuard = false } = {}) {
     }
     if (!S.diagram) return null;
   }
-  pushUndo();
+  const diagram = S.diagram;
+  const snapshot = snapshotDiagram();
+  pushUndo(snapshot);
   const existing = new Set(S.diagram.elements.map((el) => el.id));
   const id = uniqueId(kind, existing);
   const el = {
@@ -1835,6 +2697,26 @@ async function addElement(kind, drop = null, { bypassGuard = false } = {}) {
   updateStatus();
   renderCanvas();
   scheduleMdRefresh();
+  if (host) {
+    if (!bypassGuard) {
+      await growContainers(diagram, el.id);
+      if (S.diagram !== diagram) return el;
+      const previous = JSON.parse(snapshot);
+      const grown = resizedIds(previous, diagram);
+      if (grown.length) {
+        renderCanvas();
+        scheduleMdRefresh();
+        const ids = [el.id, ...grown];
+        await settleGeometryChange(ids, {
+          baseline: conflictKeys(ids, previous), snapshot, bypass: false, created: [el.id],
+        });
+      }
+    }
+    // A blocked drop takes the element back out, so it is only announced when it stayed.
+    if (S.diagram === diagram && diagram.elements.includes(el)) {
+      toast(`«${elementName(el)}» added to «${elementName(host)}»`, "info");
+    }
+  }
   return el;
 }
 
@@ -1863,7 +2745,7 @@ function createRelationship(kind, fromId, toId) {
   const rel = {
     id, kind, from: fromId, to: toId,
     label: null, sourceMultiplicity: null, targetMultiplicity: null,
-    stereotype: null, order, waypoints: [], props: {},
+    stereotype: null, order, waypoints: [], locked: false, sourceSide: null, targetSide: null, props: {},
   };
   S.diagram.relationships.push(rel);
   if (smartLayoutOn()) routeInBackground(rel);
@@ -1884,12 +2766,13 @@ function deleteSelected() {
   if (!S.diagram) return;
   const sel = S.selection;
   if (sel.type === "element") {
-    const el = elementById(S.diagram, sel.id);
-    if (!el) return;
-    const removeIds = new Set([sel.id]);
-    if (el.kind === "timing_lifeline") {
+    const picked = selectedIds();
+    if (!picked.length) return;
+    const removeIds = new Set(picked);
+    for (const id of picked) {
+      if (elementById(S.diagram, id).kind !== "timing_lifeline") continue;
       for (const item of S.diagram.elements) {
-        if (item.kind === "timing_state" && item.parent === sel.id) removeIds.add(item.id);
+        if (item.kind === "timing_state" && item.parent === id) removeIds.add(item.id);
       }
     }
     pushUndo();
@@ -1915,23 +2798,54 @@ function deleteSelected() {
 
 function duplicateSelected() {
   if (!S.diagram || S.selection.type !== "element") return;
-  const el = elementById(S.diagram, S.selection.id);
-  if (!el) return;
+  const picked = selectedIds();
+  if (!picked.length) return;
   pushUndo();
   const existing = new Set(S.diagram.elements.map((item) => item.id));
-  const id = uniqueId(el.kind, existing);
-  const clone = JSON.parse(JSON.stringify(el));
-  clone.id = id;
-  clone.locked = false;
-  clone.x = Math.round(el.x + 26);
-  clone.y = Math.round(el.y + 26);
-  clone.parent = el.parent && el.parent !== el.id ? el.parent : null;
-  if (clone.kind === "timing_state" && clone.parent) {
-    const lane = S.diagram.elements.find((item) => item.id === clone.parent && item.kind === "timing_lifeline");
-    if (lane) placeTimingStateInLane(clone, lane, clone.x);
+  const idMap = new Map();
+  const clones = [];
+  const sources = new Map();
+  for (const sourceId of picked) {
+    const el = elementById(S.diagram, sourceId);
+    const id = uniqueId(el.kind, existing);
+    existing.add(id);
+    idMap.set(sourceId, id);
+    const clone = JSON.parse(JSON.stringify(el));
+    clone.id = id;
+    clone.locked = false;
+    clone.x = Math.round(el.x + 26);
+    clone.y = Math.round(el.y + 26);
+    clones.push(clone);
+    sources.set(clone.id, el);
   }
-  S.diagram.elements.push(clone);
-  S.selection = { type: "element", id };
+  for (const clone of clones) {
+    const source = sources.get(clone.id);
+    // A duplicated container adopts the duplicates of its selected children.
+    clone.parent = idMap.get(source.parent) || (source.parent && source.parent !== source.id ? source.parent : null);
+    if (clone.kind === "timing_state" && clone.parent && !idMap.has(source.parent)) {
+      const lane = S.diagram.elements.find((item) => item.id === clone.parent && item.kind === "timing_lifeline");
+      if (lane) placeTimingStateInLane(clone, lane, clone.x);
+    }
+    S.diagram.elements.push(clone);
+  }
+  if (picked.length > 1) {
+    // Relationships between duplicated elements follow their copies.
+    const relIds = new Set(S.diagram.relationships.map((rel) => rel.id));
+    let order = S.diagram.relationships.reduce((max, rel) => Math.max(max, rel.order ?? 0), 0);
+    for (const rel of [...S.diagram.relationships]) {
+      if (!idMap.has(rel.from) || !idMap.has(rel.to)) continue;
+      const copy = JSON.parse(JSON.stringify(rel));
+      copy.id = uniqueId(rel.kind.startsWith("message_") ? "msg" : rel.kind, relIds);
+      relIds.add(copy.id);
+      copy.from = idMap.get(rel.from);
+      copy.to = idMap.get(rel.to);
+      copy.locked = false;
+      copy.waypoints = (rel.waypoints || []).map((p) => ({ x: p.x + 26, y: p.y + 26 }));
+      if (rel.order != null) copy.order = ++order;
+      S.diagram.relationships.push(copy);
+    }
+  }
+  setElementSelection(clones.map((clone) => clone.id));
   markDirty();
   renderInspector();
   updateStatus();
@@ -1941,8 +2855,8 @@ function duplicateSelected() {
 
 async function nudgeSelected(event) {
   if (!S.diagram || S.selection.type !== "element") return;
-  const el = elementById(S.diagram, S.selection.id);
-  if (!el) return;
+  const picked = selectedIds();
+  if (!picked.length) return;
   const step = event.shiftKey ? 10 : 1;
   let dx = 0, dy = 0;
   if (event.key === "ArrowLeft") dx = -step;
@@ -1951,28 +2865,83 @@ async function nudgeSelected(event) {
   else if (event.key === "ArrowDown") dy = step;
   else return;
   event.preventDefault();
-  if (el.locked) {
-    toast("The element is locked: unlock it to move it", "info");
+  const group = groupMoveSet(picked);
+  if (group.roots.some((id) => elementById(S.diagram, id).locked)) {
+    toast(picked.length > 1 ? "The selection contains a locked element: unlock it to move the group" : "The element is locked: unlock it to move it", "info");
     return;
   }
-  const ids = [el.id, ...childIdsOf(el.id).filter((childId) => !elementById(S.diagram, childId)?.locked)];
+  await moveGroupBy(group.ids, dx, dy, { bypass: event.altKey });
+}
+
+// Moves `ids` by (dx, dy) as one undo step, then re-routes and checks the guardrails.
+async function moveGroupBy(ids, dx, dy, { bypass = false } = {}) {
   const snapshot = snapshotDiagram();
   const baseline = conflictKeys(ids);
-  const bypass = event.altKey;
   for (const id of ids) {
     const moved = elementById(S.diagram, id);
     if (moved) { moved.x += dx; moved.y += dy; }
   }
+  followInnerArrows(JSON.parse(snapshot), ids);
+  adoptContainers(topLevelIds(ids, (id) => elementById(S.diagram, id)?.parent || null), ids, snapshot);
   pushUndo(snapshot);
   markDirty();
   renderCanvas();
-  updateInspectorGeometry(el);
+  const primary = selectedElement();
+  if (primary) updateInspectorGeometry(primary);
+  scheduleMdRefresh();
+  await settleGeometryChange(ids, { baseline, snapshot, bypass });
+}
+
+// Aligns or distributes the selection (op: "left" ... "bottom", "dist-x", "dist-y").
+// The reference is the selection bounds. Locked elements stay where they are.
+async function arrangeSelected(op, { bypass = false } = {}) {
+  const picked = selectedIds();
+  if (picked.length < 2) return;
+  const roots = groupMoveSet(picked).roots;
+  const boxes = roots.map((id) => {
+    const el = elementById(S.diagram, id);
+    const r = selectionRect(el);
+    return { id, x: r.x, y: r.y, w: r.w, h: r.h, locked: !!el.locked };
+  });
+  const moves = op === "dist-x" ? distributeMoves(boxes, "x")
+    : op === "dist-y" ? distributeMoves(boxes, "y")
+      : alignMoves(boxes, op);
+  if (op.startsWith("dist") && roots.length < 3) {
+    toast("Select at least three elements to distribute them", "info");
+    return;
+  }
+  if (!moves.size) {
+    toast("Already arranged (locked elements do not move)", "info");
+    return;
+  }
+  const snapshot = snapshotDiagram();
+  const movedIds = new Set();
+  const delta = new Map();
+  for (const [rootId, move] of moves) {
+    for (const id of groupMoveSet([rootId]).ids) {
+      movedIds.add(id);
+      delta.set(id, move);
+    }
+  }
+  const ids = [...movedIds];
+  const baseline = conflictKeys(ids);
+  for (const [id, move] of delta) {
+    const el = elementById(S.diagram, id);
+    el.x += move.dx;
+    el.y += move.dy;
+  }
+  followInnerArrows(JSON.parse(snapshot), ids);
+  adoptContainers([...moves.keys()], ids, snapshot);
+  pushUndo(snapshot);
+  markDirty();
+  renderCanvas();
   scheduleMdRefresh();
   await settleGeometryChange(ids, { baseline, snapshot, bypass });
 }
 
 function undo() {
   if (!S.undo.length || !S.diagram) return;
+  const waiting = unsettledGestures();
   S.redo.push(snapshotDiagram());
   S.diagram = normalizeDiagram(JSON.parse(S.undo.pop()));
   ensureValidSelection();
@@ -1985,10 +2954,12 @@ function undo() {
   renderInspector();
   renderCanvas();
   scheduleMdRefresh();
+  settleRestored(waiting);
 }
 
 function redo() {
   if (!S.redo.length || !S.diagram) return;
+  const waiting = unsettledGestures();
   S.undo.push(snapshotDiagram());
   S.diagram = normalizeDiagram(JSON.parse(S.redo.pop()));
   ensureValidSelection();
@@ -2001,11 +2972,16 @@ function redo() {
   renderInspector();
   renderCanvas();
   scheduleMdRefresh();
+  settleRestored(waiting);
 }
 
 function ensureValidSelection() {
   const sel = S.selection;
-  if (sel.type === "element" && !elementById(S.diagram, sel.id)) S.selection = { type: "diagram", id: null };
+  if (sel.type === "element") {
+    const ids = selectedIds();
+    if (!ids.length) S.selection = { type: "diagram", id: null };
+    else if (!ids.includes(sel.id) || ids.length !== (sel.ids || [sel.id]).length) setElementSelection(ids, ids.includes(sel.id) ? sel.id : ids[ids.length - 1]);
+  }
   if (sel.type === "relationship" && !S.diagram.relationships.some((r) => r.id === sel.id)) S.selection = { type: "diagram", id: null };
 }
 
@@ -2059,14 +3035,30 @@ function selectedRelationship() {
 
 // Self-connections and sequence/timing messages use fixed renderers and do not accept waypoints.
 function canEditWaypoints(rel) {
+  return isRoutableRelationship(rel) && !rel.locked && rel.from !== rel.to;
+}
+
+// Sequence and timing messages are laid out by fixed renderers: no routing, lock or sides.
+function isRoutableRelationship(rel) {
   if (!rel || !S.diagram) return false;
-  if (S.diagram.kind === "sequence" || S.diagram.kind === "timing") return false;
-  return rel.from !== rel.to;
+  return S.diagram.kind !== "sequence" && S.diagram.kind !== "timing";
+}
+
+// Small padlock at the middle of a locked selected route (replaces the handles).
+function routeLockMarkup(rel) {
+  const points = relationshipPolyline(rel, S.diagram);
+  if (points.length < 2) return "";
+  const k = Math.floor((points.length - 1) / 2);
+  const x = (points[k].x + points[k + 1].x) / 2;
+  const y = (points[k].y + points[k + 1].y) / 2;
+  return `<g class="route-lock" transform="translate(${x} ${y}) scale(${1 / S.view.zoom})" pointer-events="none">
+    <circle r="10" /><rect x="-4" y="-1" width="8" height="6" rx="1" /><path d="M-2.6 -1 v-2 a2.6 2.6 0 0 1 5.2 0 v2" /><title>Route locked</title></g>`;
 }
 
 // Handles: circle.wp-handle for existing bends, circle.wp-handle.wp-mid at segment midpoints.
 function waypointHandlesMarkup() {
   const rel = selectedRelationship();
+  if (rel && rel.locked && isRoutableRelationship(rel)) return routeLockMarkup(rel);
   if (!canEditWaypoints(rel)) return "";
   const points = relationshipPolyline(rel, S.diagram);
   if (points.length < 2) return "";
@@ -2089,7 +3081,7 @@ async function resetRelationshipRoute(rel) {
   if (!rel || !canEditWaypoints(rel)) return;
   const diagram = S.diagram;
   const routed = smartLayoutOn() ? await requestRoute(rel) : null;
-  if (S.diagram !== diagram || !diagram.relationships.includes(rel)) return;
+  if (S.diagram !== diagram || !diagram.relationships.includes(rel) || rel.locked) return;
   if (!routed && !rel.waypoints.length) return;
   pushUndo();
   rel.waypoints = routed || [];
@@ -2097,6 +3089,13 @@ async function resetRelationshipRoute(rel) {
   renderInspector();
   renderCanvas();
   scheduleMdRefresh();
+}
+
+// The stored route belongs to the old endpoints: drop it and, with smart
+// layout on, route the arrow between the new ones.
+function reroutedAfterEndpointChange(rel) {
+  rel.waypoints = [];
+  if (smartLayoutOn()) routeInBackground(rel);
 }
 
 function removeWaypointAt(rel, index) {
@@ -2199,20 +3198,38 @@ function onCanvasPointerDown(event) {
     const id = node.getAttribute("data-el-id");
     const el = elementById(S.diagram, id);
     if (!el) return;
-    selectElement(id);
-    if (el.locked) return;
-    const origins = new Map();
-    origins.set(el.id, { x: el.x, y: el.y });
-    for (const child of S.diagram.elements) {
-      if (child.parent === el.id && !child.locked) origins.set(child.id, { x: child.x, y: child.y });
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      // Shift/Ctrl-click toggles the element in the selection.
+      const current = selectedIds();
+      const next = current.includes(id) ? current.filter((other) => other !== id) : [...current, id];
+      setElementSelection(next, current.includes(id) ? next[next.length - 1] : id);
+      renderInspector();
+      updateStatus();
+      renderCanvas();
+      return;
     }
-    const ids = [...origins.keys()];
+    // Pressing a member of a multi-selection keeps it, so the group can be dragged.
+    // A click without movement then narrows the selection to that element.
+    const inGroup = isMultiSelection() && selectedIds().includes(id);
+    if (inGroup) S.selection = { ...S.selection, id };
+    else selectElement(id);
+    const group = groupMoveSet(inGroup ? selectedIds() : [id]);
+    const blocked = group.roots.some((rootId) => elementById(S.diagram, rootId).locked);
+    if (blocked && !inGroup) return;
+    const origins = new Map();
+    for (const moveId of group.ids) {
+      const item = elementById(S.diagram, moveId);
+      origins.set(moveId, { x: item.x, y: item.y });
+    }
     S.interaction = {
       type: "drag", id, startWorld: world,
       snapshot: snapshotDiagram(), origins, changed: false,
-      ids,
+      ids: group.ids,
+      roots: group.roots,
       baseline: null,
       bypass: false,
+      blocked,
+      collapseTo: inGroup ? id : null,
     };
     return;
   }
@@ -2224,6 +3241,16 @@ function onCanvasPointerDown(event) {
     return;
   }
 
+  if (event.shiftKey) {
+    // Shift+drag on empty canvas selects every element fully inside the rectangle
+    // (plain drag pans). Ctrl+Shift+drag adds to the current selection.
+    S.interaction = {
+      type: "marquee", startWorld: world, moved: false,
+      startClient: { x: event.clientX, y: event.clientY },
+      additive: event.ctrlKey || event.metaKey,
+    };
+    return;
+  }
   startPan(event, true);
 }
 
@@ -2254,7 +3281,7 @@ function onWindowPointerMove(event) {
     }
     S.view.x = it.viewStart.x - dxPx / S.view.zoom;
     S.view.y = it.viewStart.y - dyPx / S.view.zoom;
-    requestRender();
+    requestViewUpdate();
     return;
   }
 
@@ -2264,8 +3291,16 @@ function onWindowPointerMove(event) {
     const dy = world.y - it.startWorld.y;
     if (!it.changed) {
       if (Math.hypot(dx, dy) * S.view.zoom < 2.5) return;
+      if (it.blocked) {
+        // A locked member keeps the whole group still.
+        toast("The selection contains a locked element: unlock it to move the group", "info");
+        it.collapseTo = null;
+        S.interaction = null;
+        return;
+      }
       it.baseline = conflictKeys(it.ids); // spacing conflicts before the first move
       pushUndo(it.snapshot);
+      it.previous = JSON.parse(it.snapshot);
       it.changed = true;
     }
     for (const [id, origin] of it.origins) {
@@ -2274,9 +3309,26 @@ function onWindowPointerMove(event) {
       el.x = Math.round(origin.x + dx);
       el.y = Math.round(origin.y + dy);
     }
+    followInnerArrows(it.previous, it.ids);
     it.bypass = event.altKey;
-    const primary = elementById(S.diagram, it.id);
+    it.pointer = world;
+    S.dropTargets = new Set(dragOutcomes(it)
+      .filter(({ el, parent }) => parent && parent !== el.parent)
+      .map((outcome) => outcome.parent));
+    const primary = selectedElement();
     if (primary) updateInspectorGeometry(primary);
+    requestRender();
+    return;
+  }
+
+  if (it.type === "marquee") {
+    const world = screenToWorld(event.clientX, event.clientY);
+    if (!it.moved && Math.hypot(event.clientX - it.startClient.x, event.clientY - it.startClient.y) < 3) return;
+    it.moved = true;
+    S.marquee = {
+      x: Math.min(it.startWorld.x, world.x), y: Math.min(it.startWorld.y, world.y),
+      w: Math.abs(world.x - it.startWorld.x), h: Math.abs(world.y - it.startWorld.y),
+    };
     requestRender();
     return;
   }
@@ -2344,12 +3396,44 @@ function onWindowPointerUp(event) {
     if (it.fromEmpty && !it.moved) selectDiagram();
     return;
   }
+  if (it.type === "marquee") {
+    const rect = S.marquee;
+    S.marquee = null;
+    if (it.moved && rect && S.diagram) {
+      const boxes = S.diagram.elements.map((el) => {
+        const r = selectionRect(el);
+        return { id: el.id, x: r.x, y: r.y, w: r.w, h: r.h };
+      });
+      const hit = boxesInside(boxes, rect).map((box) => box.id);
+      const base = it.additive ? selectedIds() : [];
+      const merged = [...base, ...hit.filter((id) => !base.includes(id))];
+      setElementSelection(merged);
+      renderInspector();
+      updateStatus();
+    }
+    renderCanvas();
+    return;
+  }
+  S.dropTargets = new Set();
+  if (it.type === "drag" && !it.changed && it.collapseTo) {
+    selectElement(it.collapseTo);
+    runSettle(); // a reply may have waited for this press to end
+    return;
+  }
   if (it.type === "drag" || it.type === "resize") {
-    if (it.changed) {
+    if (!it.changed) runSettle();
+    else {
       const ids = it.type === "drag" ? it.ids : [it.id];
       const bypass = !!(it.bypass || (event && event.altKey));
-      settleGeometryChange(ids, { baseline: it.baseline, snapshot: it.snapshot, bypass })
-        .catch((error) => toast(String(error), "error"));
+      let done;
+      if (it.type === "drag") done = finishDrag(it, bypass);
+      else {
+        markDirty();
+        scheduleMdRefresh();
+        renderCanvas();
+        done = settleGeometryChange(ids, { baseline: it.baseline, snapshot: it.snapshot, bypass });
+      }
+      done.catch((error) => toast(String(error), "error"));
     }
     return;
   }
@@ -2387,7 +3471,7 @@ function onCanvasWheel(event) {
     const dy = horizontal ? 0 : event.deltaY;
     S.view.x += dx / S.view.zoom;
     S.view.y += dy / S.view.zoom;
-    requestRender();
+    requestViewUpdate();
   }
 }
 
@@ -2397,7 +3481,16 @@ function onCanvasDragOver(event) {
   if (S.draggingPaletteKind || types.includes("application/x-flexuml-element") || types.includes("text/plain")) {
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
+    const kind = S.draggingPaletteKind;
+    const host = kind ? paletteHost(kind, screenToWorld(event.clientX, event.clientY)) : null;
+    showDropTarget(host ? host.id : null);
   }
+}
+
+function showDropTarget(id) {
+  if (S.dropTargets.size === (id ? 1 : 0) && (!id || S.dropTargets.has(id))) return;
+  S.dropTargets = new Set(id ? [id] : []);
+  requestRender();
 }
 
 function onCanvasDrop(event) {
@@ -2409,6 +3502,7 @@ function onCanvasDrop(event) {
       || event.dataTransfer.getData("text/plain") || kind;
   } catch { /* ignore */ }
   S.draggingPaletteKind = null;
+  showDropTarget(null);
   if (!kind) return;
   const world = screenToWorld(event.clientX, event.clientY);
   addElement(kind, world, { bypassGuard: event.altKey });
@@ -2500,6 +3594,11 @@ function onKeyDown(event) {
     duplicateSelected();
     return;
   }
+  if (mod && key === "a") {
+    event.preventDefault();
+    selectAllElements();
+    return;
+  }
   if (mod && (event.key === "0" || event.code === "Digit0")) {
     event.preventDefault();
     fitView();
@@ -2563,6 +3662,7 @@ function elementIconName(kind) {
   if (kind === "node" || kind === "device" || kind === "execution_environment") return "grid";
   if (kind === "fragment" || kind === "partition" || kind === "system_boundary") return "frame";
   if (kind === "timing_state") return "waveform";
+  if (kind.startsWith("ai_")) return kind === "ai_agent" ? "hexagon" : "square";
   return "square";
 }
 
@@ -2619,11 +3719,18 @@ function propsFromText(value) {
   return out;
 }
 
-function lockSwitchMarkup(locked) {
-  return `<label class="switch-row" for="f-locked">
-      <span><strong>Locked</strong><small>Prevents moving and resizing; auto layout keeps it in place</small></span>
-      <input id="f-locked" class="switch" type="checkbox"${locked ? " checked" : ""} />
+function lockSwitchMarkup(locked, id = "f-locked", hint = "Prevents moving and resizing, auto layout keeps it in place") {
+  return `<label class="switch-row" for="${id}">
+      <span><strong>Locked</strong><small>${hint}</small></span>
+      <input id="${id}" class="switch" type="checkbox"${locked ? " checked" : ""} />
     </label>`;
+}
+
+function sideSelectMarkup(id, label, value, disabled) {
+  const options = [["", "Auto"], ["top", "Top"], ["right", "Right"], ["bottom", "Bottom"], ["left", "Left"]];
+  return `<div class="field"><label for="${id}">${label}</label>
+      <select id="${id}" class="select"${disabled ? " disabled" : ""}>${options.map(([v, text]) =>
+        `<option value="${v}"${v === (value || "") ? " selected" : ""}>${text}</option>`).join("")}</select></div>`;
 }
 
 function renderInspector() {
@@ -2633,8 +3740,10 @@ function renderInspector() {
     panel.innerHTML = "";
     return;
   }
+  ensureValidSelection();
   const sel = S.selection;
   if (sel.type === "element") {
+    if (isMultiSelection()) { renderMultiInspector(panel, selectedIds()); return; }
     const el = elementById(S.diagram, sel.id);
     if (el) { renderElementInspector(panel, el); return; }
     S.selection = { type: "diagram", id: null };
@@ -2666,6 +3775,7 @@ function renderDiagramInspector(panel) {
         </div>
       </div>
       ${documentInfoMarkup(d)}
+      ${diagramSpacingMarkup(d)}
       ${paletteSectionMarkup()}
       <div class="summary-stats">
         <div class="summary-stat"><strong>${d.elements.length}</strong><span>elements</span></div>
@@ -2683,6 +3793,9 @@ function renderDiagramInspector(panel) {
           <div class="shortcut-row"><span>Fit to canvas</span><span class="kbd">Ctrl+0</span></div>
           <div class="shortcut-row"><span>Undo / Redo</span><span><span class="kbd">Ctrl+Z</span> <span class="kbd">Ctrl+Y</span></span></div>
           <div class="shortcut-row"><span>Duplicate element</span><span class="kbd">Ctrl+D</span></div>
+          <div class="shortcut-row"><span>Add / remove from selection</span><span><span class="kbd">Shift</span> + click</span></div>
+          <div class="shortcut-row"><span>Select an area</span><span><span class="kbd">Shift</span> + drag on empty canvas</span></div>
+          <div class="shortcut-row"><span>Select all</span><span class="kbd">Ctrl+A</span></div>
           <div class="shortcut-row"><span>Delete selection</span><span class="kbd">Del</span></div>
           <div class="shortcut-row"><span>Bypass guardrails</span><span><span class="kbd">Alt</span> + drag</span></div>
           <div class="shortcut-row"><span>Save / Open / Export</span><span><span class="kbd">Ctrl+S</span> <span class="kbd">Ctrl+O</span> <span class="kbd">Ctrl+E</span></span></div>
@@ -2695,6 +3808,7 @@ function renderDiagramInspector(panel) {
   const desc = panel.querySelector("#f-description");
   bindLive(desc, (input) => { d.description = input.value; });
   bindDocumentInfo(panel, d);
+  bindDiagramSpacing(panel);
   panel.querySelector("#btn-apply-palette")?.addEventListener("click", () => {
     applyPaletteFromInspector(
       panel.querySelector("#f-palette").value,
@@ -2723,6 +3837,88 @@ function documentInfoMarkup(d) {
         <div class="meta-grid">${fields}</div>
         <div class="meta-flags">${toggles}</div>
       </div>`;
+}
+
+// Layout spacing saved in the document: the same diagram lays out and checks
+// the same way in the app, the CLI, MCP and CI.
+const SPACING_FIELDS = [
+  ["nodeNode", "Element gap", "Minimum gap between two elements."],
+  ["nodeEdge", "Arrow-element gap", "Space kept free around elements so arrows stay off their borders."],
+  ["edgeEdge", "Arrow-arrow gap", "Space kept between parallel arrows."],
+];
+
+function diagramSpacingMarkup(d) {
+  const margins = d.layout || SPACING_DEFAULTS;
+  const fields = SPACING_FIELDS.map(([key, label, hint]) => `
+        <div class="field" style="margin:0">
+          <label for="f-spacing-${key}">${label}</label>
+          <input id="f-spacing-${key}" class="input" type="number" min="${SPACING_MIN}" max="${SPACING_MAX}" step="1" inputmode="numeric" data-spacing="${key}" value="${margins[key]}" title="${esc(hint)}" />
+        </div>`).join("");
+  return `
+      <div class="summary-card">
+        <div class="sc-label">Diagram spacing</div>
+        <div class="sc-desc">Saved in the file and used by the app, the CLI and MCP. Changing it re-routes all arrows.</div>
+        <div class="spacing-rows">${fields}</div>
+        <div class="insp-actions"><button class="btn btn-outline btn-small" id="btn-spacing-reset" type="button"${d.layout ? "" : " disabled"}>Reset to defaults</button></div>
+      </div>`;
+}
+
+function bindDiagramSpacing(panel) {
+  panel.querySelectorAll("[data-spacing]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const key = input.dataset.spacing;
+      const current = S.diagram.layout || SPACING_DEFAULTS;
+      const value = spacingValue(input.value, current[key]);
+      input.value = value;
+      applyDiagramSpacing({ ...current, [key]: value });
+    });
+  });
+  panel.querySelector("#btn-spacing-reset")?.addEventListener("click", () => applyDiagramSpacing(null));
+}
+
+// Undoable document change: store the margins (absent when they equal the
+// defaults), re-route every arrow with them and re-run the analysis.
+async function applyDiagramSpacing(margins) {
+  const diagram = S.diagram;
+  if (!diagram) return;
+  const isDefault = !margins || Object.keys(SPACING_DEFAULTS).every((key) => margins[key] === SPACING_DEFAULTS[key]);
+  const next = isDefault ? null : margins;
+  const before = diagram.layout || SPACING_DEFAULTS;
+  const after = next || SPACING_DEFAULTS;
+  const same = Object.keys(SPACING_DEFAULTS).every((key) => before[key] === after[key]);
+  // Reset always drops a stored block, even one that equals the defaults.
+  if (same && !(next === null && diagram.layout)) return;
+  pushUndo();
+  diagram.layout = next;
+  if (!same && diagram.relationships.length) {
+    // The arrows are re-routed in the backend. An edit made while it works would
+    // be overwritten, so a result is applied only when the diagram did not change
+    // meanwhile, otherwise the routing is run again on the newer state.
+    let applied = false;
+    try {
+      for (let attempt = 0; attempt < 3 && !applied; attempt += 1) {
+        const seq = editSeq;
+        const ids = diagram.elements.map((el) => el.id);
+        const settled = await api.settleMove(diagram, ids, true, layoutOptions());
+        if (S.diagram !== diagram) return; // replaced meanwhile (undo, open, MCP)
+        if (editSeq !== seq) continue;
+        const routed = new Map(settled.diagram.relationships.map((rel) => [rel.id, rel.waypoints]));
+        for (const rel of diagram.relationships) {
+          const waypoints = routed.get(rel.id);
+          if (waypoints) rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+        }
+        applied = true;
+      }
+      if (!applied) toast("Spacing saved, but the diagram kept changing: use Reset route to re-route the arrows", "error");
+    } catch (error) {
+      toast(String(error), "error");
+    }
+  }
+  if (S.diagram !== diagram) return;
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
 }
 
 function bindDocumentInfo(panel, d) {
@@ -2820,6 +4016,56 @@ function bindColorControls(panel, apply) {
   });
 }
 
+const ARRANGE_ACTIONS = [
+  { op: "left", icon: "align-left", label: "Align left" },
+  { op: "hcenter", icon: "align-hcenter", label: "Align horizontal centres" },
+  { op: "right", icon: "align-right", label: "Align right" },
+  { op: "top", icon: "align-top", label: "Align top" },
+  { op: "vcenter", icon: "align-vcenter", label: "Align vertical centres" },
+  { op: "bottom", icon: "align-bottom", label: "Align bottom" },
+];
+const DISTRIBUTE_ACTIONS = [
+  { op: "dist-x", icon: "distribute-h", label: "Distribute horizontally (equal gaps)" },
+  { op: "dist-y", icon: "distribute-v", label: "Distribute vertically (equal gaps)" },
+];
+
+// Inspector for a multi-selection: align / distribute, lock and delete.
+function renderMultiInspector(panel, ids) {
+  const group = ids.map((id) => elementById(S.diagram, id));
+  const lockedCount = group.filter((el) => el.locked).length;
+  const roots = groupMoveSet(ids).roots;
+  const canDistribute = roots.length >= 3;
+  const button = (action, disabled) => `<button class="btn btn-outline btn-small arrange-btn" data-arrange="${action.op}" title="${esc(action.label)} (Alt bypasses the guardrails)" aria-label="${esc(action.label)}"${disabled ? " disabled" : ""}>${icon(action.icon, 17)}</button>`;
+  panel.innerHTML = `
+    <div class="insp-head">
+      <span class="ih-icon">${icon("layers", 17)}</span>
+      <div>
+        <div class="ih-title">${group.length} elements selected</div>
+        <div class="ih-sub">${lockedCount ? `${lockedCount} locked · ` : ""}Aligned to the selection bounds</div>
+      </div>
+    </div>
+    <div class="insp-section-title">Align</div>
+    <div class="arrange-row">${ARRANGE_ACTIONS.map((action) => button(action, false)).join("")}</div>
+    <div class="insp-section-title">Distribute</div>
+    <div class="arrange-row">${DISTRIBUTE_ACTIONS.map((action) => button(action, !canDistribute)).join("")}</div>
+    ${canDistribute ? "" : `<p class="hint" style="margin:6px 0 0;color:var(--text-muted);font-size:11.5px">Distribute needs at least three elements.</p>`}
+    <div class="section-sep"></div>
+    ${lockSwitchMarkup(lockedCount === group.length)}
+    <div class="insp-actions">
+      <button class="btn btn-outline btn-small" id="f-duplicate">${icon("copy", 15)}<span>Duplicate</span></button>
+      <button class="btn btn-outline btn-small danger" id="f-delete">${icon("trash", 15)}<span>Delete</span></button>
+    </div>`;
+  panel.querySelectorAll("[data-arrange]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      arrangeSelected(btn.getAttribute("data-arrange"), { bypass: event.altKey })
+        .catch((error) => toast(String(error), "error"));
+    });
+  });
+  panel.querySelector("#f-locked")?.addEventListener("change", () => toggleLockSelected());
+  panel.querySelector("#f-duplicate")?.addEventListener("click", () => duplicateSelected());
+  panel.querySelector("#f-delete")?.addEventListener("click", () => deleteSelected());
+}
+
 function renderElementInspector(panel, el) {
   const es = S.elementSpecs[el.kind] || {};
   const kindLabel = es.label || el.kind;
@@ -2862,6 +4108,17 @@ function renderElementInspector(panel, el) {
       <select id="f-parent" class="select">${laneOptions.map((lane) => `<option value="${esc(lane.id)}"${lane.id === el.parent ? " selected" : ""}>${esc(lane.name || lane.id)}</option>`).join("")}</select>
       <span class="hint">The lane determines the area where the state is drawn.</span></div>`);
   }
+  if (mayHaveContainer(el.kind)) {
+    const choices = containerChoices(S.diagram.elements, el, isBackKind);
+    const current = el.parent && elementById(S.diagram, el.parent);
+    if (current && !choices.includes(current)) choices.push(current);
+    if (choices.length) {
+      const option = (value, text) => `<option value="${esc(value)}"${value === (el.parent || "") ? " selected" : ""}>${esc(text)}</option>`;
+      fields.push(`<div class="field"><label for="f-container">Container</label>
+        <select id="f-container" class="select"${el.locked ? " disabled" : ""}>${option("", "None")}${choices.map((c) =>
+          option(c.id, `${elementName(c)} (${(S.elementSpecs[c.kind]?.label || c.kind).toLowerCase()})`)).join("")}</select></div>`);
+    }
+  }
   fields.push(colorPickerMarkup(el.color, { inherited: effectiveElementColor(S.diagram, { ...el, color: null }) }));
   fields.push(`<div class="field"><label for="f-props">Properties</label>
       <textarea id="f-props" class="textarea" rows="3" placeholder="key: value">${esc(propsTextareaValue(el.props))}</textarea>
@@ -2900,9 +4157,11 @@ function renderElementInspector(panel, el) {
       ${isLifelineEl ? "" : `<div class="field"><label for="f-h">Height</label><input id="f-h" class="input" type="number" step="1" min="8" value="${Math.round(el.height)}"${el.locked ? " disabled" : ""} /></div>`}
     </div>
     <div class="insp-actions">
+      ${S.diagram.elements.some((child) => child.parent === el.id) ? `<button class="btn btn-outline btn-small" id="f-fit" title="Resize the container to its content">${icon("fit", 15)}<span>Fit to content</span></button>` : ""}
       <button class="btn btn-outline btn-small" id="f-duplicate">${icon("copy", 15)}<span>Duplicate</span></button>
       <button class="btn btn-outline btn-small danger" id="f-delete">${icon("trash", 15)}<span>Delete</span></button>
     </div>`;
+  panel.querySelector("#f-fit")?.addEventListener("click", () => fitContainerToContent(el.id));
 
   // Bind name / stereotype / fragment operator
   panel.querySelector("#f-name")?.addEventListener("input", (event) => {
@@ -2971,6 +4230,9 @@ function renderElementInspector(panel, el) {
     updateInspectorGeometry(el);
   }, { event: "change", coalesce: false });
   bindColorControls(panel, (color) => { el.color = color; });
+  panel.querySelector("#f-container")?.addEventListener("change", (event) => {
+    setContainer(el, event.target.value || null).catch((error) => toast(String(error), "error"));
+  });
 
   if (showCompartments) {
     bindLive(panel.querySelector("#f-attributes"), (input) => {
@@ -3046,8 +4308,8 @@ function renderRelationshipInspector(panel, rel) {
   }
   if (!isTiming) {
     fields.push(`<div class="field-row">
-      <div class="field"><label for="f-rel-from">From</label><select id="f-rel-from" class="select">${fromOptions}</select></div>
-      <div class="field"><label for="f-rel-to">To</label><select id="f-rel-to" class="select">${toOptions}</select></div>
+      <div class="field"><label for="f-rel-from">From</label><select id="f-rel-from" class="select"${rel.locked ? " disabled" : ""}>${fromOptions}</select></div>
+      <div class="field"><label for="f-rel-to">To</label><select id="f-rel-to" class="select"${rel.locked ? " disabled" : ""}>${toOptions}</select></div>
     </div>`);
   }
   fields.push(colorPickerMarkup(rel.color, {
@@ -3055,6 +4317,16 @@ function renderRelationshipInspector(panel, rel) {
     inherited: effectiveRelationshipColor(S.diagram, { ...rel, color: null }),
   }));
   fields.push(lineWeightFieldMarkup(rel));
+  const routable = isRoutableRelationship(rel);
+  if (routable) {
+    fields.push(lockSwitchMarkup(!!rel.locked, "f-rel-locked", "Keeps this route as it is: moves, re-routing and auto layout leave it alone"));
+    if (rel.from !== rel.to) {
+      fields.push(`<div class="field-row">
+        ${sideSelectMarkup("f-rel-source-side", "Leaves from", rel.sourceSide, rel.locked)}
+        ${sideSelectMarkup("f-rel-target-side", "Arrives at", rel.targetSide, rel.locked)}
+      </div>`);
+    }
+  }
   fields.push(`<div class="field"><label for="f-rel-props">Properties</label>
       <textarea id="f-rel-props" class="textarea" rows="3" placeholder="key: value">${esc(propsTextareaValue(rel.props))}</textarea>
       <span class="hint">One <code>key: value</code> per line.</span></div>`);
@@ -3069,8 +4341,9 @@ function renderRelationshipInspector(panel, rel) {
     </div>
     ${fields.join("")}
     ${canEditWaypoints(rel) ? `<div class="field"><span class="hint">Drag the handles on the selected connector to bend it; double-click a bend to remove it.</span></div>` : ""}
+    ${routable && rel.locked ? `<div class="field"><span class="hint">The route is locked: unlock it to edit the bends, sides or ends.</span></div>` : ""}
     <div class="insp-actions">
-      <button class="btn btn-outline btn-small" id="f-rel-reset"${rel.waypoints.length || smartLayoutOn() ? "" : " disabled"}>${icon("refresh", 15)}<span>Reset route</span></button>
+      <button class="btn btn-outline btn-small" id="f-rel-reset"${!rel.locked && (rel.waypoints.length || smartLayoutOn()) ? "" : " disabled"}>${icon("refresh", 15)}<span>Reset route</span></button>
       <button class="btn btn-outline btn-small danger" id="f-rel-delete">${icon("trash", 15)}<span>Delete relationship</span></button>
     </div>`;
 
@@ -3103,6 +4376,7 @@ function renderRelationshipInspector(panel, rel) {
       throw "This relationship does not allow self-connections";
     }
     rel.from = select.value;
+    reroutedAfterEndpointChange(rel);
   }, { event: "change", coalesce: false });
   bindLive(panel.querySelector("#f-rel-to"), (select) => {
     if (select.value === rel.from && !rs.allowSelf) {
@@ -3110,7 +4384,19 @@ function renderRelationshipInspector(panel, rel) {
       throw "This relationship does not allow self-connections";
     }
     rel.to = select.value;
+    reroutedAfterEndpointChange(rel);
   }, { event: "change", coalesce: false });
+  panel.querySelector("#f-rel-locked")?.addEventListener("change", (event) => {
+    setRouteLocked(rel, event.target.checked);
+  });
+  // A new side re-routes the arrow (the stored preference is kept even when the
+  // router has to fall back to automatic ports: the warnings panel reports it).
+  for (const [id, field] of [["#f-rel-source-side", "sourceSide"], ["#f-rel-target-side", "targetSide"]]) {
+    bindLive(panel.querySelector(id), (select) => {
+      rel[field] = normalizeSide(select.value);
+      if (smartLayoutOn()) routeInBackground(rel);
+    }, { event: "change", coalesce: false });
+  }
   panel.querySelector("#f-rel-reset")?.addEventListener("click", () => resetRelationshipRoute(rel));
   panel.querySelector("#f-rel-delete")?.addEventListener("click", () => deleteSelected());
 }
@@ -3352,19 +4638,25 @@ function openExportModal() {
     imageBox.classList.add("hidden");
     imageBox.innerHTML = "";
     bytesInfo.classList.add("hidden");
+    bytesInfo.textContent = "";
   };
 
   const loadBytes = async (request) => {
     preview.classList.add("hidden");
     imageBox.classList.add("hidden");
     bytesInfo.classList.add("hidden");
+    bytesInfo.textContent = "";
     note.textContent = "Rendering…";
     try {
-      const bytes = await api.exportDiagramBytes(S.diagram, format, exportOptions());
+      // A PNG preview is drawn small. The saved file keeps the chosen scale.
+      const options = format === "png" ? { ...exportOptions(), scale: 1 } : exportOptions();
+      const bytes = await api.exportDiagramBytes(S.diagram, format, options);
       if (request !== latestRequest) return;
       imageBox.innerHTML = `<img alt="${esc(S.diagram.title)} (${format.toUpperCase()})" src="data:${esc(bytes.mimeType)};base64,${bytes.base64}" />`;
       imageBox.classList.remove("hidden");
-      bytesInfo.textContent = `${bytes.mimeType} · ${formatByteSize(bytes.byteLength)}`;
+      bytesInfo.textContent = format === "png"
+        ? bytes.mimeType
+        : `${bytes.mimeType} · ${formatByteSize(bytes.byteLength)}`;
       bytesInfo.classList.remove("hidden");
       lastText = format === "svg" ? base64ToText(bytes.base64) : "";
       hasContent = true;
@@ -3376,6 +4668,7 @@ function openExportModal() {
       imageBox.innerHTML = "";
       imageBox.classList.add("hidden");
       bytesInfo.classList.add("hidden");
+      bytesInfo.textContent = "";
       lastText = "";
       hasContent = false;
       note.textContent = String(error);
@@ -3756,6 +5049,7 @@ function applyLiveDocument(payload) {
     S.undo = [];
     S.redo = [];
     S.dirty = false;
+    els.propsPanel.scrollTop = 0;
   } else {
     pushUndo();
   }
@@ -3860,12 +5154,26 @@ function wireEvents() {
   els.btnRedo.addEventListener("click", () => redo());
   els.btnTheme.addEventListener("click", () => toggleTheme());
   els.btnLayout.addEventListener("click", () => runAutoLayout());
+  els.btnRoute.addEventListener("click", () => rerouteAllArrows());
   els.btnLock.addEventListener("click", () => toggleLockSelected());
   els.btnWarnings.addEventListener("click", () => setWarningsOpen(els.layoutWarnings.classList.contains("hidden")));
   els.warnClose.addEventListener("click", () => setWarningsOpen(false));
   els.warnList.addEventListener("click", (event) => {
+    if (event.target.closest("[data-warn-more]")) {
+      warnLimit += WARN_PAGE;
+      renderWarnings();
+      return;
+    }
     const item = event.target.closest("[data-warn-index]");
     if (!item || !S.diagram) return;
+    const warning = S.warnings.items[Number(item.dataset.warnIndex)];
+    if (warning) selectWarningTarget(warning);
+  });
+  els.warnList.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const item = event.target.closest && event.target.closest("[data-warn-index]");
+    if (!item || !S.diagram) return;
+    event.preventDefault();
     const warning = S.warnings.items[Number(item.dataset.warnIndex)];
     if (warning) selectWarningTarget(warning);
   });
@@ -3873,6 +5181,13 @@ function wireEvents() {
   els.settingsClose.addEventListener("click", () => setSettingsPanelOpen(false));
   els.settingSmart.addEventListener("change", () => onSettingChange("smartLayout", els.settingSmart.checked));
   els.settingCrossings.addEventListener("change", () => onSettingChange("countCrossingsAsErrors", els.settingCrossings.checked));
+  els.settingNodeNode.addEventListener("change", () => onSpacingInput("nodeNode", els.settingNodeNode, SPACING_DEFAULTS.nodeNode));
+  els.settingNodeEdge.addEventListener("change", () => onSpacingInput("nodeEdge", els.settingNodeEdge, SPACING_DEFAULTS.nodeEdge));
+  els.settingEdgeEdge.addEventListener("change", () => onSpacingInput("edgeEdge", els.settingEdgeEdge, SPACING_DEFAULTS.edgeEdge));
+  els.settingSpacingReset.addEventListener("click", () => {
+    onSettingsPatch({ ...SPACING_DEFAULTS });
+    syncSettingsControls();
+  });
   els.btnMcp.addEventListener("click", () => setMcpPanelOpen(els.mcpPanel.classList.contains("hidden")));
   els.mcpClose.addEventListener("click", () => setMcpPanelOpen(false));
   els.mcpEnabled.addEventListener("change", () => onMcpEnabledChange());
@@ -3907,7 +5222,7 @@ function wireEvents() {
       event.dataTransfer.effectAllowed = "copy";
     } catch { /* ignore */ }
   });
-  els.paletteElements.addEventListener("dragend", () => { S.draggingPaletteKind = null; });
+  els.paletteElements.addEventListener("dragend", () => { S.draggingPaletteKind = null; showDropTarget(null); });
   els.paletteRelations.addEventListener("click", (event) => {
     const item = event.target.closest("[data-rel-kind]");
     if (item) activateRelation(item.dataset.relKind);
@@ -3918,6 +5233,9 @@ function wireEvents() {
   els.canvas.addEventListener("wheel", onCanvasWheel, { passive: false });
   els.canvas.addEventListener("dragover", onCanvasDragOver);
   els.canvas.addEventListener("drop", onCanvasDrop);
+  els.canvas.addEventListener("dragleave", (event) => {
+    if (!els.canvas.contains(event.relatedTarget)) showDropTarget(null);
+  });
   els.canvas.addEventListener("dblclick", onCanvasDoubleClick);
   els.canvasWrap.addEventListener("wheel", (event) => { if (event.target === els.canvasWrap) onCanvasWheel(event); }, { passive: false });
   els.connectBanner.addEventListener("click", (event) => {

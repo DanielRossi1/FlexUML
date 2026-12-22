@@ -16,9 +16,37 @@ fn samples_survive_mermaid_round_trip() {
         let report = MermaidImporter::new()
             .import(&source, ImportFormat::Mermaid, &sample.title)
             .expect("import must not fail");
-        // Timing diagrams export to Mermaid without any node: they are reported, not imported.
+        // Timing lanes export as subgraphs and their states as nodes, so the
+        // states come back by name. The time axis has no Mermaid form.
         if sample.kind == DiagramKind::Timing {
-            assert!(report.diagrams.is_empty());
+            let diagram = &report
+                .diagrams
+                .first()
+                .expect("the timing lanes import as one diagram")
+                .diagram;
+            let names: Vec<&str> = diagram.elements.iter().map(|e| e.name.as_str()).collect();
+            for lane in sample
+                .elements
+                .iter()
+                .filter(|e| e.kind.as_str() == "timing_lifeline")
+            {
+                assert!(
+                    names.contains(&lane.name.as_str()),
+                    "lane `{}` is lost",
+                    lane.name
+                );
+            }
+            for state in sample
+                .elements
+                .iter()
+                .filter(|e| e.kind.as_str() == "timing_state")
+            {
+                assert!(
+                    names.contains(&state.name.as_str()),
+                    "state `{}` is lost",
+                    state.name
+                );
+            }
             continue;
         }
         let diagram = &report

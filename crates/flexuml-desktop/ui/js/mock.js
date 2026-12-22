@@ -10,12 +10,10 @@ import { relationshipPoints } from "./geometry.js";
 // browser there is no backend, so those commands degrade gracefully: positions
 // and waypoints stay as given, the checks report nothing and auto layout says
 // it is unavailable.
-const NO_LAYOUT_OPTIONS = { nodeNode: 24, nodeEdge: 24, edgeEdge: 16, includeIsolated: true, countCrossingsAsErrors: false };
 const AUTO_LAYOUT_UNAVAILABLE = "Auto layout, routing and layout checks need the desktop app; the browser preview keeps positions as given.";
 
 let catalogCache = null;
 const FILE_KEY = "flexuml.mock.files";
-const RECENT_KEY = "flexuml.mock.recent";
 const SETTINGS_KEY = "flexuml.mock.appSettings";
 
 // Front matter metadata (mirrors the Rust codec; defaults are never written).
@@ -167,6 +165,13 @@ function encodeMarkdown(diagram) {
     if (value) frontLines.push(`${key}: ${yamlScalar(value)}`);
   }
   for (const key of META_FLAG_KEYS) if (meta[key] === false) frontLines.push(`${key}: false`);
+  const margins = diagram.layout;
+  if (margins && typeof margins === "object") {
+    frontLines.push("layout:");
+    frontLines.push(`  nodeSpacing: ${margins.nodeNode}`);
+    frontLines.push(`  nodeClearance: ${margins.nodeEdge}`);
+    frontLines.push(`  edgeClearance: ${margins.edgeEdge}`);
+  }
   frontLines.push("---");
   const front = frontLines.join("\n");
   const lines = [`id: ${yamlScalar(diagram.id || `diagram-${Date.now().toString(16)}`)}`];
@@ -227,6 +232,9 @@ function encodeMarkdown(diagram) {
       }
       if (rel.color) lines.push(`  color: ${yamlScalar(rel.color)}`);
       if (rel.lineWeight) lines.push(`  line_weight: ${yamlScalar(rel.lineWeight)}`);
+      if (rel.locked) lines.push("  locked: true");
+      if (rel.sourceSide) lines.push(`  source_side: ${yamlScalar(rel.sourceSide)}`);
+      if (rel.targetSide) lines.push(`  target_side: ${yamlScalar(rel.targetSide)}`);
       if (rel.props && typeof rel.props === "object" && Object.keys(rel.props).length) {
         lines.push("  props:");
         for (const key of Object.keys(rel.props).sort()) lines.push(`    ${yamlScalar(key)}: ${yamlScalar(rel.props[key])}`);
@@ -291,17 +299,27 @@ function parseMarkdown(markdown) {
       : [],
     color: rel.color != null ? String(rel.color) : null,
     lineWeight: rel.line_weight != null ? String(rel.line_weight) : null,
+    locked: rel.locked === true,
+    sourceSide: rel.source_side != null ? String(rel.source_side) : null,
+    targetSide: rel.target_side != null ? String(rel.target_side) : null,
     props: rel.props && typeof rel.props === "object" ? Object.fromEntries(Object.entries(rel.props).map(([k, v]) => [k, String(v)])) : {},
   }));
   const meta = defaultMeta();
   for (const key of META_TEXT_KEYS) if (front[key] != null) meta[key] = String(front[key]).trim();
   for (const key of META_FLAG_KEYS) if (front[key] === false) meta[key] = false;
+  // The mock front-matter reader is flat, so the nested `layout:` keys appear at the top.
+  const hasLayout = ["nodeSpacing", "nodeClearance", "edgeClearance"].some((key) => front[key] != null);
+  const margin = (value, fallback) => (Number.isFinite(Number(value)) && value != null ? Number(value) : fallback);
+  const layout = hasLayout
+    ? { nodeNode: margin(front.nodeSpacing, 24), nodeEdge: margin(front.nodeClearance, 24), edgeEdge: margin(front.edgeClearance, 16) }
+    : null;
   return {
     id: String(block.id || `diagram-${Date.now().toString(16)}`),
     title: String(front.title),
     kind: String(front.type),
     description,
     meta,
+    layout,
     elements,
     relationships,
   };
@@ -437,10 +455,12 @@ const PNG_UNSUPPORTED = "PNG export is not available in the browser preview; use
 // disabled status and every command is accepted without side effects.
 const MCP_DEFAULT_PORT = 3927;
 const MCP_TOOLS = [
-  "get_catalog", "get_example", "get_document", "create_diagram", "open_document",
-  "save_document", "apply_markdown", "add_element", "update_element", "remove_element",
-  "add_relationship", "update_relationship", "remove_relationship", "validate_diagram",
-  "layout_diagram", "export_diagram",
+  "get_catalog", "get_example", "get_document", "list_elements", "list_relationships",
+  "create_diagram", "import_mermaid", "open_document", "save_document", "apply_markdown",
+  "add_element", "update_element", "remove_element", "add_relationship", "update_relationship",
+  "remove_relationship", "validate_diagram", "layout_diagram", "route_diagram", "export_diagram",
+  "apply_batch", "render_diagram", "preview_batch", "diff_document", "apply_palette",
+  "update_document", "undo", "redo",
 ];
 const MCP_RESOURCES = [
   "flexuml://guide",
@@ -620,18 +640,16 @@ export async function mockInvoke(command, args = {}) {
       const markdown = await response.text();
       return { path: null, markdown, diagram: parseMarkdown(markdown), modifiedMs: null };
     }
-    case "validate_diagram":
-      return { semanticValid: true, errors: [], warnings: [], layoutIssues: [], isolated: [], options: NO_LAYOUT_OPTIONS };
     case "apply_palette_command":
       return mockApplyPalette(args.diagram, args.palette, args.overwrite === true);
     case "layout_diagram":
       throw AUTO_LAYOUT_UNAVAILABLE;
-    case "layout_report_command":
-      return { issues: [], isolated: [], options: NO_LAYOUT_OPTIONS };
     case "analyze_layout":
       return { issues: [], errors: [], labelAnchors: {} };
     case "settle_move":
       return { diagram: args.diagram, conflicts: [] };
+    case "fit_container_command":
+      return null;
     case "route_relationship_command":
       return null;
     case "find_free_position_command":
@@ -704,12 +722,3 @@ export function mockSaveDialog(defaultName) {
   return name.startsWith("/mock/") || name.startsWith("/") ? name : `/mock/${name}`;
 }
 
-export function recentFiles() {
-  try { return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch { return []; }
-}
-
-export function rememberFile(entry) {
-  const list = recentFiles().filter((item) => item.path !== entry.path);
-  list.unshift(entry);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
-}

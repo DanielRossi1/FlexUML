@@ -62,16 +62,16 @@ export const api = {
   settingsGet: () => invoke("settings_get"),
   settingsSave: (settings) => invoke("settings_save", { settings }),
   getExample: (kind) => invoke("get_example", { kind }),
-  validateDiagram: (diagram, options = null) => invoke("validate_diagram", { diagram, options }),
   layoutDiagram: (diagram, direction = "left-to-right", options = null) =>
     invoke("layout_diagram", { diagram, direction, options }),
   applyPalette: (diagram, palette, overwrite = false) =>
     invoke("apply_palette_command", { diagram, palette, overwrite }),
-  layoutReport: (diagram, options = null) => invoke("layout_report_command", { diagram, options }),
   // Layout services (all computed by the Rust domain; see layout_commands.rs).
   analyzeLayout: (diagram, options = null) => invoke("analyze_layout", { diagram, options }),
-  settleMove: (diagram, ids, reroute, options = null) =>
-    invoke("settle_move", { diagram, ids, reroute, options }),
+  // `previous` is the diagram before the move: locked routes follow their elements.
+  settleMove: (diagram, ids, reroute, options = null, previous = null) =>
+    invoke("settle_move", { diagram, ids, reroute, previous, options }),
+  fitContainer: (diagram, id, options = null) => invoke("fit_container_command", { diagram, id, options }),
   routeRelationship: (diagram, relationshipId, hint = null, options = null) =>
     invoke("route_relationship_command", { diagram, relationshipId, hint, options }),
   findFreePosition: (diagram, kind, width, height, x, y, options = null) =>

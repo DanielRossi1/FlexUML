@@ -24,12 +24,16 @@ mod coords;
 mod crossings;
 mod cycles;
 mod fold;
+mod grid;
 mod holes;
+pub(super) mod joint;
 mod layering;
 mod notes;
 mod packing;
+mod shelves;
 mod wrap;
 
+pub(super) use grid::{MAX_NODES as GRID_MAX_NODES, MIN_NODES as GRID_MIN_NODES};
 pub(super) use notes::group_notes;
 
 use std::collections::BTreeMap;
@@ -43,6 +47,8 @@ pub(super) struct Edge {
     pub weight: f64,
     /// Extent of the widest label along the primary axis (0 when none).
     pub label: f64,
+    /// `to` specializes `from`.
+    pub hierarchy: bool,
 }
 
 /// One level to arrange. Extents are `(primary, secondary)`.
@@ -104,6 +110,15 @@ pub(super) struct Variant {
     /// Router penalty of a bend (0 means the router default): a higher one
     /// gives straighter routes, a lower one lets routes bend to avoid crossings.
     pub bend: f64,
+    /// Levels of at least `grid::MIN_LEVEL` boxes are placed in a grid with
+    /// this wanted width over height, in tenths. 0 keeps the layered drawing.
+    pub grid: u8,
+    /// Levels of containers are packed in columns of their own heights
+    /// instead of grid cells (only with `grid`).
+    pub shelves: bool,
+    /// Packages and their content are searched together (see `joint`). The
+    /// value picks the search, 0 is off.
+    pub joint: u8,
 }
 
 /// Dummy nodes only reserve a corridor for the edge passing through.
@@ -137,7 +152,22 @@ pub(super) fn arrange(g: &LevelGraph, sp: &Spacing) -> Vec<(f64, f64)> {
 
     let mut layered_size = (0.0, 0.0);
     if !real.is_empty() {
-        let (positions, size) = layered(g, sp, &real, &merged);
+        let (positions, size) = if sp.variant.grid > 0 && real.len() >= grid::MIN_LEVEL {
+            let edges: Vec<Edge> = g.edges.iter().filter(|e| e.from != e.to).copied().collect();
+            let wide = f64::from(sp.variant.grid) / 10.0;
+            let aspect = if sp.target_aspect > 1.0 {
+                wide
+            } else {
+                1.0 / wide
+            };
+            if sp.variant.shelves && uneven(g, &real) {
+                shelves::arrange(g, sp, &real, &edges, aspect)
+            } else {
+                grid::arrange(g, sp, &real, &edges, aspect)
+            }
+        } else {
+            layered(g, sp, &real, &merged)
+        };
         for (v, p) in real.iter().zip(positions) {
             out[*v] = p;
         }
@@ -182,6 +212,14 @@ pub(super) fn arrange(g: &LevelGraph, sp: &Spacing) -> Vec<(f64, f64)> {
         }
     }
     out
+}
+
+/// Boxes of very different sizes (containers), few enough to be searched as
+/// columns.
+fn uneven(g: &LevelGraph, real: &[usize]) -> bool {
+    let areas = real.iter().map(|v| g.extents[*v].0 * g.extents[*v].1);
+    let (small, large) = areas.fold((f64::INFINITY, 0.0_f64), |(a, b), v| (a.min(v), b.max(v)));
+    real.len() <= 24 && large > 1.5 * small && large > 250_000.0
 }
 
 /// Layered drawing of the connected boxes `real` (indices into the level).

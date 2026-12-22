@@ -60,21 +60,21 @@ relationships:
   to: extract
   waypoints:
   - x: 245.0
-    y: 202.0
+    y: 198.0
 - id: d2
   kind: dag_dependency
   from: extract
   to: clean
   waypoints:
   - x: 603.3333333333334
-    y: 195.0
+    y: 196.66666666666666
 - id: d3
   kind: dag_dependency
   from: extract
   to: enrich
   waypoints:
   - x: 603.3333333333334
-    y: 225.0
+    y: 223.33333333333331
 - id: d4
   kind: dag_dependency
   from: clean
@@ -95,5 +95,5 @@ relationships:
   to: load
   waypoints:
   - x: 1025.0
-    y: 202.0
+    y: 198.0
 ```

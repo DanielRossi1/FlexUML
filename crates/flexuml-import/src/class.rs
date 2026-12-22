@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use flexuml_domain::{DiagramKind, Element, ElementKind, Relationship};
 
 use crate::common::{
-    clean_text, find_unquoted, first_word, unquote, Failure, Ids, Line, Outcome, Parse,
+    clean_text, decode_entities, find_unquoted, first_word, statement_body, unquote, Failure, Ids,
+    Line, Outcome, Parse,
 };
 
 /// Arrow token, relationship kind and whether the endpoints are reversed.
@@ -34,10 +35,10 @@ enum Block {
     Class {
         id: String,
     },
-    /// `namespace` bodies: class diagrams have no package kind, so the
-    /// classes inside are imported flat. The block only tracks its closing `}`.
+    /// `namespace` bodies: a package holding the classes declared inside.
     Namespace {
         line: usize,
+        id: String,
     },
 }
 
@@ -45,6 +46,7 @@ struct Class {
     ids: Ids,
     outcome: Outcome,
     classes: BTreeMap<String, String>,
+    packages: BTreeMap<String, String>,
     blocks: Vec<Block>,
 }
 
@@ -53,6 +55,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
         ids: Ids::default(),
         outcome: Outcome::new(DiagramKind::Class),
         classes: BTreeMap::new(),
+        packages: BTreeMap::new(),
         blocks: Vec::new(),
     };
     for line in &lines[1..] {
@@ -60,7 +63,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
     }
     if let Some(block) = state.blocks.last() {
         let line = match block {
-            Block::Namespace { line } => *line,
+            Block::Namespace { line, .. } => *line,
             Block::Class { .. } => lines.last().map(|line| line.no).unwrap_or(1),
         };
         return Err(Failure::new(line, "block is never closed with `}`"));
@@ -81,7 +84,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
 impl Class {
     fn statement(&mut self, line: &Line) -> Parse<()> {
         let no = line.no;
-        let text = line.text.trim().trim_end_matches(';').trim();
+        let text = statement_body(&line.text);
         if text.is_empty() {
             return Ok(());
         }
@@ -111,18 +114,11 @@ impl Class {
             }
             "title" => self.outcome.title = Some(clean_text(rest)),
             "namespace" => {
-                self.outcome.warn(
-                    no,
-                    format!(
-                        "namespace `{}` has no class-diagram equivalent; its classes were imported without grouping",
-                        rest.trim_end_matches('{').trim()
-                    ),
-                );
-                if rest.trim_end().ends_with('{') {
-                    self.blocks.push(Block::Namespace { line: no });
-                } else {
+                if !rest.trim_end().ends_with('{') {
                     return Err(Failure::new(no, "namespace without `{`"));
                 }
+                let id = self.ensure_package(rest.trim_end().trim_end_matches('{').trim());
+                self.blocks.push(Block::Namespace { line: no, id });
             }
             "class" => self.class_statement(rest, no)?,
             "note" => self.note(rest, no)?,
@@ -183,6 +179,14 @@ impl Class {
             return Err(Failure::new(no, "class statement without a name"));
         }
         let id = self.ensure_class(&name);
+        if let Some(Block::Namespace { id: package, .. }) = self.blocks.last() {
+            if *package != id {
+                let package = package.clone();
+                if let Some(element) = self.outcome.diagram.element_mut(&id) {
+                    element.parent = Some(package);
+                }
+            }
+        }
         if let Some(label) = label.filter(|label| !label.is_empty()) {
             if let Some(element) = self.outcome.diagram.element_mut(&id) {
                 element.name = label;
@@ -209,7 +213,7 @@ impl Class {
             }
             None => (None, rest),
         };
-        let text = clean_text(&unquote(text));
+        let text = unquote(text);
         if text.is_empty() {
             return Err(Failure::new(no, "note without text"));
         }
@@ -233,6 +237,39 @@ impl Class {
                 .push_relationship(Relationship::new(rel, "dependency", id, class));
         }
         Ok(())
+    }
+
+    /// The package of a `namespace`. The exporter adds `_ns` when a class (or
+    /// the `«package»` class standing for the same package) has the name.
+    fn ensure_package(&mut self, namespace: &str) -> String {
+        let name = unquote(namespace);
+        let name = name.strip_suffix("_ns").unwrap_or(&name).to_owned();
+        if let Some(id) = self.packages.get(&name) {
+            return id.clone();
+        }
+        // A package that is also declared as a `«package»` class is the same element.
+        let declared = self.classes.get(&name).cloned().filter(|id| {
+            self.outcome
+                .diagram
+                .element(id)
+                .is_some_and(|e| e.kind.as_str() == "package")
+        });
+        if let Some(id) = declared {
+            self.packages.insert(name, id.clone());
+            return id;
+        }
+        let id = self.ids.element(&name);
+        self.packages.insert(name.clone(), id.clone());
+        self.outcome
+            .diagram
+            .push_element(Element::with_catalog_size(
+                id.clone(),
+                "package",
+                name,
+                0.0,
+                0.0,
+            ));
+        id
     }
 
     /// Returns the id of a class, creating it on first use.
@@ -271,12 +308,13 @@ impl Class {
             "abstract" => Some("abstract_class"),
             "enumeration" => Some("enum"),
             "object" => Some("object"),
+            "package" => Some("package"),
             _ => None,
         };
         if let Some(element) = self.outcome.diagram.element_mut(id) {
             match kind {
                 Some(kind) => element.kind = ElementKind::from(kind),
-                None => element.stereotype = Some(annotation.to_owned()),
+                None => element.stereotype = Some(decode_entities(annotation)),
             }
         }
     }
@@ -284,9 +322,11 @@ impl Class {
     fn member(&mut self, id: &str, text: &str) {
         if let Some(element) = self.outcome.diagram.element_mut(id) {
             if text.contains('(') {
-                element.methods.push(text.to_owned());
+                element
+                    .methods
+                    .push(decode_entities(&method_text(&generics(text))));
             } else {
-                element.attributes.push(text.to_owned());
+                element.attributes.push(decode_entities(&generics(text)));
             }
         }
     }
@@ -358,4 +398,45 @@ fn endpoint(tokens: &[&str], right_side: bool, no: usize) -> Parse<(String, Opti
 fn annotation_of(text: &str) -> Option<&str> {
     let inner = text.strip_prefix("<<")?.strip_suffix(">>")?;
     Some(inner.trim())
+}
+
+/// Mermaid writes `List~Order~` for `List<Order>`. A leading `~` is the package
+/// visibility and stays. Text with unpaired marks is kept as it is.
+fn generics(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let part_of_name = |ch: Option<&char>| ch.is_some_and(|ch| ch.is_alphanumeric() || *ch == '_');
+    let mut depth = 0usize;
+    let mut out = String::with_capacity(text.len());
+    for (index, &ch) in chars.iter().enumerate() {
+        if ch != '~' || index == 0 {
+            out.push(ch);
+        } else if part_of_name(chars.get(index - 1)) && part_of_name(chars.get(index + 1)) {
+            depth += 1;
+            out.push('<');
+        } else if depth > 0 {
+            depth -= 1;
+            out.push('>');
+        } else {
+            return text.to_owned();
+        }
+    }
+    if depth == 0 {
+        out
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Mermaid writes the return type after a space, `pay() bool` for `pay(): bool`.
+fn method_text(text: &str) -> String {
+    let Some(end) = text.rfind(')') else {
+        return text.to_owned();
+    };
+    let (head, tail) = text.split_at(end + 1);
+    let result = tail.trim();
+    if tail.starts_with(' ') && result.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        format!("{head}: {result}")
+    } else {
+        text.to_owned()
+    }
 }

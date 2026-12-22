@@ -7,7 +7,7 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use flexuml_application::{DiagramUseCases, ExportFormat, ExportOptions, ImportFormat};
-use flexuml_domain::{check_layout, DiagramKind, LayoutDirection, LayoutOptions};
+use flexuml_domain::{DiagramKind, LayoutDirection, LayoutOptions};
 use flexuml_export::DecorSwitches;
 use flexuml_samples::sample_diagram;
 use flexuml_storage::AppSettings;
@@ -16,10 +16,10 @@ use tauri::State;
 
 use crate::dto::{
     build_catalog, CatalogDto, DiagramDto, DocumentPollDto, ExportedBytesDto, ImportIssueDto,
-    ImportReportDto, ImportedDiagramDto, LayoutOptionsDto, LayoutReportDto, LayoutResultDto,
-    OpenedDocumentDto, SavedDocumentDto, ValidationReportDto,
+    ImportReportDto, ImportedDiagramDto, LayoutOptionsDto, LayoutResultDto, OpenedDocumentDto,
+    SavedDocumentDto,
 };
-use crate::mcp::ops::{run_auto_layout, validation_report};
+use crate::mcp::ops::run_auto_layout;
 use crate::mcp::{BridgeResponse, McpManager, McpStatusDto};
 use crate::settings::SettingsState;
 
@@ -96,7 +96,7 @@ pub fn new_diagram(
     Ok(DiagramDto::from(&diagram))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn encode_markdown(state: State<'_, AppState>, diagram: DiagramDto) -> Result<String, String> {
     let diagram = diagram.into_domain()?;
     state
@@ -105,7 +105,7 @@ pub fn encode_markdown(state: State<'_, AppState>, diagram: DiagramDto) -> Resul
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn parse_markdown(state: State<'_, AppState>, markdown: String) -> Result<DiagramDto, String> {
     let diagram = state
         .service
@@ -147,7 +147,7 @@ fn import_report_dto(
 }
 
 /// Imports pasted Mermaid text (`markdown` = true for Markdown with ```mermaid blocks).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_mermaid(
     state: State<'_, AppState>,
     source: String,
@@ -162,7 +162,7 @@ pub fn import_mermaid(
 }
 
 /// Imports a `.mmd` or `.md` file chosen with the file dialog.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_mermaid_file(
     state: State<'_, AppState>,
     path: String,
@@ -178,7 +178,7 @@ pub fn import_mermaid_file(
     import_report_dto(&state, &source, format, &stem)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_document(
     state: State<'_, AppState>,
     path: String,
@@ -202,7 +202,7 @@ pub fn open_document(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_document(
     state: State<'_, AppState>,
     path: String,
@@ -224,7 +224,7 @@ pub fn save_document(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_diagram(
     state: State<'_, AppState>,
     diagram: DiagramDto,
@@ -242,7 +242,7 @@ pub fn export_diagram(
     String::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_diagram_bytes(
     state: State<'_, AppState>,
     diagram: DiagramDto,
@@ -270,7 +270,7 @@ pub fn export_diagram_bytes(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_export_file(
     state: State<'_, AppState>,
     path: String,
@@ -288,7 +288,7 @@ pub fn save_export_file(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_example(state: State<'_, AppState>, kind: String) -> Result<OpenedDocumentDto, String> {
     let kind = DiagramKind::from_id(kind.trim())
         .ok_or_else(|| format!("unknown diagram kind `{kind}`"))?;
@@ -305,19 +305,7 @@ pub fn get_example(state: State<'_, AppState>, kind: String) -> Result<OpenedDoc
     })
 }
 
-#[tauri::command]
-pub fn validate_diagram(
-    diagram: DiagramDto,
-    options: Option<LayoutOptionsDto>,
-) -> Result<ValidationReportDto, String> {
-    let diagram = diagram.into_domain()?;
-    let resolved = options
-        .map(|value| LayoutOptions::from(&value))
-        .unwrap_or_default();
-    Ok(validation_report(&diagram, &resolved))
-}
-
-#[tauri::command]
+#[tauri::command(async)]
 pub fn apply_palette_command(
     diagram: DiagramDto,
     palette: String,
@@ -337,7 +325,7 @@ pub fn apply_palette_command(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn layout_diagram(
     diagram: DiagramDto,
     direction: Option<String>,
@@ -359,35 +347,13 @@ pub fn layout_diagram(
     };
     let resolved = options
         .map(|value| LayoutOptions::from(&value))
-        .unwrap_or_default();
+        .unwrap_or_else(|| LayoutOptions::for_diagram(&diagram));
     let (laid_out, report, changed) = run_auto_layout(&diagram, direction, &resolved);
     Ok(LayoutResultDto {
         diagram: DiagramDto::from(&laid_out),
         direction: direction.id(),
         report,
         changed,
-    })
-}
-
-#[tauri::command]
-pub fn layout_report_command(
-    diagram: DiagramDto,
-    options: Option<LayoutOptionsDto>,
-) -> Result<LayoutReportDto, String> {
-    let diagram = diagram.into_domain()?;
-    let resolved = options
-        .map(|value| LayoutOptions::from(&value))
-        .unwrap_or_default();
-    Ok(LayoutReportDto {
-        issues: check_layout(&diagram, &resolved)
-            .iter()
-            .map(crate::dto::LayoutIssueDto::from)
-            .collect(),
-        isolated: flexuml_domain::isolated_elements(&diagram)
-            .into_iter()
-            .map(|element| element.id.clone())
-            .collect(),
-        options: LayoutOptionsDto::from(&resolved),
     })
 }
 

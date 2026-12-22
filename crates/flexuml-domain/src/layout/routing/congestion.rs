@@ -108,7 +108,6 @@ pub(super) fn find(
             if !(movable[a] || movable[b]) {
                 continue;
             }
-            let mated = scene.mates.is(a, b);
             let mut zones = Vec::new();
             if let (Some(p), Some(q)) = (ends[a], ends[b]) {
                 for e in [p.0, p.1] {
@@ -133,9 +132,8 @@ pub(super) fn find(
                             kind: Kind::Crossing,
                         });
                         found = found.saturating_sub(1);
-                    } else if !mated
-                        && parallel_segment_violation(*a1, *a2, *b1, *b2, options.edge_edge, 4.0)
-                            .is_some()
+                    } else if parallel_segment_violation(*a1, *a2, *b1, *b2, options.edge_edge, 4.0)
+                        .is_some()
                     {
                         let at = Point::new((b1.x + b2.x) / 2.0, (b1.y + b2.y) / 2.0);
                         out.push(Conflict {

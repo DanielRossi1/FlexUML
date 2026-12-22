@@ -279,12 +279,6 @@ pub trait DiagramUseCases: Send + Sync {
         diagram: &Diagram,
         format: ExportFormat,
     ) -> Result<SavedExport, AppError>;
-    fn save_export_bytes(
-        &self,
-        location: &str,
-        diagram: &Diagram,
-        format: ExportFormat,
-    ) -> Result<String, AppError>;
     /// Imports Mermaid (or Markdown with Mermaid blocks), lays out every
     /// diagram and validates it. Blocks that fail are reported, not dropped
     /// silently; `direction` overrides the layout direction of the source.
@@ -295,4 +289,38 @@ pub trait DiagramUseCases: Send + Sync {
         default_title: &str,
         direction: Option<LayoutDirection>,
     ) -> Result<ImportReport, AppError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_format_from_path_ignores_extension_case() {
+        assert_eq!(
+            ImportFormat::from_path("flow.MMD"),
+            Some(ImportFormat::Mermaid)
+        );
+        assert_eq!(
+            ImportFormat::from_path("flow.Mermaid"),
+            Some(ImportFormat::Mermaid)
+        );
+        assert_eq!(
+            ImportFormat::from_path("notes.MD"),
+            Some(ImportFormat::MermaidMarkdown)
+        );
+        assert_eq!(
+            ImportFormat::from_path("notes.Markdown"),
+            Some(ImportFormat::MermaidMarkdown)
+        );
+        assert_eq!(ImportFormat::from_path("notes.txt"), None);
+    }
+
+    #[test]
+    fn export_format_from_id_ignores_case() {
+        assert_eq!(ExportFormat::from_id("PNG"), Some(ExportFormat::Png));
+        assert_eq!(ExportFormat::from_id(" Svg "), Some(ExportFormat::Svg));
+        assert_eq!(ExportFormat::from_id("PUML"), Some(ExportFormat::PlantUml));
+        assert_eq!(ExportFormat::from_id("pdf"), None);
+    }
 }

@@ -20,6 +20,23 @@ jobs:
         id: build
         uses: snapcore/action-build@v1
 
+      - name: Check no bundled GL stack
+        # A bundled Mesa/EGL/GL stack breaks EGL on NVIDIA hosts (see snap/snapcraft.yaml prime:).
+        # The gnome extension platform and the opengl interface must provide GL.
+        run: |
+          set -eu
+          sudo apt-get install -y squashfs-tools
+          # Package docs, bug-script and lintian files of the GL libs are harmless and ignored.
+          offenders=$(unsquashfs -l "${{ steps.build.outputs.snap }}" \
+            | grep -vE '/usr/share/(doc|bug|lintian)/' \
+            | grep -E 'libEGL|libGL|libOpenGL|libglapi|libgbm|libdrm_|libwayland-egl|libepoxy|/dri/|glvnd|glib-2\.0/schemas' || true)
+          if [ -n "$offenders" ]; then
+            echo "::error::The snap bundles a GL/EGL stack. Add the paths to prime: exclusions in snap/snapcraft.yaml. Offending paths:"
+            echo "$offenders"
+            exit 1
+          fi
+          echo "No bundled GL stack found."
+
       - name: Upload snap artifact
         uses: actions/upload-artifact@v7
         with:

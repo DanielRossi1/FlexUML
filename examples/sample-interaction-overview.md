@@ -81,7 +81,7 @@ relationships:
   to: cart
   waypoints:
   - x: 420.0
-    y: 89.0
+    y: 81.0
 - id: f3
   kind: control_flow
   from: cart

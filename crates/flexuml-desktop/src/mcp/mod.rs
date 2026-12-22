@@ -701,10 +701,6 @@ impl McpManager {
             .clone()
     }
 
-    pub fn forget_document(&self) {
-        *self.document.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    }
-
     /// Fetches the live document from the frontend, falling back to the cache.
     pub async fn load_document(
         &self,

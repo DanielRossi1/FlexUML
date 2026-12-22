@@ -54,7 +54,7 @@ Each imported diagram is laid out with the deterministic auto-layout (left-to-ri
 - Cardinalities `"1"`, `"*"` and labels after `:`.
 - `class Shape~T~` and `Shape` are the same class; the generic suffix stays in the name.
 - `note "text"` becomes a note element; `note for X "text"` becomes a note plus a `dependency` from the note to X (the catalog has no dedicated note link), so it is not isolated.
-- `namespace` blocks: class diagrams have no package kind, so their classes are imported without grouping, with a warning.
+- `namespace` blocks become packages holding the classes declared inside them.
 
 ### State
 
@@ -99,8 +99,8 @@ Mermaid cannot carry some FlexUML information, so these are not restored:
 
 ```bash
 flexuml import process.mmd -o process.flexuml.md
-flexuml import docs/architecture.md --out-dir diagrams/ --direction lr
-flexuml import docs/architecture.md --out-dir diagrams/ --force
+flexuml import meeting-notes.md --out-dir diagrams/ --direction lr
+flexuml import meeting-notes.md --out-dir diagrams/ --force
 ```
 
 - A single diagram goes to `-o` (default `<stem>.flexuml.md`). Several diagrams are written to `--out-dir`, one file per diagram named after its label; blocks that share a label get `-2`, `-3`, ... suffixes.

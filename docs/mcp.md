@@ -5,7 +5,7 @@ FlexUML includes a **Model Context Protocol (MCP) server** so that AI agents can
 - **Transport**: Streamable HTTP (JSON responses), bound to the loopback interface only.
 - **Endpoint**: `http://127.0.0.1:3927/mcp`
 - **Authentication**: bearer token, generated on first run and regeneratable from the app.
-- **Scope**: the 23 tools, the 3 prompts and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 21 example resources, 25 entries in total), plus the built-in guide sent to clients at initialization.
+- **Scope**: the 28 tools, the 3 prompts and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 22 example resources, 26 entries in total), plus the built-in guide sent to clients at initialization.
 
 The implementation lives in `crates/flexuml-desktop/src/mcp/`: `mod.rs` (settings, manager, live bridge), `ops.rs` (guardrail-aware helpers), and `server.rs` (tools, resources, HTTP router).
 
@@ -117,7 +117,7 @@ curl -s http://127.0.0.1:3927/mcp \
 
 ## Compact results
 
-Mutating tools (`create_diagram`, `open_document`, `save_document`, `apply_markdown`, `add_element`, `update_element`, `remove_element`, `add_relationship`, `update_relationship`, `remove_relationship`, `apply_batch`, `layout_diagram`, `apply_palette`, `update_document`, `undo`, `redo`) return a compact result by default, so large diagrams stay under agent tool-result limits:
+Mutating tools (`create_diagram`, `open_document`, `save_document`, `apply_markdown`, `add_element`, `update_element`, `remove_element`, `add_relationship`, `update_relationship`, `remove_relationship`, `apply_batch`, `layout_diagram`, `route_diagram`, `apply_palette`, `update_document`, `undo`, `redo`) return a compact result by default, so large diagrams stay under agent tool-result limits:
 
 ```json
 {
@@ -150,11 +150,11 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 
 | Tool | Description |
 | --- | --- |
-| `get_catalog` | Return the FlexUML catalog: 21 diagram kinds with allowed element and relationship kinds |
+| `get_catalog` | Return the FlexUML catalog: 22 diagram kinds with allowed element and relationship kinds |
 | `get_example` | Return a complete example diagram of the requested kind as Markdown and JSON |
 | `get_document` | Read the document currently open in the live FlexUML editor, with validation and layout report |
-| `list_elements` | Search the elements of the open document. Read-only. Optional filters: `kind`, `name` (case-insensitive substring), `parent` (container id), `stereotype`; `limit` (default 200, maximum 1000). Returns compact rows `{id, kind, name, parent, stereotype}` with `count`, `returned` and `truncated` |
-| `list_relationships` | Search the relationships of the open document. Read-only. Optional filters: `kind`, `label` (case-insensitive substring), `from`, `to`; `limit`. Returns rows `{id, kind, label, from, to, stereotype}` with `count`, `returned` and `truncated` |
+| `list_elements` | Search the elements of the open document. Read-only. Optional filters: `kind`, `name` (case-insensitive substring), `parent` (container id), `stereotype`. `limit` (default 200, maximum 1000). `geometry: true` adds `x`, `y`, `width`, `height` and `locked` to every row. Returns compact rows `{id, kind, name, parent, stereotype}` with `count`, `returned` and `truncated` |
+| `list_relationships` | Search the relationships of the open document. Read-only. Optional filters: `kind`, `label` (case-insensitive substring), `from`, `to`. `limit`. `geometry: true` adds `points` (the full routed polyline, anchors included), `locked`, `sourceSide` and `targetSide`. Returns rows `{id, kind, label, from, to, stereotype}` with `count`, `returned` and `truncated` |
 | `create_diagram` | Create a new empty diagram of the requested kind and load it in the live editor |
 | `import_mermaid` | Import Mermaid (flowchart, sequence, class, state, C4) or Markdown with mermaid blocks as FlexUML Markdown; with `open` the first result is loaded in the live editor |
 | `open_document` | Open a FlexUML Markdown file from disk and load it in the live editor |
@@ -169,8 +169,9 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 | `apply_batch` | Apply many semantic changes (add/update/remove elements and relationships) in one atomic call. See [Batch operations](#batch-operations) |
 | `validate_diagram` | Validate semantic rules and layout guardrails; returns errors, layout issues (each listed once) with aggregate counts, and isolated elements |
 | `layout_diagram` | Run the deterministic auto-layout (respects locked elements) and mirror the result in the live editor |
+| `route_diagram` | Re-route the arrows without moving any element: all of them, or only the relationship `ids`. Locked routes are kept. Returns `requested` and `lockedKept`. Undoable |
 | `export_diagram` | Export the diagram to Mermaid, PlantUML, SVG or PNG. With `path` the file is written and the reply is compact; without it the content is returned inline (max 32 KB) |
-| `update_document` | Set title, subtitle, project, author, organization, version, status, date, the `frame`/`showTitle`/`titleBlock` switches and the Markdown description without re-sending the diagram. Partial update; an empty string clears a field |
+| `update_document` | Set title, subtitle, project, author, organization, version, status, date, the `frame`/`showTitle`/`titleBlock` switches, the layout spacing (`nodeSpacing`/`nodeClearance`/`edgeClearance`) and the Markdown description without re-sending the diagram. Partial update. An empty string clears a field |
 | `render_diagram` | Render the open (or supplied) diagram to a PNG image (default) or SVG text, bounded in size. Read-only |
 | `preview_batch` | Dry run of `apply_batch`: same input, applied to a copy and not committed. Read-only |
 | `diff_document` | Compact change list against the last saved version on disk or a history snapshot. Read-only |
@@ -181,19 +182,19 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 Common parameters:
 
 - `add_element`: `kind` (required), `id`, `name`, `text`, `isAbstract`, `x`, `y`, `width`, `height`, `stereotype`, `attributes`, `methods`, `color`, `parent`, `locked`, `props`, `override`.
-- `update_element`: `id` (required), any of the element fields, and `override`. An empty `stereotype`, `color` or `parent` clears the field; a provided `props` replaces the whole map.
+- `update_element`: `id` (required), any of the element fields, `fitToContent` (containers only: resize the container to its children, inner routes and labels plus padding and title band, keeping the children in place and re-routing its arrows, a locked container needs `override`), and `override`. An empty `stereotype`, `color` or `parent` clears the field. A provided `props` replaces the whole map.
 - `remove_element`: `id` (required); `override: true` is needed to delete a locked element.
-- `add_relationship`: `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints` (list of `{x, y}`), `color` (hex), `lineWeight` (`thin`, `normal` or `bold`; automatic when omitted: thin inside one top-level container, normal across containers), `props`. Omitting `waypoints` auto-routes the relationship around elements and other relationships.
-- `update_relationship`: `id` (required) and any relationship field. A provided `waypoints` list replaces the route; `[]` returns to automatic routing. An empty `color` clears the line colour (back to inheriting the source element's colour). An empty `lineWeight` returns to automatic.
+- `add_relationship`: `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints` (list of `{x, y}`), `color` (hex), `lineWeight` (`thin`, `normal` or `bold`, automatic when omitted: thin inside one top-level container, normal across containers), `locked`, `sourceSide`, `targetSide` (`top`, `right`, `bottom`, `left`, the side the arrow leaves from / arrives at, automatic when omitted), `props`. Omitting `waypoints` auto-routes the relationship around elements and other relationships.
+- `update_relationship`: `id` (required) and any relationship field. A provided `waypoints` list replaces the route. `[]` returns to automatic routing. An empty `color` clears the line colour (back to inheriting the source element's colour). An empty `lineWeight`, `sourceSide` or `targetSide` returns to automatic. Setting a side re-routes the arrow with it. `locked: true` freezes the route (it needs an existing route: let FlexUML route the arrow, then lock it, a batch cannot lock an arrow it has not routed yet). Changing the endpoints, `waypoints` or sides of a locked relationship needs `override: true`, like moving a locked element. `locked: false` unlocks it.
 - `apply_palette`: `palette` (required: `default`, `pastel`, `vivid` or `colorblind`), `overwrite` (default `false`), `diagram`, `sync`, `includeDocument`. Returns `assignments` as `{elementId: color}`.
-- `layout_diagram`: `direction` (`left-to-right`, the default, or `top-to-bottom`) and optional `options` with `nodeNode`, `nodeEdge`, `edgeEdge` and `includeIsolated`.
+- `layout_diagram`: `direction` (`left-to-right`, the default, or `top-to-bottom`) and optional `options` with `nodeNode`, `nodeEdge`, `edgeEdge` and `includeIsolated`. Margins not given in `options` come from the document.
 - `validate_diagram`: optional `options` with the same margin fields.
 - `export_diagram`: `format` (`mermaid`, `plantuml`, `svg` or `png`) and optional `path`. With `path` the reply is compact: `savedTo`, `format`, `mimeType`, `byteLength` and, for SVG/PNG, `width` and `height` (no content). Without `path` the content is inline (`text`, or `base64` for PNG); an export over 32 KB is refused with a hint to pass `path`.
-- `create_diagram`: `kind` (required), `title`, `description`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `sync`.
+- `create_diagram`: `kind` (required), `title`, `description`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `nodeSpacing`, `nodeClearance`, `edgeClearance`, `sync`.
   A new diagram never inherits the file path of the previous document: it has no path until you pass one to `save_document` or save it from the editor.
 - Generated ids are one above the highest number already used with the same prefix (`class-1`, `class-2`, `class-4` makes the next `class-5`), so gaps left by removed elements are not refilled (removing the highest-numbered element does free its number).
 - `note` elements: `name` is the identifier and `text` is the visible multi-line body (word-wrapped, at most 280 units wide). Without `width`/`height` the note is sized from the text; with an empty `text` the name is shown.
-- `update_document`: any of `title`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `description` (Markdown body), plus `diagram`, `sync`, `includeDocument`. Only the fields you pass change; an empty string clears a text field. It goes through the edit lock and the undo history.
+- `update_document`: any of `title`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `nodeSpacing`, `nodeClearance`, `edgeClearance`, `resetSpacing`, `description` (Markdown body), plus `diagram`, `sync`, `includeDocument`. Only the fields you pass change. An empty string clears a text field. It goes through the edit lock and the undo history.
 - `get_document`: optional `summary: true` returns counts and the validation summary only (use it for large documents).
 - `import_mermaid`: `source` (required; Mermaid text, or Markdown containing ```` ```mermaid ```` blocks), `open`. See [mermaid-import.md](mermaid-import.md) for the supported syntax.
 - `open_document` / `save_document`: `path` (absolute path), `sync`; `save_document` uses the current path when `path` is omitted.
@@ -218,14 +219,14 @@ Use `apply_batch` for many changes.
 
 `apply_batch` applies an ordered list of operations to one copy of the open document and commits the result once (one editor sync). Later operations may reference ids created earlier in the same batch.
 
-Each operation is an object with `op` plus the same fields as the matching single tool. Fields that do not apply to the chosen `op` are ignored.
+Each operation is an object with `op` plus the same fields as the matching single tool. Fields of another `op` are ignored. A field that no operation knows, such as a typo, is rejected with an error.
 
 | `op` | Fields |
 | --- | --- |
 | `add_element` | `kind` (required), `id`, `name`, `text`, `isAbstract`, `x`, `y`, `width`, `height`, `stereotype`, `attributes`, `methods`, `color`, `parent`, `locked`, `props` |
-| `update_element` | `id` (required), and any element field above except `kind` |
+| `update_element` | `id` (required), `fitToContent`, and any element field above except `kind` |
 | `remove_element` | `id` (required) |
-| `add_relationship` | `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints`, `color`, `props` |
+| `add_relationship` | `kind`, `from`, `to` (required), `id`, `label`, `source_multiplicity`, `target_multiplicity`, `stereotype`, `order`, `waypoints`, `color`, `lineWeight`, `locked`, `sourceSide`, `targetSide`, `props` |
 | `update_relationship` | `id` (required), and any relationship field above except `kind`, `from` and `to` (which may be provided to change endpoints) |
 | `remove_relationship` | `id` (required) |
 
@@ -237,7 +238,7 @@ Rules:
 - When the batch leaves guardrail issues among the items it touched, FlexUML re-runs the automatic layout (locked elements stay put) before deciding. Items with explicit coordinates can move in that case.
 - Layout checks run after FlexUML has placed, sized and routed everything. Layout issues (overlap, too close, near node, edge overlap, crossing...) on elements added without coordinates or relationships added without waypoints never reject the batch: they come back as `layoutWarnings` (`count`, `byKind`, `examples`, `hint`) and `layout_diagram` resolves them. Semantic errors always reject, and so do layout issues that involve only explicit coordinates or waypoints, unless `override: true` is passed (`override` keeps its meaning for explicit geometry).
 - The success result is compact: `applied` (counts), `createdIds`, `updatedIds`, `removedIds`, `counts`, a `validation` summary and `synced`. See Compact results below; add `includeDocument: true` for the full document.
-- Elements that the batch moves or resizes get their attached relationships re-routed once, after all operations, also with `override: true` (override only waives guardrail rejections). Relationships that the batch gives explicit `waypoints` keep them.
+- Elements that the batch moves or resizes get their attached relationships re-routed once, after all operations. So do relationships whose `sourceSide` or `targetSide` changes, unless they are locked. This happens also with `override: true` (override only waives guardrail rejections). Relationships that the batch gives explicit `waypoints` keep them.
 
 Example:
 
@@ -274,16 +275,27 @@ booleans `frame`, `showTitle` and `titleBlock` (set to `false`). The title
 block falls back to the profile saved in the app settings for author,
 organization and project, and shows the document file name and its date.
 
+## Layout spacing
+
+The margins of a document (`nodeSpacing` between nodes, `nodeClearance` between a route and an unrelated node, `edgeClearance` between parallel routes, defaults 24, 24, 16, each between 4 and 200) are stored in its front matter, so the editor, the CLI and CI checks use the same values. Every MCP tool (guardrails of `add_element`/`update_element`/..., batch routing, `layout_diagram`, `validate_diagram`) uses the document margins. Set them with `update_document` (or `create_diagram`). Changing them re-routes every relationship, and `resetSpacing: true` goes back to the defaults. Explicit `options` on `layout_diagram` and `validate_diagram` override them for one call.
+
 ## Layout Guardrails for Agents
 
 Agents should follow the same rules as the editor (see [uml-support.md](uml-support.md) for the exempt layers):
 
 - Default margins are 24 units between nodes, 24 units between a node and an unrelated edge, and 16 units between parallel edges. Edges may not pass through unrelated elements. Crossings are reported as `edge_crossing` warnings and do not block edits or `--strict` checks unless `countCrossingsAsErrors` is set.
-- Relationships are auto-routed. `add_relationship` without `waypoints` picks a route that avoids elements and other edges. Moving or resizing an element always re-routes its relationships (once at the end of a batch); `override: true` only waives guardrail rejections. Relationships with explicit `waypoints` in the same batch keep them. Explicit `waypoints` are used as given when the relationship is created.
+- Relationships are auto-routed. `add_relationship` without `waypoints` picks a route that avoids elements and other edges. Moving or resizing an element always re-routes its relationships (once at the end of a batch). `override: true` only waives guardrail rejections. Relationships with explicit `waypoints` in the same batch keep them. Explicit `waypoints` are used as given when the relationship is created, but the app may recompute the stored waypoints of an unlocked relationship later (moves, spacing changes, `layout_diagram`). Only a relationship with `locked: true` keeps its route. Locked routes still act as obstacles for the other routes, follow their elements when both ends move together (only the end waypoint follows when one end moves) and are still reported by the checker. A side that cannot be honoured falls back to automatic ports and is reported as `edge_side_ignored`.
 - Background layers (`system_boundary`, `architecture_boundary`, `partition`, `fragment`, `timing_lifeline`, `graph_group`), elements with a `parent`, and `port` elements are exempt from the node spacing checks.
 - Omit `x` and `y` on `add_element` to let FlexUML place the element in a free spot. Explicit positions that break the guardrails are rejected unless you pass `override: true`.
 - Elements with `locked: true` cannot be moved, resized, reparented or deleted unless you pass `override: true`. Auto-layout never moves locked elements.
 - The recommended workflow is: inspect with `get_document`, describe the change semantically with the element and relationship tools (or `apply_batch` for many changes), run `layout_diagram` when the diagram has grown, and check `validate_diagram` before exporting.
+
+### Layout issue kinds
+
+Each issue in `layoutIssues` and `byKind` has one of these kinds. The distances and the full meaning of each kind are in [markdown-format.md](markdown-format.md#layout-issue-kinds).
+
+- Blocking: `node_overlap`, `node_too_close`, `edge_through_node`, `edge_near_node`, `edge_along_border`, `edge_overlap`, `edge_too_close`, `edge_end_detached`, `isolated_element`, `text_truncated`, `label_overlap`, `label_over_node`, `label_over_own_endpoint`, `label_over_title`, `container_too_small`.
+- Warnings: `edge_crossing` (blocking only when `countCrossingsAsErrors` is set), `edge_short_stub`, `edge_jog`, `edge_side_ignored`, `edge_reenters_container`, `edge_along_band`, `edge_over_text`, `label_over_border`, `container_too_loose`.
 
 ## Resources
 
@@ -291,11 +303,11 @@ Agents should follow the same rules as the editor (see [uml-support.md](uml-supp
 | --- | --- |
 | `flexuml://guide` | Workflow, layout guardrails, diagram kinds and conventions for AI agents |
 | `flexuml://markdown-format` | The FlexUML Markdown format with a complete example |
-| `flexuml://uml-support` | Compact reference of the 21 diagram kinds and their elements and relationships |
+| `flexuml://uml-support` | Compact reference of the 22 diagram kinds and their elements and relationships |
 | `flexuml://document` | The Markdown of the document currently open in the editor |
 | `flexuml://examples/{kind}` | Built-in example for a diagram kind (template, `kind` is a diagram id such as `class` or `c4-context`) |
 
-The fixed resources are the first four rows. `resources/list` returns them together with one entry per diagram kind (21), so 25 resources in total; `flexuml://examples/{kind}` is the template that resolves each of those examples.
+The fixed resources are the first four rows. `resources/list` returns them together with one entry per diagram kind (22), so 26 resources in total. `flexuml://examples/{kind}` is the template that resolves each of those examples.
 
 The guide is also sent to the client at initialization as the server instructions.
 
@@ -318,13 +330,13 @@ The guide is also sent to the client at initialization as the server instruction
 
 Each list is capped at 100 entries (`truncated` tells); the `summary` counts are always complete. A batch that would fail returns the same error as `apply_batch`.
 
-**`diff_document`** returns the same change list between a baseline and the open document. The baseline is the last saved version on disk (the document needs a path) or, with `snapshotId`, the document as it was before an MCP edit. The result also has `baseline` and `availableSnapshots` (`{id, label}`, newest first).
+**`diff_document`** returns the same change list between a baseline and the open document. Changes to the title block fields, the export switches and the layout spacing are listed under `diagram`. The baseline is the last saved version on disk (the document needs a path) or, with `snapshotId`, the document as it was before an MCP edit. The result also has `baseline` and `availableSnapshots` (`{id, label}`, newest first).
 
 **Colours and abstraction.** `color` is a hex string on elements and relationships (invalid values are rejected; an empty string clears it on update). Inheritance is applied at render time and never written to the file: an element without a colour uses the colour of its nearest container (`parent`) that has one, and a relationship without a colour uses the colour of its source element. `apply_palette` colours the top-level containers (or the top-level elements when there are no containers) in document order and skips colours the user set unless `overwrite` is true. Abstraction follows UML 2.5: interfaces are rectangles with the keyword «interface» (element kind `interface`, available in class, component, package and C4 code diagrams), abstract classifiers have an italic name (kind `abstract_class`, stereotype `abstract`, or the boolean `isAbstract` on `add_element`, `update_element` and batch operations; the older props `abstract` / `isAbstract` = "true" are still accepted and converted to the field); realization is a dashed line with a hollow triangle, dependency and usage a dashed line with an open arrow.
 
 **`undo` / `redo`** use a server-side history:
 
-- Every successful MCP edit that changes the document (`add_element`, `update_element`, `remove_element`, `add_relationship`, `update_relationship`, `remove_relationship`, `apply_batch`, `layout_diagram`, `apply_palette`, `update_document`, `apply_markdown`) stores the document as it was before the edit. The history keeps the last 50 edits, in memory only.
+- Every successful MCP edit that changes the document (`add_element`, `update_element`, `remove_element`, `add_relationship`, `update_relationship`, `remove_relationship`, `apply_batch`, `layout_diagram`, `route_diagram`, `apply_palette`, `update_document`, `apply_markdown`) stores the document as it was before the edit. The history keeps the last 50 edits, in memory only.
 - `undo` restores the previous document through the same commit path as every other edit, under the same edit lock, so the editor is updated and a concurrent edit cannot interleave. `redo` reapplies it. A new edit drops the redo branch. The saved file path is kept.
 - The history only covers changes made through MCP tools. Edits made on the canvas are not recorded, and an undo restores the document as the MCP tool saw it, which includes earlier canvas edits but not later ones. Scratch edits (a supplied `diagram` without `sync: true`) are not recorded. The history is cleared when the open document is replaced as a whole (`create_diagram`, `open_document`, `import_mermaid` with `open`) or when the document open in the editor is no longer the one that was edited.
 - Why server-side: the editor has its own undo stack (Ctrl+Z also reverts an MCP edit), but it is not reachable through the bridge, and the bridge only has `get_document` and `apply_document`. The server history keeps the agent loop self-contained.
@@ -343,5 +355,5 @@ The server advertises the `prompts` capability. Prompts are instruction template
 ## Related Documentation
 
 - [Markdown format](markdown-format.md): the file format read and written by the tools.
-- [UML support](uml-support.md): the 21 diagram types, their elements and relationships, and export notes.
+- [UML support](uml-support.md): the 22 diagram types, their elements and relationships, and export notes.
 - [Architecture](architecture.md): where the MCP adapter sits in the hexagonal design.

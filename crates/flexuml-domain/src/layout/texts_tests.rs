@@ -116,3 +116,58 @@ fn a_line_over_a_label_is_a_non_blocking_warning() {
     assert!(kinds(&diagram).contains(&LayoutIssueKind::EdgeOverText));
     assert!(!LayoutIssueKind::EdgeOverText.is_blocking(&LayoutOptions::default()));
 }
+
+#[test]
+fn a_line_over_a_container_title_is_a_non_blocking_warning() {
+    let mut child = el("c", 300.0, 200.0, 120.0, 60.0);
+    child.parent = Some("box".to_owned());
+    let mut r1 = Relationship::new("r1", "dependency", "a", "b");
+    // Runs along the top of the container, where its name is drawn.
+    r1.waypoints = vec![Point::new(60.0, 224.0), Point::new(640.0, 224.0)];
+    let diagram = Diagram::new(DiagramKind::Component, "Title")
+        .with_elements([
+            Element::new(
+                "box",
+                "component",
+                "Container title",
+                260.0,
+                200.0,
+                200.0,
+                160.0,
+            ),
+            child,
+            el("a", 0.0, 200.0, 60.0, 50.0),
+            el("b", 640.0, 200.0, 60.0, 50.0),
+        ])
+        .with_relationships([r1]);
+    let issues = check_layout(&diagram, &LayoutOptions::default());
+    assert!(issues
+        .iter()
+        .any(|i| i.kind == LayoutIssueKind::EdgeOverText && i.elements == vec!["box".to_owned()]));
+    assert!(!LayoutIssueKind::EdgeOverText.is_blocking(&LayoutOptions::default()));
+}
+
+#[test]
+fn the_empty_corners_of_an_ellipse_are_free_for_texts() {
+    let oval = Element::new("u", "use_case", "Pay", 0.0, 0.0, 200.0, 84.0);
+    let diagram = Diagram::new(DiagramKind::UseCase, "Ellipse").with_elements([oval]);
+    let obstacles = texts::TextObstacles::new(&diagram);
+    let covers = |x: f64, y: f64| {
+        let text = Rect {
+            x,
+            y,
+            w: 12.0,
+            h: 8.0,
+        };
+        obstacles
+            .leaves
+            .iter()
+            .any(|(_, strip)| matches!(rect_relation(text, *strip), RectRelation::Overlap))
+    };
+    for (x, y) in [(0.0, 0.0), (188.0, 0.0), (0.0, 76.0), (188.0, 76.0)] {
+        assert!(!covers(x, y), "corner {x},{y}");
+    }
+    for (x, y) in [(94.0, 0.0), (0.0, 38.0), (188.0, 38.0), (94.0, 76.0)] {
+        assert!(covers(x, y), "outline {x},{y}");
+    }
+}

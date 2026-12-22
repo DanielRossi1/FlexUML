@@ -1,4 +1,4 @@
-//! Mermaid exporter covering all 21 diagram kinds (native syntax where
+//! Mermaid exporter covering all 22 diagram kinds (native syntax where
 //! Mermaid has it, faithful flowchart approximations where it does not).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use flexuml_domain::{Diagram, DiagramKind, Element, Relationship};
 
 use crate::util::{
-    mermaid_edge_label, mermaid_member, mermaid_message, mermaid_multiplicity, mermaid_text,
-    non_empty, IdAllocator,
+    mermaid_member, mermaid_message, mermaid_multiplicity, mermaid_text, non_empty, IdAllocator,
 };
 
 pub fn export(diagram: &Diagram) -> String {
@@ -38,6 +37,9 @@ fn default_relation_label(kind: &str) -> &'static str {
         "message_create" => "«create»",
         "message_destroy" => "«destroy»",
         "extension" => "«extension»",
+        "ai_retrieves" => "«retrieve»",
+        "ai_delegates" => "«delegate»",
+        "ai_guards" => "«guard»",
         _ => "",
     }
 }
@@ -82,18 +84,179 @@ fn default_stereotype(kind: &str, family: &Family) -> Option<&'static str> {
         ("stereotype", _) => Some("stereotype"),
         ("metaclass", _) => Some("metaclass"),
         ("profile", _) => Some("profile"),
+        ("package", _) => Some("package"),
         ("note", _) => Some("note"),
         _ => None,
     }
 }
 
+/// Label text for a node, edge or boundary. Angle brackets would be read as
+/// HTML, so they are written as entity codes.
+fn label_text(raw: &str) -> String {
+    mermaid_text(raw)
+}
+
+/// Multi-line note text, one `<br/>` per line.
+fn note_text(raw: &str) -> String {
+    mermaid_message(raw)
+}
+
+/// Strips one outer pair of square brackets, so a guard is written as plain text.
+fn strip_guard_brackets(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    match trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        Some(inner) => inner.trim(),
+        None => trimmed,
+    }
+}
+
+/// A class method line. Mermaid writes the return type after a space, and a
+/// colon there would show twice.
+fn class_method(raw: &str) -> String {
+    let text = mermaid_member(raw);
+    // The visibility sign stays with the signature, and the space after it is kept.
+    let (sign, rest) = match text.chars().next() {
+        Some(ch) if "+-#~".contains(ch) => (ch.to_string(), &text[ch.len_utf8()..]),
+        _ => (String::new(), text.as_str()),
+    };
+    let (head, ret) = match rest
+        .rfind(')')
+        .and_then(|close| rest[close..].find(':').map(|colon| close + colon))
+    {
+        Some(colon) => (rest[..colon].trim_end(), Some(rest[colon + 1..].trim())),
+        None => (rest.trim_end(), None),
+    };
+    let mut line = format!("{sign}{}", class_member_text(head));
+    if let Some(ret) = ret.filter(|value| !value.is_empty()) {
+        line.push(' ');
+        line.push_str(&class_member_text(ret));
+    }
+    line
+}
+
+/// A class member line. Braces would open a body and angle brackets are the
+/// generic syntax of Mermaid, which uses tildes.
+fn class_member(raw: &str) -> String {
+    class_member_text(&mermaid_member(raw))
+}
+
+fn class_member_text(raw: &str) -> String {
+    // A `<` after a name character, with a matching `>`, is a generic and is
+    // written as `~`, which is Mermaid's generic syntax. Mermaid cannot nest
+    // tildes, so only the outermost generic uses them. Any other angle
+    // bracket (an arrow, a comparison, an inner generic) is an entity code.
+    let chars: Vec<char> = raw.chars().collect();
+    let mut open: Vec<usize> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (index, &ch) in chars.iter().enumerate() {
+        match ch {
+            '<' => open.push(index),
+            '>' => {
+                if let Some(start) = open.pop() {
+                    pairs.push((start, index));
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs.sort_unstable();
+    let mut generic = vec![false; chars.len()];
+    let mut outer_end: Option<usize> = None;
+    for (start, end) in pairs {
+        if outer_end.is_some_and(|last| start < last) {
+            continue;
+        }
+        let after_name = start > 0 && is_name_char(chars[start - 1]);
+        if after_name {
+            generic[start] = true;
+            generic[end] = true;
+            outer_end = Some(end);
+        }
+    }
+    let mut out = String::with_capacity(raw.len());
+    for (index, &ch) in chars.iter().enumerate() {
+        match ch {
+            '<' if generic[index] => out.push('~'),
+            '>' if generic[index] => out.push('~'),
+            '~' => out.push_str("#126;"),
+            '{' => out.push_str("#123;"),
+            '}' => out.push_str("#125;"),
+            '#' => out.push_str("#35;"),
+            ';' => out.push_str("#59;"),
+            '"' => out.push_str("#quot;"),
+            '&' => out.push_str("#amp;"),
+            '<' => out.push_str("#lt;"),
+            '>' => out.push_str("#gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn is_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// The body a note shows. Its name is only an identifier when the body is set.
+fn note_body(element: &Element) -> &str {
+    if element.text.trim().is_empty() {
+        &element.name
+    } else {
+        &element.text
+    }
+}
+
+/// Names of the packages around an element, outermost first.
+fn package_path(diagram: &Diagram, element: &Element) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut current = element;
+    for _ in 0..diagram.elements.len() {
+        let Some(parent) = current.parent.as_deref().and_then(|id| diagram.element(id)) else {
+            break;
+        };
+        if parent.kind.as_str() == "package" {
+            path.push(parent.name.clone());
+        }
+        current = parent;
+    }
+    path.reverse();
+    path
+}
+
 fn export_class_family(diagram: &Diagram, family: Family) -> String {
     let mut out = String::from("classDiagram\n");
     let mut ids = IdAllocator::new();
+    // Packages become namespaces. One that is itself an end of a relationship
+    // is also declared as a `«package»` class, since namespaces cannot be.
+    let mut namespaces: BTreeMap<Vec<String>, String> = BTreeMap::new();
 
     for element in &diagram.elements {
+        // A package with children becomes a namespace. A package with neither
+        // children nor relationships is kept as a `«package»` class.
+        let has_relationship = diagram
+            .relationships
+            .iter()
+            .any(|rel| rel.from == element.id || rel.to == element.id);
+        let has_children = diagram
+            .elements
+            .iter()
+            .any(|child| child.parent.as_deref() == Some(element.id.as_str()));
+        if element.kind.as_str() == "package" && has_children && !has_relationship {
+            continue;
+        }
+        if element.kind.as_str() == "note" {
+            continue;
+        }
+        let start = out.len();
         let alias = ids.alias(&element.id, &element.name, element.kind.as_str());
-        let display = mermaid_text(&element.name);
+        let display = if element.kind.as_str() == "note" {
+            note_text(note_body(element))
+        } else {
+            label_text(&element.name)
+        };
         let needs_alias = display != alias;
         let stereotype = non_empty(&element.stereotype)
             .map(str::to_owned)
@@ -101,13 +264,13 @@ fn export_class_family(diagram: &Diagram, family: Family) -> String {
 
         let mut members: Vec<String> = Vec::new();
         for attribute in &element.attributes {
-            let member = mermaid_member(attribute);
+            let member = class_member(attribute);
             if !member.is_empty() {
                 members.push(member);
             }
         }
         for method in &element.methods {
-            let member = mermaid_member(method);
+            let member = class_method(method);
             if !member.is_empty() {
                 members.push(member);
             }
@@ -117,10 +280,10 @@ fn export_class_family(diagram: &Diagram, family: Family) -> String {
             if needs_alias {
                 format!(
                     "class {alias}[\"{display}\"] {{\n    <<{}>>\n",
-                    mermaid_text(stereotype)
+                    label_text(stereotype)
                 )
             } else {
-                format!("class {alias} {{\n    <<{}>>\n", mermaid_text(stereotype))
+                format!("class {alias} {{\n    <<{}>>\n", label_text(stereotype))
             }
         } else if needs_alias {
             format!("class {alias}[\"{display}\"] {{\n")
@@ -142,6 +305,38 @@ fn export_class_family(diagram: &Diagram, family: Family) -> String {
             }
             out.push_str("    }\n");
         }
+        let path = package_path(diagram, element);
+        if !path.is_empty() && element.kind.as_str() != "package" {
+            let block = out.split_off(start);
+            let body = namespaces.entry(path).or_default();
+            for line in block.lines() {
+                body.push_str(&format!("    {line}\n"));
+            }
+        }
+    }
+
+    // Mermaid namespaces do not nest reliably: one per package path.
+    let mut used: BTreeSet<String> = diagram
+        .elements
+        .iter()
+        .filter_map(|element| ids.get(&element.id).map(str::to_owned))
+        .collect();
+    for (path, body) in namespaces {
+        let base: String = path
+            .join("_")
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .collect();
+        let mut name = base.clone();
+        if used.contains(&name) {
+            name = format!("{base}_ns");
+        }
+        let mut next = 2;
+        while !used.insert(name.clone()) {
+            name = format!("{base}_{next}_ns");
+            next += 1;
+        }
+        out.push_str(&format!("    namespace {name} {{\n{body}    }}\n"));
     }
 
     for relationship in &diagram.relationships {
@@ -168,10 +363,21 @@ fn export_class_family(diagram: &Diagram, family: Family) -> String {
         let label = effective_label(relationship);
         if !label.is_empty() {
             line.push_str(" : ");
-            line.push_str(&mermaid_text(&label));
+            // A colon would be read as the start of the label again.
+            line.push_str(&label_text(&label).replace(':', "#58;"));
         }
         out.push_str(&line);
         out.push('\n');
+    }
+    // Notes are free text statements in a class diagram, not classes.
+    for element in &diagram.elements {
+        if element.kind.as_str() != "note" {
+            continue;
+        }
+        let text = note_text(note_body(element));
+        if !text.is_empty() {
+            out.push_str(&format!("    note \"{text}\"\n"));
+        }
     }
     out
 }
@@ -239,13 +445,13 @@ fn fragment_keyword(op: &str) -> &'static str {
 
 fn fragment_branch_guard(fragment: &Element, branch: usize) -> String {
     if let Some(value) = fragment.attributes.get(branch) {
-        let trimmed = value.trim();
+        let trimmed = strip_guard_brackets(value);
         if !trimmed.is_empty() {
             return trimmed.to_owned();
         }
     }
     if branch == 0 {
-        fragment.name.trim().to_owned()
+        strip_guard_brackets(&fragment.name).to_owned()
     } else {
         String::new()
     }
@@ -271,7 +477,7 @@ fn export_sequence(diagram: &Diagram) -> String {
 
     for element in &lifelines {
         let alias = ids.alias(&element.id, &element.name, element.kind.as_str());
-        let display = mermaid_text(&element.name);
+        let display = label_text(&element.name);
         match element.kind.as_str() {
             "actor_lifeline" => out.push_str(&format!("    actor {alias} as {display}\n")),
             "boundary_lifeline" => out.push_str(&format!(
@@ -461,7 +667,7 @@ fn export_sequence(diagram: &Diagram) -> String {
                     .map(String::as_str)
                     .unwrap_or("alt");
                 let keyword = fragment_keyword(operator);
-                let guard = mermaid_text(&fragment_branch_guard(fragment, 0));
+                let guard = label_text(&fragment_branch_guard(fragment, 0));
                 if guard.is_empty() {
                     out.push_str(&format!("    {keyword}\n"));
                 } else {
@@ -497,7 +703,7 @@ fn export_sequence(diagram: &Diagram) -> String {
                     } else {
                         "else"
                     };
-                    let guard = mermaid_text(&fragment_branch_guard(fragment, branch));
+                    let guard = label_text(&fragment_branch_guard(fragment, branch));
                     if guard.is_empty() {
                         out.push_str(&format!("    {keyword}\n"));
                     } else {
@@ -546,7 +752,7 @@ fn export_sequence(diagram: &Diagram) -> String {
         let mut line = format!("    {from}{arrow}{to}");
         if !label.is_empty() {
             line.push_str(": ");
-            line.push_str(&mermaid_message(&label));
+            line.push_str(&note_text(&label));
         }
         out.push_str(&line);
         out.push('\n');
@@ -590,7 +796,7 @@ fn export_sequence(diagram: &Diagram) -> String {
             .map(String::as_str)
             .unwrap_or("alt");
         let keyword = fragment_keyword(operator);
-        let guard = mermaid_text(&fragment_branch_guard(fragment, 0));
+        let guard = label_text(&fragment_branch_guard(fragment, 0));
         if guard.is_empty() {
             out.push_str(&format!("    {keyword}\n"));
         } else {
@@ -605,7 +811,7 @@ fn export_sequence(diagram: &Diagram) -> String {
         if element.kind.as_str() != "note" {
             continue;
         }
-        let text = mermaid_message(&element.name);
+        let text = note_text(note_body(element));
         if text.is_empty() {
             continue;
         }
@@ -698,18 +904,18 @@ fn mermaid_state_decl(element: &Element, alias: &str, indent: &str, out: &mut St
             let display = if element.name.trim().is_empty() {
                 "H".to_owned()
             } else {
-                mermaid_text(&element.name)
+                label_text(&element.name)
             };
             out.push_str(&format!("{indent}state \"{display}\" as {alias}\n"));
             true
         }
         "composite_state" => {
-            let display = mermaid_text(&element.name);
+            let display = label_text(&element.name);
             out.push_str(&format!("{indent}state \"{display}\" as {alias} {{\n"));
             true
         }
         _ => {
-            let display = mermaid_text(&element.name);
+            let display = label_text(&element.name);
             out.push_str(&format!("{indent}state \"{display}\" as {alias}\n"));
             true
         }
@@ -756,6 +962,11 @@ fn emit_mermaid_state_scope(
                 out.push_str(&format!("{indent}--\n"));
             }
             emitted_region = true;
+            // Concurrent regions have no name in the syntax, so it is a comment.
+            let region = label_text(&element.name);
+            if !region.is_empty() {
+                out.push_str(&format!("{indent}%% region: {region}\n"));
+            }
             if depth < 10 {
                 emit_mermaid_state_scope(out, diagram, ids, parents, Some(&element.id), depth + 1);
             }
@@ -813,7 +1024,7 @@ fn export_state(diagram: &Diagram) -> String {
             if let Some(alias) = ids.get(&relationship.from) {
                 let label = effective_label(relationship);
                 if !label.is_empty() {
-                    out.push_str(&format!("    {alias} : {}\n", mermaid_text(&label)));
+                    out.push_str(&format!("    {alias} : {}\n", label_text(&label)));
                 }
             }
             continue;
@@ -829,32 +1040,44 @@ fn export_state(diagram: &Diagram) -> String {
         let label = effective_label(relationship);
         if !label.is_empty() {
             line.push_str(" : ");
-            line.push_str(&mermaid_text(&label));
+            line.push_str(&label_text(&label));
         }
         out.push_str(&line);
         out.push('\n');
     }
 
-    // Exception handlers and other non-transition relationships.
+    // Exception handlers and other non-transition relationships. The
+    // stateDiagram syntax has no dotted arrow, so the kind goes in the label.
     for relationship in &diagram.relationships {
-        if relationship.kind.as_str() == "transition" {
+        // A note is written as a `note right of` line below, so a link to a
+        // note is not drawn as an arrow.
+        let touches_note = [&relationship.from, &relationship.to]
+            .into_iter()
+            .any(|id| {
+                diagram
+                    .element(id)
+                    .is_some_and(|element| element.kind.as_str() == "note")
+            });
+        if relationship.kind.as_str() == "transition" || touches_note {
             continue;
         }
-        let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
-        else {
+        let (Some(from), Some(to)) = (
+            endpoint(&relationship.from).or_else(|| ids.get(&relationship.from).map(str::to_owned)),
+            endpoint(&relationship.to).or_else(|| ids.get(&relationship.to).map(str::to_owned)),
+        ) else {
             continue;
         };
-        let label = effective_label(relationship);
-        if label.is_empty() {
-            out.push_str(&format!("    {from} ..> {to}\n"));
-        } else {
-            out.push_str(&format!("    {from} ..> {to} : {}\n", mermaid_text(&label)));
-        }
+        let kind_label = format!("«{}»", relationship.kind.as_str().replace('_', " "));
+        let label = match non_empty(&relationship.label) {
+            Some(label) => format!("{kind_label} {label}"),
+            None => kind_label,
+        };
+        out.push_str(&format!("    {from} --> {to} : {}\n", label_text(&label)));
     }
 
     for element in &diagram.elements {
         if element.kind.as_str() == "note" {
-            let text = mermaid_message(&element.name);
+            let text = note_text(note_body(element));
             if let Some(anchor) = diagram
                 .elements
                 .iter()
@@ -866,6 +1089,8 @@ fn export_state(diagram: &Diagram) -> String {
                 })
                 .and_then(|candidate| ids.get(&candidate.id))
             {
+                // A colon after the first one would end the note text early.
+                let text = text.replace(':', "#58;");
                 out.push_str(&format!("    note right of {anchor} : {text}\n"));
             }
         }
@@ -889,7 +1114,7 @@ enum C4Level {
 /// present, otherwise the element's attribute lines joined with commas.
 fn c4_description(element: &Element) -> String {
     if let Some(value) = element.props.get("description") {
-        return mermaid_text(value);
+        return label_text(value);
     }
     let joined = element
         .attributes
@@ -898,14 +1123,14 @@ fn c4_description(element: &Element) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-    mermaid_text(&joined)
+    label_text(&joined)
 }
 
 fn c4_technology(element: &Element) -> String {
     element
         .props
         .get("technology")
-        .map(|value| mermaid_text(value))
+        .map(|value| label_text(value))
         .unwrap_or_default()
 }
 
@@ -933,7 +1158,7 @@ fn c4_four_part(
 
 fn c4_declaration(level: C4Level, element: &Element, alias: &str) -> Option<String> {
     let kind = element.kind.as_str();
-    let name = mermaid_text(&element.name);
+    let name = label_text(&element.name);
     let description = c4_description(element);
     let technology = c4_technology(element);
     match kind {
@@ -974,6 +1199,61 @@ fn c4_declaration(level: C4Level, element: &Element, alias: &str) -> Option<Stri
     }
 }
 
+/// Writes the declarations of one C4 scope, recursing into boundaries.
+fn emit_c4_scope(
+    out: &mut String,
+    diagram: &Diagram,
+    ids: &IdAllocator,
+    level: C4Level,
+    parents: &BTreeMap<String, String>,
+    parent: Option<&str>,
+    depth: usize,
+) {
+    let indent = "    ".repeat(depth + 1);
+    for element in &diagram.elements {
+        if element.kind.as_str() == "note" {
+            continue;
+        }
+        let belongs = match parent {
+            Some(pid) => parents.get(&element.id).map(String::as_str) == Some(pid),
+            None => !parents.contains_key(&element.id),
+        };
+        if !belongs {
+            continue;
+        }
+        let alias = ids.get(&element.id).unwrap_or("node");
+        if element.kind.as_str() == "system_boundary" {
+            let label = label_text(&element.name);
+            let has_children = parents.values().any(|owner| *owner == element.id);
+            if !has_children {
+                // Mermaid rejects an empty boundary, so it is kept as a comment.
+                out.push_str(&format!("{indent}%% boundary: {label}\n"));
+                continue;
+            }
+            let keyword = match level {
+                C4Level::Context => "System_Boundary",
+                C4Level::Container => "Container_Boundary",
+                C4Level::Component => "Boundary",
+            };
+            out.push_str(&format!("{indent}{keyword}({alias}, \"{label}\") {{\n"));
+            if depth < 12 {
+                emit_c4_scope(
+                    out,
+                    diagram,
+                    ids,
+                    level,
+                    parents,
+                    Some(&element.id),
+                    depth + 1,
+                );
+            }
+            out.push_str(&format!("{indent}}}\n"));
+        } else if let Some(line) = c4_declaration(level, element, alias) {
+            out.push_str(&format!("{indent}{line}\n"));
+        }
+    }
+}
+
 fn export_c4(diagram: &Diagram, level: C4Level) -> String {
     let header = match level {
         C4Level::Context => "C4Context\n",
@@ -981,7 +1261,7 @@ fn export_c4(diagram: &Diagram, level: C4Level) -> String {
         C4Level::Component => "C4Component\n",
     };
     let mut out = String::from(header);
-    let title = mermaid_text(&diagram.title);
+    let title = label_text(&diagram.title);
     if !title.is_empty() {
         out.push_str(&format!("    title {title}\n"));
     }
@@ -995,58 +1275,43 @@ fn export_c4(diagram: &Diagram, level: C4Level) -> String {
         .iter()
         .filter(|element| element.kind.as_str() == "system_boundary")
         .collect();
-    let contains = |boundary: &Element, element: &Element| -> bool {
-        if element.id == boundary.id {
-            return false;
-        }
-        if element.parent.as_deref() == Some(boundary.id.as_str()) {
-            return true;
-        }
-        let cx = element.x + element.width / 2.0;
-        let cy = element.y + element.height / 2.0;
-        cx > boundary.x
-            && cx < boundary.x + boundary.width
-            && cy > boundary.y
-            && cy < boundary.y + boundary.height
-    };
-    let mut inside_any: BTreeSet<&str> = BTreeSet::new();
-    for boundary in &boundaries {
-        let alias = ids.get(&boundary.id).unwrap_or("boundary");
-        let label = mermaid_text(&boundary.name);
-        let keyword = match level {
-            C4Level::Context => "System_Boundary",
-            C4Level::Container => "Container_Boundary",
-            C4Level::Component => "Boundary",
-        };
-        out.push_str(&format!("    {keyword}({alias}, \"{label}\") {{\n"));
-        for element in &diagram.elements {
-            if !contains(boundary, element) || element.kind.as_str() == "system_boundary" {
-                continue;
-            }
-            if inside_any.contains(element.id.as_str()) {
-                continue;
-            }
-            let alias = ids.get(&element.id).unwrap_or("node");
-            if let Some(line) = c4_declaration(level, element, alias) {
-                out.push_str(&format!("        {line}\n"));
-                inside_any.insert(element.id.as_str());
-            }
-        }
-        out.push_str("    }\n");
-    }
-
+    // Each element sits in the boundary it names, or else in the smallest
+    // boundary that geometrically contains it. Notes are never placed.
+    let mut c4_parents: BTreeMap<String, String> = BTreeMap::new();
     for element in &diagram.elements {
-        let kind = element.kind.as_str();
-        if kind == "system_boundary" || kind == "note" || inside_any.contains(element.id.as_str()) {
+        if element.kind.as_str() == "note" {
             continue;
         }
-        let alias = ids.get(&element.id).unwrap_or("node");
-        if let Some(line) = c4_declaration(level, element, alias) {
-            out.push_str(&format!("    {line}\n"));
+        let explicit = element.parent.as_deref().filter(|parent| {
+            boundaries
+                .iter()
+                .any(|boundary| boundary.id.as_str() == *parent && *parent != element.id)
+        });
+        let owner = explicit.map(str::to_owned).or_else(|| {
+            boundaries
+                .iter()
+                .filter(|boundary| center_inside(element, boundary))
+                .min_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+                .map(|boundary| boundary.id.clone())
+        });
+        if let Some(owner) = owner {
+            c4_parents.insert(element.id.clone(), owner);
         }
     }
+    break_parent_cycles(&mut c4_parents);
+    emit_c4_scope(&mut out, diagram, &ids, level, &c4_parents, None, 0);
 
+    // Only declared elements can be relation ends. Notes are not declared.
+    let declared = |id: &str| -> bool {
+        diagram.element(id).is_some_and(|element| {
+            element.kind.as_str() == "system_boundary"
+                || c4_declaration(level, element, "alias").is_some()
+        })
+    };
     for relationship in diagram.sorted_messages() {
+        if !declared(&relationship.from) || !declared(&relationship.to) {
+            continue;
+        }
         let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
         else {
             continue;
@@ -1061,24 +1326,25 @@ fn export_c4(diagram: &Diagram, level: C4Level) -> String {
         let technology = relationship
             .props
             .get("technology")
-            .map(|value| mermaid_text(value))
+            .map(|value| label_text(value))
             .unwrap_or_default();
         let line = format!(
             "    Rel({from}, {to}, \"{}\", \"{technology}\")",
-            mermaid_text(&label)
+            label_text(&label)
         );
         out.push_str(&line);
         out.push('\n');
     }
-    if let Some(note) = diagram
+    let notes: Vec<&Element> = diagram
         .elements
         .iter()
-        .find(|element| element.kind.as_str() == "note")
-    {
-        out.push_str(&format!(
-            "    UpdateLayoutConfig($c4ShapeInRow=\"4\")\n    %% note: {}\n",
-            mermaid_text(&note.name)
-        ));
+        .filter(|element| element.kind.as_str() == "note")
+        .collect();
+    if !notes.is_empty() {
+        out.push_str("    UpdateLayoutConfig($c4ShapeInRow=\"4\")\n");
+        for note in notes {
+            out.push_str(&format!("    %% note: {}\n", label_text(note_body(note))));
+        }
     }
     out
 }
@@ -1131,6 +1397,12 @@ fn flowchart_shape(kind: &str, label: &str, element: &Element) -> String {
         "send_signal" => format!("[/\"{label}\"/]"),
         "accept_event" | "note" => format!(">\"{label}\"]"),
         "object_node" => format!("[\"{label}\"]"),
+        "ai_agent" => format!("{{{{\"{label}\"}}}}"),
+        "ai_model" => format!("([\"{label}\"])"),
+        "ai_tool" => format!("[[\"{label}\"]]"),
+        "ai_knowledge_store" | "ai_memory" => format!("[(\"{label}\")]"),
+        "ai_data_source" => format!("[/\"{label}\"/]"),
+        "ai_guardrail" => format!("{{\"{label}\"}}"),
         "graph_node" => match element
             .props
             .get("shape")
@@ -1150,12 +1422,31 @@ fn flowchart_shape(kind: &str, label: &str, element: &Element) -> String {
 }
 
 fn node_label(element: &Element) -> String {
-    let name = mermaid_text(&element.name);
+    let name = if element.kind.as_str() == "note" {
+        note_text(note_body(element))
+    } else {
+        label_text(&element.name)
+    };
+    // Members have no place in a flowchart node, so they go under the name.
+    let members: String = element
+        .attributes
+        .iter()
+        .map(|member| class_member(member))
+        .chain(element.methods.iter().map(|method| class_method(method)))
+        .filter(|member| !member.is_empty())
+        .map(|member| format!("<br/>{member}"))
+        .collect();
     let mut parts: Vec<String> = Vec::new();
     if let Some(stereotype) = non_empty(&element.stereotype) {
-        parts.push(format!("«{}»", mermaid_text(stereotype)));
+        parts.push(format!("«{}»", label_text(stereotype)));
     }
     let kind = element.kind.as_str();
+    if parts.is_empty() {
+        // The keyword keeps AI element kinds apart where shapes repeat.
+        if let Some(keyword) = kind.strip_prefix("ai_") {
+            parts.push(format!("«{}»", keyword.replace('_', " ")));
+        }
+    }
     let default_text = match kind {
         "initial_node" | "initial_pseudo" => "●",
         "final_node" | "final_state" => "◉",
@@ -1204,7 +1495,7 @@ fn node_label(element: &Element) -> String {
         "required_interface" => format!("◒ {}", default_text),
         _ => {
             parts.push(default_text.to_owned());
-            parts.join(" ")
+            format!("{}{members}", parts.join(" "))
         }
     }
 }
@@ -1217,14 +1508,14 @@ fn flowchart_arrow(kind: &str) -> (&'static str, bool) {
         "timing_transition" => ("-->", true),
         "generalization" => ("-.->", false),
         "realization" | "usage" | "dependency" | "import" | "access" | "merge" | "include"
-        | "extend" | "deployment" | "manifest" | "interface_required" | "exception_handler" => {
-            ("-.->", false)
-        }
+        | "extend" | "deployment" | "manifest" | "interface_required" | "exception_handler"
+        | "ai_retrieves" | "ai_delegates" | "ai_guards" => ("-.->", false),
         "interface_provided" | "graph_link" => ("---", false),
         "association" | "link" | "connector" | "communication_path" => ("---", false),
         "directed_association" => ("-->", false),
-        "aggregation" => ("o--", false),
-        "composition" => ("*--", false),
+        // Mermaid flowcharts have no diamond ends. The owner is written on
+        // the right of a circle end, see `export_flowchart`.
+        "aggregation" | "composition" => ("--o", false),
         _ => ("-->", false),
     }
 }
@@ -1244,14 +1535,37 @@ fn is_container_kind(kind: &str) -> bool {
 }
 
 fn center_inside(inner: &Element, outer: &Element) -> bool {
-    if inner.id == outer.id
-        || (inner.kind.as_str() == "fragment") != (outer.kind.as_str() == "fragment")
-    {
-        // Fragments may still contain nested fragments, handled by parent.
+    if inner.id == outer.id {
+        return false;
+    }
+    // Geometric nesting only goes into a strictly larger box.
+    if outer.width * outer.height <= inner.width * inner.height {
+        return false;
     }
     let cx = inner.x + inner.width / 2.0;
     let cy = inner.y + inner.height / 2.0;
     cx > outer.x && cx < outer.x + outer.width && cy > outer.y && cy < outer.y + outer.height
+}
+
+/// Removes parent links that close a loop, so every element has a finite
+/// chain of ancestors.
+fn break_parent_cycles(parents: &mut BTreeMap<String, String>) {
+    let ids: Vec<String> = parents.keys().cloned().collect();
+    for start in ids {
+        let mut current = start.clone();
+        let mut steps = 0;
+        while let Some(next) = parents.get(&current).cloned() {
+            steps += 1;
+            if next == start {
+                parents.remove(&start);
+                break;
+            }
+            if steps > parents.len() {
+                break;
+            }
+            current = next;
+        }
+    }
 }
 
 fn effective_parent(diagram: &Diagram) -> BTreeMap<String, String> {
@@ -1268,38 +1582,29 @@ fn effective_parent(diagram: &Diagram) -> BTreeMap<String, String> {
                 continue;
             }
         }
-        if is_container_kind(element.kind.as_str()) && element.kind.as_str() != "fragment" {
-            // Explicit geometry-based containment for hand-written files.
-            let mut best: Option<(f64, &str)> = None;
-            for container in &containers {
-                if center_inside(element, container) {
-                    let area = container.width * container.height;
-                    if best.map(|(value, _)| area < value).unwrap_or(true) {
-                        best = Some((area, container.id.as_str()));
-                    }
-                }
+        // Fragments get their parent from the sequence structure, not from
+        // geometry. Plain elements do not nest inside fragments either.
+        if element.kind.as_str() == "fragment" {
+            continue;
+        }
+        let is_container = is_container_kind(element.kind.as_str());
+        let mut best: Option<(f64, &str)> = None;
+        for container in &containers {
+            if !is_container && container.kind.as_str() == "fragment" {
+                continue;
             }
-            if let Some((_, id)) = best {
-                parents.insert(element.id.clone(), id.to_owned());
-            }
-        } else if element.kind.as_str() != "fragment" {
-            let mut best: Option<(f64, &str)> = None;
-            for container in &containers {
-                if container.kind.as_str() == "fragment" {
-                    continue;
+            if center_inside(element, container) {
+                let area = container.width * container.height;
+                if best.map(|(value, _)| area < value).unwrap_or(true) {
+                    best = Some((area, container.id.as_str()));
                 }
-                if center_inside(element, container) {
-                    let area = container.width * container.height;
-                    if best.map(|(value, _)| area < value).unwrap_or(true) {
-                        best = Some((area, container.id.as_str()));
-                    }
-                }
-            }
-            if let Some((_, id)) = best {
-                parents.insert(element.id.clone(), id.to_owned());
             }
         }
+        if let Some((_, id)) = best {
+            parents.insert(element.id.clone(), id.to_owned());
+        }
     }
+    break_parent_cycles(&mut parents);
     parents
 }
 
@@ -1322,8 +1627,10 @@ fn emit_flowchart_scope(
             continue;
         }
         let alias = ids.get(&element.id).unwrap_or("node");
-        if is_container_kind(element.kind.as_str()) {
-            let label = mermaid_text(&element.name);
+        // Any element that holds other elements is drawn around them.
+        let holds_children = parents.values().any(|parent| *parent == element.id);
+        if is_container_kind(element.kind.as_str()) || holds_children {
+            let label = label_text(&element.name);
             out.push_str(&format!("{indent}subgraph {alias}[\"{label}\"]\n"));
             if element.kind.as_str() == "partition" {
                 let orientation = element
@@ -1337,9 +1644,6 @@ fn emit_flowchart_scope(
                     "LR"
                 };
                 out.push_str(&format!("{}    direction {direction}\n", indent));
-            }
-            if depth > 12 {
-                continue;
             }
             emit_flowchart_scope(out, diagram, ids, parents, Some(&element.id), depth + 1);
             out.push_str(&format!("{indent}end\n"));
@@ -1382,15 +1686,27 @@ fn export_flowchart(diagram: &Diagram) -> String {
             continue;
         };
         let (mut arrow, _) = flowchart_arrow(relationship.kind.as_str());
+        // A whole-part relation is drawn from the part to the whole, so the
+        // circle end sits on the owner.
+        let owner_end = matches!(relationship.kind.as_str(), "aggregation" | "composition");
+        let (from, to) = if owner_end { (to, from) } else { (from, to) };
         if relationship
             .props
             .get("style")
             .map(|value| value.eq_ignore_ascii_case("dashed"))
             .unwrap_or(false)
+            && arrow != "--o"
         {
             arrow = if arrow == "---" { "-.-" } else { "-.->" };
         }
         let mut label = effective_label(relationship);
+        if relationship.kind.as_str() == "composition" {
+            label = if label.is_empty() {
+                "composition".to_owned()
+            } else {
+                format!("composition: {label}")
+            };
+        }
         if let Some(guard) = relationship
             .props
             .get("guard")
@@ -1441,10 +1757,8 @@ fn export_flowchart(diagram: &Diagram) -> String {
         if label.is_empty() {
             out.push_str(&format!("    {from} {arrow} {to}\n"));
         } else {
-            out.push_str(&format!(
-                "    {from} {arrow}|{}| {to}\n",
-                mermaid_edge_label(&label)
-            ));
+            let quoted = format!("\"{}\"", mermaid_text(&label));
+            out.push_str(&format!("    {from} {arrow}|{quoted}| {to}\n"));
         }
     }
 

@@ -45,7 +45,10 @@ fn namespace_with_nested_class_blocks_imports_its_classes() {
     let d = single(
         "classDiagram\n namespace N {\n  class A {\n   +x()\n  }\n  class B\n }\n A --> B\n C --> A\n",
     );
-    assert_eq!(d.elements.len(), 3);
+    assert_eq!(d.elements.len(), 4);
+    let package = named(&d, "N");
+    assert_eq!(package.kind.as_str(), "package");
+    assert_eq!(named(&d, "B").parent.as_deref(), Some(package.id.as_str()));
     assert_eq!(named(&d, "A").methods, vec!["+x()"]);
     assert_eq!(d.relationships.len(), 2);
 }

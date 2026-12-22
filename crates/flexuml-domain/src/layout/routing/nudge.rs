@@ -8,16 +8,20 @@
 //! channel between the obstacles. Segments that cannot move (outside the
 //! batch, or touching a port) stay put and the others are pushed away.
 
+use super::book::{longest_left, near_routes};
 use super::ports::Polys;
 use super::scene::Scene;
 use super::search::simplify;
 use super::*;
+use crate::model::Side;
 
 /// Distance kept from an obstacle outline.
 const CHANNEL_EDGE: f64 = 0.3;
-/// Shortest leg left next to a moved segment (terminal stubs keep more).
+/// Shortest leg left next to a moved segment (terminal stubs keep the node-edge
+/// margin).
 const MIN_LEG: f64 = 4.0;
-const MIN_STUB: f64 = 10.0;
+/// Nearest a moved port may come to a corner of its element.
+const PORT_EDGE: f64 = 8.0;
 /// Passes over the whole diagram.
 const PASSES: usize = 4;
 
@@ -90,30 +94,6 @@ fn collect(polys: &Polys, movable: &[bool]) -> Vec<Seg> {
     out
 }
 
-/// Longest piece of `[lo, hi]` left after removing the `cuts`.
-fn longest_left(lo: f64, hi: f64, cuts: &[(f64, f64)]) -> f64 {
-    let mut pieces = vec![(lo, hi)];
-    for (c0, c1) in cuts {
-        pieces = pieces
-            .into_iter()
-            .flat_map(|(a, b)| {
-                if *c1 <= a || *c0 >= b {
-                    return vec![(a, b)];
-                }
-                let mut out = Vec::new();
-                if *c0 > a {
-                    out.push((a, *c0));
-                }
-                if *c1 < b {
-                    out.push((*c1, b));
-                }
-                out
-            })
-            .collect();
-    }
-    pieces.iter().map(|(a, b)| b - a).fold(0.0, f64::max)
-}
-
 fn find(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
@@ -134,6 +114,227 @@ pub(super) fn nudge(
             break;
         }
     }
+    remove_jogs(scene, ends, polys, movable, options);
+}
+
+/// Joins the two parallel segments on both sides of a leg shorter than half
+/// the edge-edge margin into one, by moving either of them onto the line of
+/// the other, when the result keeps every rule (no obstacle hit, no border or
+/// route too close, terminal stubs at least a node-edge long).
+fn remove_jogs(
+    scene: &Scene,
+    ends: &[Option<(usize, usize)>],
+    polys: &mut Polys,
+    movable: &[bool],
+    options: &LayoutOptions,
+) {
+    for rel in 0..polys.len() {
+        let Some((from, to)) = ends[rel] else {
+            continue;
+        };
+        if !movable[rel] || from == to {
+            continue;
+        }
+        for _ in 0..16 {
+            let Some(points) = polys[rel].clone() else {
+                break;
+            };
+            let n = points.len();
+            let mut fixed = None;
+            for j in 1..n.saturating_sub(2) {
+                let (a, b) = (points[j], points[j + 1]);
+                let length = segment_length(a, b);
+                // A leg within the first or last two legs of the route is a
+                // dogleg right at a node: up to a node-edge long it goes. A
+                // leg in the middle only up to half the edge-edge margin.
+                let terminal = j <= 2 || j + 4 >= n;
+                let limit = if terminal {
+                    options.node_edge
+                } else {
+                    options.edge_edge / 2.0
+                };
+                if length < 0.01 || length >= limit {
+                    continue;
+                }
+                let vertical = (a.x - b.x).abs() < 0.01;
+                let horizontal = (a.y - b.y).abs() < 0.01;
+                if !(vertical || horizontal) {
+                    continue;
+                }
+                // The neighbours must run across the leg.
+                let across = |p: Point, q: Point| {
+                    if vertical {
+                        (p.y - q.y).abs() < 0.01 && (p.x - q.x).abs() >= 0.5
+                    } else {
+                        (p.x - q.x).abs() < 0.01 && (p.y - q.y).abs() >= 0.5
+                    }
+                };
+                if !(across(points[j - 1], a) && across(b, points[j + 2])) {
+                    continue;
+                }
+                let set = |p: &mut Point, value: f64| {
+                    if vertical {
+                        p.y = value;
+                    } else {
+                        p.x = value;
+                    }
+                };
+                let at = |p: Point| if vertical { p.y } else { p.x };
+                let mut options_ = Vec::new();
+                // Move the first segment onto the line of the second.
+                if j >= 2
+                    || port_fits(
+                        scene,
+                        ends,
+                        polys,
+                        rel,
+                        0,
+                        &points,
+                        at(b),
+                        vertical,
+                        options,
+                    )
+                {
+                    let mut t = points.clone();
+                    set(&mut t[j - 1], at(b));
+                    set(&mut t[j], at(b));
+                    options_.push(t);
+                }
+                // Move the second segment onto the line of the first.
+                if j + 3 < n
+                    || port_fits(
+                        scene,
+                        ends,
+                        polys,
+                        rel,
+                        n - 1,
+                        &points,
+                        at(a),
+                        vertical,
+                        options,
+                    )
+                {
+                    let mut t = points.clone();
+                    set(&mut t[j + 1], at(a));
+                    set(&mut t[j + 2], at(a));
+                    options_.push(t);
+                }
+                if let Some(t) = options_
+                    .into_iter()
+                    .find(|t| legal_edit(scene, ends, polys, rel, &points, t, options))
+                {
+                    fixed = Some(t);
+                    break;
+                }
+            }
+            match fixed {
+                Some(t) => polys[rel] = Some(simplify(t)),
+                None => break,
+            }
+        }
+    }
+}
+
+/// True when the port at index `at` of the route can slide along its side to
+/// `value` (the coordinate along the side): the element is a plain rectangle, the port stays on the side away
+/// from its corners and keeps the port clearance from the ends of the other
+/// routes.
+#[allow(clippy::too_many_arguments)]
+fn port_fits(
+    scene: &Scene,
+    ends: &[Option<(usize, usize)>],
+    polys: &Polys,
+    rel: usize,
+    at: usize,
+    points: &[Point],
+    value: f64,
+    leg_vertical: bool,
+    options: &LayoutOptions,
+) -> bool {
+    let Some((from, to)) = ends[rel] else {
+        return false;
+    };
+    let element = if at == 0 { from } else { to };
+    if !scene.plain[element] {
+        return false;
+    }
+    let rect = scene.rects[element];
+    let port = points[at];
+    // The stub next to the port runs across the leg: the leg is vertical when
+    // the stub is horizontal, so the port moves along y on a left/right side.
+    let (lo, hi) = if leg_vertical {
+        (rect.y, rect.bottom())
+    } else {
+        (rect.x, rect.right())
+    };
+    if value < lo + PORT_EDGE || value > hi - PORT_EDGE {
+        return false;
+    }
+    let side = match leg_vertical {
+        true if port.x <= rect.x + 0.5 => Side::Left,
+        true => Side::Right,
+        false if port.y <= rect.y + 0.5 => Side::Top,
+        false => Side::Bottom,
+    };
+    if scene
+        .span(element, side)
+        .is_some_and(|(a, b)| value < a || value > b)
+    {
+        return false;
+    }
+    let moved = if leg_vertical {
+        Point::new(port.x, value)
+    } else {
+        Point::new(value, port.y)
+    };
+    let clearance = options.edge_edge + 1.0;
+    polys.iter().enumerate().all(|(other, poly)| {
+        let Some(route) = poly else { return true };
+        other == rel
+            || [route[0], route[route.len() - 1]]
+                .into_iter()
+                .all(|end| segment_length(end, moved) >= clearance)
+    })
+}
+
+/// True when every segment of `points` that differs from `old` keeps the
+/// rules of the router.
+fn legal_edit(
+    scene: &Scene,
+    ends: &[Option<(usize, usize)>],
+    polys: &Polys,
+    rel: usize,
+    old: &[Point],
+    points: &[Point],
+    options: &LayoutOptions,
+) -> bool {
+    let Some((from, to)) = ends[rel] else {
+        return false;
+    };
+    let excluded = scene.excluded_for(&[from, to], true);
+    let zones = scene.end_zones(from, to);
+    let n = points.len();
+    for j in 0..n - 1 {
+        let (a, b) = (points[j], points[j + 1]);
+        if a == old[j] && b == old[j + 1] {
+            continue;
+        }
+        let length = segment_length(a, b);
+        if length < 0.01 {
+            continue;
+        }
+        let terminal = j == 0 || j + 2 == n;
+        let least = if terminal { options.node_edge } else { MIN_LEG };
+        if length < least
+            || scene.blocked(&excluded, a, b)
+            || (!terminal && Scene::in_zones(&zones, a, b))
+            || scene.runs_along_border(a, b)
+            || near_routes(scene, ends, polys, &|_| false, rel, a, b)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn pass(
@@ -155,7 +356,6 @@ fn pass(
                 || x.rel == y.rel
                 || !(x.movable || y.movable)
                 || (x.c - y.c).abs() >= threshold
-                || scene.mates.is(x.rel, y.rel)
                 || x.hi.min(y.hi) - x.lo.max(y.lo) <= 2.0
             {
                 continue;
@@ -237,7 +437,11 @@ fn collapse_jogs(points: &mut [Point]) {
 /// it along its span.
 fn channel(scene: &Scene, seg: &Seg) -> (f64, f64) {
     let (low, high) = scene.channel(seg.horiz, seg.c, seg.lo, seg.hi);
-    (low + CHANNEL_EDGE, high - CHANNEL_EDGE)
+    let (b_low, b_high) = scene.border_channel(seg.horiz, seg.c, seg.lo, seg.hi);
+    (
+        (low + CHANNEL_EDGE).max(b_low),
+        (high - CHANNEL_EDGE).min(b_high),
+    )
 }
 
 /// New coordinate of every member, or `None` when the cluster cannot be
@@ -267,19 +471,7 @@ fn positions(scene: &Scene, list: &[&Seg], options: &LayoutOptions) -> Option<Ve
                 .then(x.i.cmp(&y.i))
         });
     }
-    // Bundle mates share one lane: the members are grouped, in order of first
-    // appearance, and a lane is placed as a whole.
-    let mut lanes: Vec<Vec<usize>> = Vec::new();
-    for &m in &order {
-        let home = lanes.iter().position(|lane| {
-            lane.iter()
-                .any(|&o| scene.mates.is(list[o].rel, list[m].rel))
-        });
-        match home {
-            Some(h) => lanes[h].push(m),
-            None => lanes.push(vec![m]),
-        }
-    }
+    let mut lanes: Vec<Vec<usize>> = order.iter().map(|&m| vec![m]).collect();
     let pin_at = |lane: &Vec<usize>| lane.iter().find(|&&m| !list[m].movable).map(|&m| list[m].c);
     let mean_at =
         |lane: &Vec<usize>| lane.iter().map(|&m| list[m].c).sum::<f64>() / lane.len() as f64;
@@ -411,6 +603,7 @@ fn solve(
             return false;
         };
         let excluded = scene.excluded_for(&[from, to], true);
+        let zones = scene.end_zones(from, to);
         for j in 0..n - 1 {
             let (a, b) = (points[j], points[j + 1]);
             let (oa, ob) = (old[j], old[j + 1]);
@@ -423,9 +616,15 @@ fn solve(
                 continue;
             }
             let terminal = j == 0 || j + 2 == n;
-            let least = if terminal { MIN_STUB } else { MIN_LEG };
+            let least = if terminal { options.node_edge } else { MIN_LEG };
             let same_way = (b.x - a.x) * (ob.x - oa.x) + (b.y - a.y) * (ob.y - oa.y) > 0.0;
-            if length < least || !same_way || scene.blocked(&excluded, a, b) {
+            if length < least
+                || !same_way
+                || scene.blocked(&excluded, a, b)
+                || (!terminal && Scene::in_zones(&zones, a, b))
+                || scene.runs_along_border(a, b)
+                || near_routes(scene, ends, polys, &|o| trial.contains_key(&o), *rel, a, b)
+            {
                 return false;
             }
         }

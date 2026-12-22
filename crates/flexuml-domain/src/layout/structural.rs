@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::placement::{arrange, group_notes, Edge, LevelGraph, Spacing, Variant};
+use super::placement::{arrange, group_notes, joint, Edge, LevelGraph, Spacing, Variant};
 use super::*;
 
 /// Wanted primary / secondary size ratio of a layered block (wider than tall
@@ -25,9 +25,118 @@ pub(super) fn header_of(el: &Element) -> f64 {
     header_height(el.kind.as_str()) + text::package_attr_height(el)
 }
 
+/// Boxes of the title text of a container (name lines and stereotype), as
+/// the renderers draw it: left-aligned and centred kinds are both covered, so
+/// the box list is a safe superset. A state region carries a "region:" tag.
+pub(super) fn title_text_boxes(el: &Element, rect: Rect) -> Vec<Rect> {
+    let band = header_of(el).min(rect.h);
+    if el.kind.as_str() == "state_region" {
+        if el.name.trim().is_empty() {
+            return Vec::new();
+        }
+        let width = text::text_width(&format!("region: {}", el.name.trim()), 10.5);
+        return vec![Rect {
+            x: rect.x + 10.0,
+            y: rect.y + 3.0,
+            w: width,
+            h: 16.0_f64.min(band),
+        }];
+    }
+    let lines = text::name_lines(el);
+    let widest = lines
+        .iter()
+        .map(|line| text::text_width(line, 13.5))
+        .fold(0.0_f64, f64::max);
+    if widest <= 0.0 {
+        return Vec::new();
+    }
+    let stereo = el
+        .stereotype
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let height = 8.0 + 17.0 * lines.len() as f64 + if stereo { 12.0 } else { 0.0 };
+    let width = widest.min(rect.w);
+    let y = rect.y + 2.0;
+    let h = height.min(band);
+    vec![
+        Rect {
+            x: rect.x + 10.0,
+            y,
+            w: width,
+            h,
+        },
+        Rect {
+            x: rect.x + (rect.w - width) / 2.0,
+            y,
+            w: width,
+            h,
+        },
+    ]
+}
+
+/// Height of the folder tab drawn above the body of a package.
+pub(super) const PACKAGE_TAB_H: f64 = 17.0;
+
+/// A straight stretch of the visible outline of a container.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OutlineBorder {
+    pub horiz: bool,
+    /// Coordinate across the border (y of a horizontal one).
+    pub c: f64,
+    pub lo: f64,
+    pub hi: f64,
+    /// Lower edge of the title band (routes only keep out of its far side).
+    pub band: bool,
+}
+
+/// The lines routes must keep `edge_edge` away from when running along a
+/// container: its drawn outline (a package has a tab, so its body starts
+/// below the top of its rectangle) and the lower edge of its title band.
+pub(super) fn outline_borders(el: &Element, rect: Rect) -> Vec<OutlineBorder> {
+    let b = |horiz, c, lo, hi, band| OutlineBorder {
+        horiz,
+        c,
+        lo,
+        hi,
+        band,
+    };
+    let mut top = Vec::new();
+    let mut body_top = rect.y;
+    if matches!(el.kind.as_str(), "package" | "profile") {
+        let tab_w = (rect.w * 0.46).min(118.0) + 8.0;
+        body_top = rect.y + PACKAGE_TAB_H.min(rect.h);
+        top.push(b(true, rect.y, rect.x, rect.x + tab_w.min(rect.w), false));
+        top.push(b(
+            false,
+            rect.x + tab_w.min(rect.w),
+            rect.y,
+            body_top,
+            false,
+        ));
+    }
+    let mut out = vec![
+        b(true, body_top, rect.x, rect.right(), false),
+        b(true, rect.bottom(), rect.x, rect.right(), false),
+        b(false, rect.x, rect.y, rect.bottom(), false),
+        b(false, rect.right(), rect.y, rect.bottom(), false),
+    ];
+    out.extend(top);
+    out.push(b(
+        true,
+        rect.y + header_of(el).min(rect.h),
+        rect.x,
+        rect.right(),
+        true,
+    ));
+    out
+}
+
 pub(super) fn header_height(kind: &str) -> f64 {
     match kind {
         "package" | "profile" => 56.0,
+        // Drawn bands are 30 and 20 tall. The rest is a small margin.
+        "composite_state" => 38.0,
+        "state_region" => 28.0,
         _ if find_element(kind).map(|s| s.back_layer).unwrap_or(false) => 44.0,
         _ => 64.0,
     }
@@ -257,6 +366,23 @@ fn label_extent(rel: &Relationship, lr: bool) -> f64 {
     label.max(mult)
 }
 
+/// Generalization and realization point from the specific to the general
+/// element, against the reading order of a hierarchy.
+pub(super) fn is_inheritance(rel: &Relationship) -> bool {
+    matches!(rel.kind.as_str(), "generalization" | "realization")
+}
+
+/// Diagrams that show a structure of types: their hierarchies read from the
+/// general element down. Component and deployment drawings read along their
+/// dependencies instead, which a reversed realization would fight.
+pub(super) fn shows_hierarchy(diagram: &Diagram) -> bool {
+    use crate::catalog::DiagramKind as Kind;
+    matches!(
+        diagram.kind,
+        Kind::Class | Kind::Object | Kind::Package | Kind::Profile | Kind::UseCase | Kind::C4Code
+    )
+}
+
 /// Relationships lifted to the boxes of one level, merged per direction: the
 /// weight is the number of underlying relationships.
 fn weighted_edges(
@@ -266,7 +392,9 @@ fn weighted_edges(
     index: &BTreeMap<&str, usize>,
     lr: bool,
 ) -> Vec<Edge> {
-    let mut merged: BTreeMap<(usize, usize), (f64, f64)> = BTreeMap::new();
+    // Per pair: (weight, label extent, label width, widest multiplicity pad).
+    let mut merged: BTreeMap<(usize, usize), (f64, f64, f64, f64)> = BTreeMap::new();
+    let mut hierarchy: BTreeSet<(usize, usize)> = BTreeSet::new();
     for rel in &diagram.relationships {
         let end = |id: &str| {
             let id = ctx.port_owner.get(id).map_or(id, String::as_str);
@@ -275,21 +403,50 @@ fn weighted_edges(
         let (Some(from), Some(to)) = (end(&rel.from), end(&rel.to)) else {
             continue;
         };
-        let (a, b) = (index[from.as_str()], index[to.as_str()]);
+        let (mut a, mut b) = (index[from.as_str()], index[to.as_str()]);
         if a == b {
             continue;
         }
-        let slot = merged.entry((a, b)).or_insert((0.0, 0.0));
+        // Layering only: the general element comes first (above in top-to-bottom
+        // flow, left in left-to-right), whichever way the arrow points.
+        if is_inheritance(rel) && shows_hierarchy(diagram) {
+            std::mem::swap(&mut a, &mut b);
+            hierarchy.insert((a, b));
+        }
+        let slot = merged.entry((a, b)).or_insert((0.0, 0.0, 0.0, 0.0));
         slot.0 += 1.0;
         slot.1 = slot.1.max(label_extent(rel, lr));
+        let text = relationship_label(rel);
+        if !text.trim().is_empty() {
+            slot.2 = slot
+                .2
+                .max(text::text_width(&text, text::LABEL_FONT_SIZE) + 16.0);
+        }
+        for m in [&rel.source_multiplicity, &rel.target_multiplicity]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.trim().is_empty())
+        {
+            // The multiplicity sits 18 units off the end plus its width.
+            slot.3 = slot.3.max(text::text_width(m, 11.0) + 22.0);
+        }
     }
     merged
         .into_iter()
-        .map(|((from, to), (weight, label))| Edge {
-            from,
-            to,
-            weight,
-            label,
+        .map(|((from, to), (weight, label, label_w, mult_pad))| {
+            Edge {
+                from,
+                to,
+                weight,
+                // Parallel routes stack their texts: the label then needs the
+                // stretch between the multiplicities at both ends of its own run.
+                hierarchy: hierarchy.contains(&(from, to)),
+                label: if lr && weight >= 2.0 && mult_pad > 0.0 {
+                    label.max(label_w + 2.0 * mult_pad)
+                } else {
+                    label
+                },
+            }
         })
         .collect()
 }
@@ -505,6 +662,129 @@ fn place_level(
     }
 }
 
+/// Replaces the placement of the top level and of the content of every
+/// container by one search over both (`placement::joint`).
+/// Returns the price of the placement.
+fn place_jointly(diagram: &mut Diagram, ctx: &Ctx, top: &[String], origin: (f64, f64)) -> f64 {
+    let options = &ctx.options;
+    let lr = ctx.direction == LayoutDirection::LeftToRight;
+    // Primary runs along the flow.
+    let turn = |x: f64, y: f64| if lr { (x, y) } else { (y, x) };
+    let mut groups = Vec::new();
+    let mut inner: Vec<Vec<String>> = Vec::new();
+    let mut box_of: BTreeMap<String, usize> = BTreeMap::new();
+    let mut boxes = 0;
+    for id in top {
+        let Some(el) = diagram.element(id) else {
+            return 0.0;
+        };
+        let kids = ctx.children.get(id).cloned().unwrap_or_default();
+        let ids = if kids.is_empty() {
+            vec![id.clone()]
+        } else {
+            kids.clone()
+        };
+        let extents = ids
+            .iter()
+            .filter_map(|kid| diagram.element(kid))
+            .map(|kid| turn(kid.width, kid.height))
+            .collect();
+        let (before, after, min) = if kids.is_empty() {
+            ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0))
+        } else {
+            let held: Vec<&Element> = kids.iter().filter_map(|kid| diagram.element(kid)).collect();
+            let pad = super::containers::placement_pad(el, &held, options);
+            let header = header_of(el);
+            let [left, up, right, down] = ctx.extra.get(id).copied().unwrap_or([0.0; 4]);
+            let catalogue =
+                find_element(el.kind.as_str()).map_or((0.0, 0.0), |s| (s.width, s.height));
+            let title = text::text_width(&el.name, 13.5) + 2.0 * pad;
+            (
+                turn(pad + left, header + pad + up),
+                turn(pad + right, pad + down),
+                turn(catalogue.0.max(title), catalogue.1),
+            )
+        };
+        groups.push(joint::Group {
+            boxes: extents,
+            before,
+            after,
+            min,
+        });
+        for kid in &ids {
+            box_of.insert(kid.clone(), boxes);
+            boxes += 1;
+        }
+        inner.push(kids);
+    }
+    let nodes: BTreeSet<String> = box_of.keys().cloned().collect();
+    let hierarchy = shows_hierarchy(diagram);
+    let links: Vec<joint::Link> = diagram
+        .relationships
+        .iter()
+        .filter_map(|rel| {
+            let a = box_of[&lift_to_node(diagram, &nodes, &rel.from)?];
+            let b = box_of[&lift_to_node(diagram, &nodes, &rel.to)?];
+            let inherits = hierarchy && is_inheritance(rel);
+            // The general element comes first, whichever way the arrow points.
+            let (a, b) = if inherits { (b, a) } else { (a, b) };
+            Some(joint::Link {
+                a,
+                b,
+                hierarchy: inherits,
+            })
+        })
+        .collect();
+    let lanes = options.node_edge * 2.0 + 5.0 * options.edge_edge.max(DEFAULT_EDGE_EDGE);
+    let channel = options.node_node.max(2.0 * options.node_edge + 8.0)
+        + options.edge_edge.max(DEFAULT_EDGE_EDGE);
+    let label = diagram
+        .relationships
+        .iter()
+        .map(|rel| label_extent(rel, lr))
+        .fold(0.0_f64, f64::max);
+    // Width over height wanted, turned into the primary / secondary ratio.
+    let wide = [1.4, 1.0, 1.7][usize::from(ctx.variant.joint) % 3];
+    let placed = joint::arrange(
+        &groups,
+        &links,
+        (lanes, lanes),
+        (channel.max(label + options.node_edge), channel),
+        if lr { wide } else { 1.0 / wide },
+        u64::from(ctx.variant.joint),
+    );
+    let (op, os) = turn(origin.0, origin.1);
+    let at = |p: (f64, f64)| turn((op + p.0).round(), (os + p.1).round());
+    let mut next = 0;
+    for ((id, kids), &(position, size)) in top.iter().zip(&inner).zip(&placed.groups) {
+        if kids.is_empty() {
+            let (x, y) = at(placed.boxes[next]);
+            move_node(diagram, ctx, id, x, y);
+            next += 1;
+            continue;
+        }
+        let (x, y) = at(position);
+        let (w, h) = turn(size.0, size.1);
+        for kid in kids {
+            let (x, y) = at(placed.boxes[next]);
+            move_node(diagram, ctx, kid, x, y);
+            next += 1;
+        }
+        if let Some(el) = diagram.element_mut(id) {
+            el.x = x;
+            el.y = y;
+            el.width = w.ceil();
+            el.height = h.ceil();
+        }
+        auto_size(
+            diagram,
+            std::slice::from_ref(id),
+            &AutoSizeOptions::default(),
+        );
+    }
+    placed.price
+}
+
 /// Lays out the content of container `id` and sizes the container.
 fn layout_container(diagram: &mut Diagram, ctx: &Ctx, id: &str) {
     let Some(el) = diagram.element(id) else {
@@ -528,7 +808,12 @@ fn layout_container(diagram: &mut Diagram, ctx: &Ctx, id: &str) {
         .element(id)
         .map(|e| (e.x, e.y))
         .unwrap_or((0.0, 0.0));
-    let pad = ctx.options.node_node.max(24.0);
+    let pad = {
+        let held: Vec<&Element> = kids.iter().filter_map(|kid| diagram.element(kid)).collect();
+        diagram.element(id).map_or(0.0, |el| {
+            super::containers::placement_pad(el, &held, &ctx.options)
+        })
+    };
     let header = diagram
         .element(id)
         .map_or_else(|| header_height(&kind), header_of);
@@ -537,7 +822,7 @@ fn layout_container(diagram: &mut Diagram, ctx: &Ctx, id: &str) {
         diagram,
         ctx,
         &kids,
-        (cx + pad + el_, cy + header + et_),
+        (cx + pad + el_, cy + header + pad + et_),
         Some(id),
     );
     let Some(bounds) = bounds_of(diagram, &kids) else {
@@ -552,7 +837,7 @@ fn layout_container(diagram: &mut Diagram, ctx: &Ctx, id: &str) {
         cx
     };
     let y = if anchored {
-        cy.min(bounds.y - header - et_)
+        cy.min(bounds.y - header - pad - et_)
     } else {
         cy
     };
@@ -565,7 +850,96 @@ fn layout_container(diagram: &mut Diagram, ctx: &Ctx, id: &str) {
     auto_size(diagram, &[id.to_owned()], &AutoSizeOptions::default());
 }
 
+/// Leaves that face a bundle of parallel relationships (same two elements)
+/// grow along the facing side until every route has its own lane, one text
+/// gap apart: a shorter side would force the last route into a detour.
+fn grow_for_bundles(diagram: &mut Diagram, leaves: &[String], options: &LayoutOptions, lr: bool) {
+    let mut bundles: BTreeMap<(String, String), (usize, f64)> = BTreeMap::new();
+    for rel in &diagram.relationships {
+        if rel.from == rel.to {
+            continue;
+        }
+        let key = if rel.from < rel.to {
+            (rel.from.clone(), rel.to.clone())
+        } else {
+            (rel.to.clone(), rel.from.clone())
+        };
+        let entry = bundles.entry(key).or_insert((0, 0.0));
+        entry.0 += 1;
+        entry.1 = entry.1.max(text_lane_gap(rel));
+    }
+    for ((a, b), (count, text_gap)) in bundles {
+        if count < 3 || text_gap <= 0.0 {
+            continue;
+        }
+        let gap = text_gap.max(options.edge_edge + 1.0);
+        let needed = (count as f64 * gap + 21.0).ceil();
+        for id in [&a, &b] {
+            if !leaves.contains(id) {
+                continue;
+            }
+            if let Some(el) = diagram.element_mut(id) {
+                if !is_plain_rect(el) {
+                    continue;
+                }
+                let side = if lr { &mut el.height } else { &mut el.width };
+                *side = side.max(needed);
+            }
+        }
+    }
+}
+
+/// Leaves with more routes leaving (or entering) than their facing side can
+/// hold at one lane each grow along that side: a saturated side leaves the
+/// last routes sharing a port line, which is an overlap.
+fn grow_for_degree(diagram: &mut Diagram, leaves: &[String], options: &LayoutOptions, lr: bool) {
+    let mut outgoing: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut incoming: BTreeMap<&str, usize> = BTreeMap::new();
+    for rel in &diagram.relationships {
+        if rel.from != rel.to {
+            *outgoing.entry(rel.from.as_str()).or_default() += 1;
+            *incoming.entry(rel.to.as_str()).or_default() += 1;
+        }
+    }
+    let gap = options.edge_edge + 1.0;
+    let needs: Vec<(String, f64)> = leaves
+        .iter()
+        .map(|id| {
+            let lanes = outgoing
+                .get(id.as_str())
+                .copied()
+                .unwrap_or(0)
+                .max(incoming.get(id.as_str()).copied().unwrap_or(0));
+            (id.clone(), (lanes as f64 * gap + 21.0).ceil())
+        })
+        .collect();
+    for (id, needed) in needs {
+        if let Some(el) = diagram.element_mut(&id) {
+            if !is_plain_rect(el) {
+                continue;
+            }
+            let side = if lr { &mut el.height } else { &mut el.width };
+            *side = side.max(needed);
+        }
+    }
+}
+
 fn layout_pass(diagram: &mut Diagram, options: &LayoutOptions, ctx: &Ctx, draft: bool) {
+    place_pass(diagram, options, ctx);
+    route_pass(diagram, options, ctx.variant, draft);
+}
+
+fn route_pass(diagram: &mut Diagram, options: &LayoutOptions, variant: Variant, draft: bool) {
+    let bend = if variant.bend > 0.0 {
+        variant.bend
+    } else {
+        routing::BEND_COST
+    };
+    route_structural_relationships(diagram, options, draft, bend);
+}
+
+/// Sizes and places every element. Returns the price of a joint placement.
+fn place_pass(diagram: &mut Diagram, options: &LayoutOptions, ctx: &Ctx) -> f64 {
     let top: Vec<String> = diagram
         .elements
         .iter()
@@ -577,7 +951,7 @@ fn layout_pass(diagram: &mut Diagram, options: &LayoutOptions, ctx: &Ctx, draft:
         .map(|el| el.id.clone())
         .collect();
     if top.is_empty() {
-        return;
+        return 0.0;
     }
     // Leaves are sized to their text before any placement.
     let leaves: Vec<String> = diagram
@@ -592,6 +966,18 @@ fn layout_pass(diagram: &mut Diagram, options: &LayoutOptions, ctx: &Ctx, draft:
         .map(|el| el.id.clone())
         .collect();
     auto_size(diagram, &leaves, &AutoSizeOptions::default());
+    grow_for_bundles(
+        diagram,
+        &leaves,
+        options,
+        ctx.direction == LayoutDirection::LeftToRight,
+    );
+    grow_for_degree(
+        diagram,
+        &leaves,
+        options,
+        ctx.direction == LayoutDirection::LeftToRight,
+    );
 
     let origin_of = |coord: fn(&Element) -> f64| -> f64 {
         top.iter()
@@ -617,6 +1003,11 @@ fn layout_pass(diagram: &mut Diagram, options: &LayoutOptions, ctx: &Ctx, draft:
         }
     }
     place_level(diagram, ctx, &top, origin, None);
+    let price = if ctx.variant.joint > 0 {
+        place_jointly(diagram, ctx, &top, origin)
+    } else {
+        0.0
+    };
 
     // Ports drawn on a border without a `parent` follow the smallest node
     // they overlapped.
@@ -641,12 +1032,7 @@ fn layout_pass(diagram: &mut Diagram, options: &LayoutOptions, ctx: &Ctx, draft:
             el.y = (el.y + dy).round();
         }
     }
-    let bend = if ctx.variant.bend > 0.0 {
-        ctx.variant.bend
-    } else {
-        routing::BEND_COST
-    };
-    route_structural_relationships(diagram, options, draft, bend);
+    price
 }
 
 /// Rounds of re-layout that grow containers around their internal routes.
@@ -761,15 +1147,17 @@ pub(super) fn draft_variant(
 ) -> Draft {
     let mut base = diagram.clone();
     let adopted = super::boundaries::adopt_members(&mut base);
-    let (extra, mut drafted) = fit_rounds(
-        &base,
-        options,
-        direction,
-        variant,
-        BTreeMap::new(),
-        FIT_ROUNDS,
-        true,
-    );
+    let (extra, mut drafted) = super::routing::scoped(|| {
+        fit_rounds(
+            &base,
+            options,
+            direction,
+            variant,
+            BTreeMap::new(),
+            FIT_ROUNDS,
+            true,
+        )
+    });
     super::boundaries::release_members(&mut drafted, &adopted);
     Draft {
         base,
@@ -781,8 +1169,80 @@ pub(super) fn draft_variant(
     }
 }
 
+/// Places and routes `diagram` for real under `variant`. A diagram without
+/// containers needs no draft first: its placement would only be done twice.
+pub(super) fn run_variant(
+    diagram: &Diagram,
+    options: &LayoutOptions,
+    direction: LayoutDirection,
+    variant: Variant,
+) -> Diagram {
+    let mut base = diagram.clone();
+    let adopted = super::boundaries::adopt_members(&mut base);
+    if base.elements.iter().any(|el| el.parent.is_some()) {
+        return finish_variant(draft_variant(diagram, options, direction, variant), options);
+    }
+    let draft = Draft {
+        diagram: Diagram::clone(&base),
+        base,
+        adopted,
+        extra: BTreeMap::new(),
+        variant,
+        direction,
+    };
+    finish_variant(draft, options)
+}
+
+/// A joint placement that is not routed yet.
+pub(super) struct Placement {
+    /// How bad the search finds it (lower is better).
+    pub price: f64,
+    diagram: Diagram,
+    adopted: Vec<String>,
+    variant: Variant,
+}
+
+/// Places `diagram` under a joint `variant`: routing is by far the larger
+/// cost, so several searches are compared before any of them is routed.
+pub(super) fn place_variant(
+    diagram: &Diagram,
+    options: &LayoutOptions,
+    direction: LayoutDirection,
+    variant: Variant,
+) -> Placement {
+    let mut placed = diagram.clone();
+    let adopted = super::boundaries::adopt_members(&mut placed);
+    let ctx = Ctx::new(&placed, options, direction, BTreeMap::new(), variant);
+    let price = place_pass(&mut placed, options, &ctx);
+    Placement {
+        price,
+        diagram: placed,
+        adopted,
+        variant,
+    }
+}
+
+impl Placement {
+    pub fn route(&self, options: &LayoutOptions) -> Diagram {
+        super::routing::scoped(|| self.route_within_budget(options))
+    }
+
+    fn route_within_budget(&self, options: &LayoutOptions) -> Diagram {
+        let mut done = self.diagram.clone();
+        route_pass(&mut done, options, self.variant, false);
+        grow_in_place(&mut done, options);
+        super::boundaries::release_members(&mut done, &self.adopted);
+        super::repair::repair_routes(&mut done, options);
+        done
+    }
+}
+
 /// Routes the chosen draft for real (all relationships, negotiated).
 pub(super) fn finish_variant(draft: Draft, options: &LayoutOptions) -> Diagram {
+    super::routing::scoped(|| finish_within_budget(draft, options))
+}
+
+fn finish_within_budget(draft: Draft, options: &LayoutOptions) -> Diagram {
     let (_, mut done) = fit_rounds(
         &draft.base,
         options,

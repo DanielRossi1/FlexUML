@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 flexuml-domain.workspace = true
+flexuml-markdown.workspace = true

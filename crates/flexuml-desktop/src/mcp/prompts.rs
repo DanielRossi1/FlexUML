@@ -119,7 +119,7 @@ blocking layout issues, then warnings. Isolated elements are informational.
 `remove_relationship`, or with one `apply_batch`. Never use `override: true` just to make a \
 check pass.
 3. For layout issues, prefer letting FlexUML decide: remove explicit coordinates and \
-waypoints you added, then call `layout_diagram` (locked elements are respected).
+waypoints you added, then call `layout_diagram` (locked elements and locked routes are respected, unlock a route with `update_relationship` `locked: false` if it is the problem).
 4. When several changes are needed, call `preview_batch` with the same operations first \
 and read the change summary and the resulting validation; apply with `apply_batch` only if \
 the result is better.

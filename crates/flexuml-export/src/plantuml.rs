@@ -1,4 +1,4 @@
-//! PlantUML exporter covering all 21 UML, C4, DAG, DFD and graph kinds.
+//! PlantUML exporter covering all 22 UML, C4, DAG, DFD, graph and AI architecture kinds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,8 @@ pub fn export(diagram: &Diagram) -> String {
         DiagramKind::Component
         | DiagramKind::CompositeStructure
         | DiagramKind::Package
-        | DiagramKind::Deployment => component_like(diagram),
+        | DiagramKind::Deployment
+        | DiagramKind::AiArchitecture => component_like(diagram),
         DiagramKind::Activity | DiagramKind::InteractionOverview => activity_like(diagram),
         DiagramKind::StateMachine => state_machine(diagram),
         DiagramKind::Sequence => sequence(diagram),
@@ -28,7 +29,7 @@ pub fn export(diagram: &Diagram) -> String {
         DiagramKind::Dag | DiagramKind::Dfd | DiagramKind::Graph => graph_like(diagram),
     };
     let mut out = String::from("@startuml\n");
-    let title = plantuml_text(&diagram.title);
+    let title = puml_text(&diagram.title);
     if !title.is_empty() {
         out.push_str(&format!("title {title}\n"));
     }
@@ -57,6 +58,9 @@ fn default_relation_label(kind: &str) -> &'static str {
         "interface_provided" => "«provided»",
         "interface_required" => "«required»",
         "c4_contains" => "contains",
+        "ai_retrieves" => "«retrieve»",
+        "ai_delegates" => "«delegate»",
+        "ai_guards" => "«guard»",
         _ => "",
     }
 }
@@ -66,6 +70,49 @@ fn effective_label(relationship: &Relationship) -> String {
         Some(label) => label.to_owned(),
         None => default_relation_label(relationship.kind.as_str()).to_owned(),
     }
+}
+
+/// Escapes the creole markers that PlantUML reads inside labels: `~` is the
+/// escape character and a leading `#` starts a numbered list item.
+fn escape_creole(raw: &str) -> String {
+    // Numeric entities are read in names, members, messages and notes alike.
+    // A `~` escape is not, since `~~` is a creole marker in messages and notes.
+    // The brackets are escaped so that `[[text]]` cannot become a link.
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&#38;"),
+            '~' => out.push_str("&#126;"),
+            '#' => out.push_str("&#35;"),
+            '[' => out.push_str("&#91;"),
+            '<' => out.push_str("&#60;"),
+            '>' => out.push_str("&#62;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Strips one outer pair of square brackets, so a guard is written as plain text.
+fn strip_guard_brackets(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    match trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        Some(inner) => inner.trim(),
+        None => trimmed,
+    }
+}
+
+/// Quoted label text for PlantUML, see `util::plantuml_text`.
+fn puml_text(raw: &str) -> String {
+    plantuml_text(&escape_creole(raw))
+}
+
+/// Label content for PlantUML, see `util::plantuml_label`.
+fn puml_label(raw: &str) -> String {
+    plantuml_label(&escape_creole(raw))
 }
 
 fn uml_arrow(kind: &str) -> &'static str {
@@ -85,6 +132,8 @@ fn uml_arrow(kind: &str) -> &'static str {
         "interface_required" => "..>",
         "c4_uses" | "c4_contains" | "dag_dependency" | "data_flow" | "graph_edge" => "-->",
         "graph_link" => "--",
+        "ai_invokes" => "-->",
+        "ai_guards" => "-[dotted]->",
         _ => "..>",
     }
 }
@@ -140,24 +189,60 @@ fn relation_line(ids: &IdAllocator, relationship: &Relationship, arrow: &str) ->
     }
     if !label.is_empty() {
         line.push_str(" : ");
-        line.push_str(&plantuml_label(&label));
+        line.push_str(&puml_label(&label));
     }
     Some(line)
+}
+
+/// A class member. The visibility sign and the `{static}` or `{abstract}`
+/// modifiers in front of it are written raw, because PlantUML reads them there.
+/// Only the rest of the line is escaped, so `#` stays protected and not a tilde.
+fn member_text(raw: &str) -> String {
+    // The modifiers and the sign are kept as written, with the spaces around them.
+    let text = raw.trim();
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    let mut sign_seen = false;
+    loop {
+        while pos < text.len() && text.as_bytes()[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos < text.len() && bytes[pos] == b'{' {
+            if let Some(close) = text[pos..].find('}') {
+                pos += close + 1;
+                continue;
+            }
+        }
+        match text[pos..].chars().next() {
+            Some(sign) if !sign_seen && "+-#~".contains(sign) => {
+                sign_seen = true;
+                pos += sign.len_utf8();
+            }
+            _ => break,
+        }
+    }
+    let prefix = text[..pos].trim_end();
+    let body = puml_text(text[pos..].trim_start());
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("{prefix} {body}").trim_start().to_owned()
+    }
 }
 
 fn member_lines(element: &Element, include_methods: bool) -> Vec<String> {
     let mut lines = Vec::new();
     for attribute in &element.attributes {
-        let trimmed = attribute.trim();
+        let trimmed = member_text(attribute);
         if !trimmed.is_empty() {
-            lines.push(trimmed.to_owned());
+            lines.push(trimmed);
         }
     }
     if include_methods {
         let methods: Vec<String> = element
             .methods
             .iter()
-            .map(|method| method.trim().to_owned())
+            .map(|method| member_text(method))
             .filter(|method| !method.is_empty())
             .collect();
         if !methods.is_empty() {
@@ -192,17 +277,42 @@ enum Family {
     Profile,
 }
 
-fn class_family(diagram: &Diagram, family: Family) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut ids = IdAllocator::new();
-
+/// Emits the elements whose package is `parent`, nesting their contents.
+fn class_scope(
+    diagram: &Diagram,
+    ids: &IdAllocator,
+    family: &Family,
+    parent: Option<&str>,
+    depth: usize,
+    lines: &mut Vec<String>,
+) {
+    let package_of = |element: &Element| {
+        element
+            .parent
+            .as_deref()
+            .and_then(|id| diagram.element(id))
+            .filter(|p| p.kind.as_str() == "package" && p.id != element.id)
+            .map(|p| p.id.as_str())
+    };
     for element in &diagram.elements {
-        let alias = ids.alias(&element.id, &element.name, element.kind.as_str());
+        if package_of(element) != parent {
+            continue;
+        }
+        let alias = ids.get(&element.id).unwrap_or("node");
         let kind = element.kind.as_str();
-        let display = plantuml_text(&element.name);
+        let display = puml_text(&element.name);
         match kind {
-            "note" => lines.push(format!("note \"{display}\" as {alias}")),
-            "package" => lines.push(format!("package \"{display}\" as {alias} {{}}")),
+            "note" => lines.push(format!(
+                "note \"{}\" as {alias}",
+                plantuml_note_text(element)
+            )),
+            "package" => {
+                lines.push(format!("package \"{display}\" as {alias} {{"));
+                if depth < 12 {
+                    class_scope(diagram, ids, family, Some(&element.id), depth + 1, lines);
+                }
+                lines.push("}".to_owned());
+            }
             _ => {
                 let keyword = match kind {
                     "interface" => "interface",
@@ -224,7 +334,7 @@ fn class_family(diagram: &Diagram, family: Family) -> String {
                 let mut header = format!("{keyword} \"{display}\" as {alias}");
                 if let Some(stereotype) = stereotype {
                     if !matches!(kind, "interface" | "abstract_class" | "enum") {
-                        header.push_str(&format!(" <<{}>>", plantuml_text(&stereotype)));
+                        header.push_str(&format!(" <<{}>>", puml_text(&stereotype)));
                     }
                 }
                 let members = if kind == "enum" {
@@ -237,10 +347,20 @@ fn class_family(diagram: &Diagram, family: Family) -> String {
                 } else {
                     member_lines(element, true)
                 };
-                push_body(&header, &members, &mut lines);
+                push_body(&header, &members, lines);
             }
         }
     }
+}
+
+fn class_family(diagram: &Diagram, family: Family) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut ids = IdAllocator::new();
+
+    for element in &diagram.elements {
+        ids.alias(&element.id, &element.name, element.kind.as_str());
+    }
+    class_scope(diagram, &ids, &family, None, 0, &mut lines);
 
     for relationship in &diagram.relationships {
         let arrow = if relationship.kind.as_str() == "extension" {
@@ -293,7 +413,7 @@ fn valid_hex(color: &Option<String>) -> Option<String> {
 }
 
 fn container_open(element: &Element, alias: &str) -> String {
-    let display = plantuml_text(&element.name);
+    let display = puml_text(&element.name);
     let kind = element.kind.as_str();
     let stereo = non_empty(&element.stereotype)
         .map(str::to_owned)
@@ -302,14 +422,25 @@ fn container_open(element: &Element, alias: &str) -> String {
             "system_boundary" => Some("system boundary".to_owned()),
             "graph_group" => Some("group".to_owned()),
             "container" => Some("container".to_owned()),
+            "ai_agent" => Some("agent".to_owned()),
             _ => None,
         });
     match kind {
         "package" => format!("package \"{display}\" as {alias} {{"),
+        // A component keeps its keyword when it holds other elements.
+        "component" | "ai_tool" | "c4_component" => {
+            let explicit = non_empty(&element.stereotype)
+                .map(|value| format!(" <<{}>>", puml_text(value)))
+                .unwrap_or_default();
+            let color = valid_hex(&element.color)
+                .map(|value| format!(" {value}"))
+                .unwrap_or_default();
+            format!("component \"{display}\" as {alias}{explicit}{color} {{")
+        }
         "node" | "device" | "execution_environment" | "container" => {
             let mut header = format!("node \"{display}\" as {alias}");
             if let Some(stereo) = stereo {
-                header.push_str(&format!(" <<{}>>", plantuml_text(&stereo)));
+                header.push_str(&format!(" <<{}>>", puml_text(&stereo)));
             }
             header.push_str(" {");
             header
@@ -317,7 +448,7 @@ fn container_open(element: &Element, alias: &str) -> String {
         _ => {
             let mut header = format!("rectangle \"{display}\" as {alias}");
             if let Some(stereo) = stereo {
-                header.push_str(&format!(" <<{}>>", plantuml_text(&stereo)));
+                header.push_str(&format!(" <<{}>>", puml_text(&stereo)));
             }
             header.push_str(" {");
             header
@@ -326,13 +457,13 @@ fn container_open(element: &Element, alias: &str) -> String {
 }
 
 fn graph_element_line(element: &Element, alias: &str, mode: GraphMode) -> String {
-    let display = plantuml_text(&element.name);
+    let display = puml_text(&element.name);
     let kind = element.kind.as_str();
     let explicit = non_empty(&element.stereotype)
-        .map(|value| format!(" <<{}>>", plantuml_text(value)))
+        .map(|value| format!(" <<{}>>", puml_text(value)))
         .unwrap_or_default();
     let color = valid_hex(&element.color)
-        .map(|value| format!(" #{value}"))
+        .map(|value| format!(" {value}"))
         .unwrap_or_default();
     match kind {
         "component" => format!("component \"{display}\" as {alias}{explicit}{color}"),
@@ -371,13 +502,31 @@ fn graph_element_line(element: &Element, alias: &str, mode: GraphMode) -> String
             push_body(&header, &member_lines(element, true), &mut lines);
             lines.join("\n")
         }
-        "class" => {
-            let header = format!("class \"{display}\" as {alias}{explicit}");
+        "class" | "interface" | "abstract_class" | "enum" => {
+            let keyword = match kind {
+                "interface" => "interface",
+                "abstract_class" => "abstract class",
+                "enum" => "enum",
+                _ => "class",
+            };
+            let header = format!("{keyword} \"{display}\" as {alias}{explicit}");
             let mut lines = Vec::new();
-            push_body(&header, &member_lines(element, true), &mut lines);
+            push_body(&header, &member_lines(element, kind != "enum"), &mut lines);
             lines.join("\n")
         }
-        "note" => format!("note \"{display}\" as {alias}"),
+        "note" => format!("note \"{}\" as {alias}", plantuml_note_text(element)),
+        "actor" => format!("actor \"{display}\" as {alias}{explicit}{color}"),
+        "ai_agent" => format!("rectangle \"{display}\" as {alias} <<agent>>{color}"),
+        "ai_model" => format!("rectangle \"{display}\" as {alias} <<model>>{color}"),
+        "ai_tool" => format!("component \"{display}\" as {alias} <<tool>>{color}"),
+        "ai_knowledge_store" => {
+            format!("database \"{display}\" as {alias} <<knowledge store>>{color}")
+        }
+        "ai_data_source" => {
+            format!("artifact \"{display}\" as {alias} <<data source>>{color}")
+        }
+        "ai_memory" => format!("database \"{display}\" as {alias} <<memory>>{color}"),
+        "ai_guardrail" => format!("hexagon \"{display}\" as {alias} <<guardrail>>{color}"),
         "c4_person" => format!("actor \"{display}\" as {alias} <<person>>"),
         "c4_system" => format!("rectangle \"{display}\" as {alias} <<system>>"),
         "c4_external_system" => {
@@ -435,14 +584,12 @@ fn effective_wrap_parent(diagram: &Diagram) -> BTreeMap<String, String> {
         .collect();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for element in &diagram.elements {
+        // An explicit parent wins, whatever its kind: it is drawn around the
+        // element when it holds other elements.
         if let Some(parent) = element.parent.as_deref() {
-            if parent != element.id {
-                if let Some(container) = diagram.element(parent) {
-                    if is_wrap_container(container.kind.as_str()) {
-                        parents.insert(element.id.clone(), parent.to_owned());
-                        continue;
-                    }
-                }
+            if parent != element.id && diagram.element(parent).is_some() {
+                parents.insert(element.id.clone(), parent.to_owned());
+                continue;
             }
         }
         if element.kind.as_str() == "state" || element.kind.as_str() == "composite_state" {
@@ -479,6 +626,7 @@ fn effective_wrap_parent(diagram: &Diagram) -> BTreeMap<String, String> {
             parents.insert(element.id.clone(), id.to_owned());
         }
     }
+    break_parent_cycles(&mut parents);
     parents
 }
 
@@ -501,7 +649,8 @@ fn emit_graph_scope(
             continue;
         }
         let alias = ids.get(&element.id).unwrap_or("node");
-        if is_wrap_container(element.kind.as_str()) {
+        let holds_children = parents.values().any(|parent| *parent == element.id);
+        if is_wrap_container(element.kind.as_str()) || holds_children {
             lines.push(format!("{indent}{}", container_open(element, alias)));
             if depth < 12 {
                 emit_graph_scope(
@@ -524,6 +673,22 @@ fn emit_graph_scope(
     }
 }
 
+/// PlantUML only accepts class declarations beside components with `allowmixing`.
+fn allow_mixing(lines: &mut Vec<String>) {
+    // An interface with members is a class block, which needs mixing too.
+    let declares_classes = lines.iter().any(|line| {
+        let line = line.trim_start();
+        // Interfaces count only when they have a body.
+        (line.starts_with("interface ") && line.ends_with('{'))
+            || ["class ", "abstract class ", "enum "]
+                .iter()
+                .any(|keyword| line.starts_with(keyword))
+    });
+    if declares_classes {
+        lines.insert(0, "allowmixing".to_owned());
+    }
+}
+
 fn component_like(diagram: &Diagram) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut ids = IdAllocator::new();
@@ -532,6 +697,7 @@ fn component_like(diagram: &Diagram) -> String {
     }
     let parents = effective_wrap_parent(diagram);
     emit_graph_scope(&mut lines, diagram, &ids, &parents, None, 0, GraphMode::Uml);
+    allow_mixing(&mut lines);
     for relationship in &diagram.relationships {
         if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str()))
         {
@@ -549,6 +715,7 @@ fn c4_like(diagram: &Diagram) -> String {
     }
     let parents = effective_wrap_parent(diagram);
     emit_graph_scope(&mut lines, diagram, &ids, &parents, None, 0, GraphMode::C4);
+    allow_mixing(&mut lines);
     for relationship in &diagram.relationships {
         if let Some(line) = relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str()))
         {
@@ -594,41 +761,69 @@ fn usecase(diagram: &Diagram) -> String {
         ids.alias(&element.id, &element.name, element.kind.as_str());
     }
 
-    let boundary = diagram
+    let boundaries: Vec<&Element> = diagram
         .elements
         .iter()
-        .find(|element| element.kind.as_str() == "system_boundary");
+        .filter(|element| element.kind.as_str() == "system_boundary")
+        .collect();
+    // A use case sits in the boundary it names as parent, or else in the
+    // smallest boundary that geometrically contains it.
+    let mut boundary_of: BTreeMap<String, String> = BTreeMap::new();
+    for element in &diagram.elements {
+        if element.kind.as_str() != "use_case" {
+            continue;
+        }
+        let explicit = element.parent.as_deref().filter(|parent| {
+            boundaries
+                .iter()
+                .any(|boundary| boundary.id.as_str() == *parent)
+        });
+        let owner = explicit.or_else(|| {
+            boundaries
+                .iter()
+                .filter(|boundary| strictly_inside(element, boundary))
+                .min_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+                .map(|boundary| boundary.id.as_str())
+        });
+        if let Some(owner) = owner {
+            boundary_of.insert(element.id.clone(), owner.to_owned());
+        }
+    }
 
-    if let Some(boundary) = boundary {
+    for boundary in &boundaries {
         let alias = ids.get(&boundary.id).unwrap_or("system");
         lines.push(format!(
             "rectangle \"{}\" as {alias} {{",
-            plantuml_text(&boundary.name)
+            puml_text(&boundary.name)
         ));
         for element in &diagram.elements {
-            if element.kind.as_str() == "use_case" {
-                let alias = ids.get(&element.id).unwrap_or("uc");
-                lines.push(format!(
-                    "  usecase \"{}\" as {alias}",
-                    plantuml_text(&element.name)
-                ));
+            if element.kind.as_str() != "use_case"
+                || boundary_of.get(&element.id) != Some(&boundary.id)
+            {
+                continue;
             }
+            let alias = ids.get(&element.id).unwrap_or("uc");
+            lines.push(format!(
+                "  usecase \"{}\" as {alias}",
+                puml_text(&element.name)
+            ));
         }
         lines.push("}".to_owned());
     }
 
     for element in &diagram.elements {
         let alias = ids.get(&element.id).unwrap_or("node");
-        let display = plantuml_text(&element.name);
+        let display = puml_text(&element.name);
         match element.kind.as_str() {
             "actor" => lines.push(format!("actor \"{display}\" as {alias}")),
-            "use_case" if boundary.is_none() => {
+            "use_case" if !boundary_of.contains_key(&element.id) => {
                 lines.push(format!("usecase \"{display}\" as {alias}"))
             }
-            "system_boundary" if Some(&element.id) != boundary.map(|item| &item.id) => {
-                lines.push(format!("rectangle \"{display}\" as {alias}"));
-            }
-            "note" => lines.push(format!("note \"{display}\" as {alias}")),
+            "system_boundary" => {}
+            "note" => lines.push(format!(
+                "note \"{}\" as {alias}",
+                plantuml_note_text(element)
+            )),
             _ => {}
         }
     }
@@ -648,9 +843,9 @@ fn usecase(diagram: &Diagram) -> String {
 
 fn activity_node(element: &Element, alias: &str) -> String {
     let kind = element.kind.as_str();
-    let display = plantuml_text(&element.name);
+    let display = puml_text(&element.name);
     let explicit = non_empty(&element.stereotype)
-        .map(|value| format!(" <<{}>>", plantuml_text(value)))
+        .map(|value| format!(" <<{}>>", puml_text(value)))
         .unwrap_or_default();
     match kind {
         "initial_node" | "initial_pseudo" => format!("circle \"●\" as {alias}"),
@@ -671,7 +866,7 @@ fn activity_node(element: &Element, alias: &str) -> String {
         "accept_event" => format!("rectangle \"{display}\" as {alias} <<acceptEvent>>"),
         "interaction_use" => format!("rectangle \"{display}\" as {alias} <<ref>>"),
         "partition" => format!("rectangle \"{display}\" as {alias} <<partition>>"),
-        "note" => format!("note \"{display}\" as {alias}"),
+        "note" => format!("note \"{}\" as {alias}", plantuml_note_text(element)),
         _ => format!("rectangle \"{display}\" as {alias}{explicit}"),
     }
 }
@@ -780,7 +975,7 @@ fn emit_activity_scope(
             lines.push(format!("{indent}' swimlane orientation: {orientation}"));
             lines.push(format!(
                 "{indent}rectangle \"{}\" as {alias} <<partition>> {{",
-                plantuml_text(&element.name)
+                puml_text(&element.name)
             ));
             if depth < 10 {
                 emit_activity_scope(lines, diagram, ids, parents, Some(&element.id), depth + 1);
@@ -829,6 +1024,20 @@ fn is_state_node(kind: &str) -> bool {
     )
 }
 
+/// Text a note shows: its body when set, else its name. Line breaks become
+/// `\n`, the form PlantUML labels take.
+fn plantuml_note_text(element: &Element) -> String {
+    puml_label(note_body_of(element))
+}
+
+fn note_body_of(element: &Element) -> &str {
+    if element.text.trim().is_empty() {
+        &element.name
+    } else {
+        &element.text
+    }
+}
+
 fn state_parents(diagram: &Diagram) -> BTreeMap<String, String> {
     let containers: Vec<&Element> = diagram
         .elements
@@ -852,43 +1061,52 @@ fn state_parents(diagram: &Diagram) -> BTreeMap<String, String> {
         }
         let mut best: Option<(f64, &str)> = None;
         for container in &containers {
-            if container.id == element.id {
+            if !strictly_inside(element, container) {
                 continue;
             }
-            if matches!(element.kind.as_str(), "composite_state" | "state_region")
-                && !center_in(&container_center_rect(container), element)
-            {
-                // containers are only nested through explicit parent references
-                continue;
-            }
-            if center_in(element, container) {
-                let area = container.width * container.height;
-                if best.map(|(value, _)| area < value).unwrap_or(true) {
-                    best = Some((area, container.id.as_str()));
-                }
+            let area = container.width * container.height;
+            if best.map(|(value, _)| area < value).unwrap_or(true) {
+                best = Some((area, container.id.as_str()));
             }
         }
         if let Some((_, id)) = best {
             parents.insert(element.id.clone(), id.to_owned());
         }
     }
+    break_parent_cycles(&mut parents);
     parents
 }
 
-fn container_center_rect(element: &Element) -> Element {
-    Element::new(
-        format!("{}_center", element.id),
-        "state",
-        "",
-        element.x + element.width / 2.0,
-        element.y + element.height / 2.0,
-        0.0,
-        0.0,
-    )
+/// Geometric nesting: the centre of `inner` lies in a strictly larger `outer`.
+fn strictly_inside(inner: &Element, outer: &Element) -> bool {
+    inner.id != outer.id
+        && outer.width * outer.height > inner.width * inner.height
+        && center_in(inner, outer)
+}
+
+/// Removes parent links that close a loop, so every element has a finite
+/// chain of ancestors.
+fn break_parent_cycles(parents: &mut BTreeMap<String, String>) {
+    let ids: Vec<String> = parents.keys().cloned().collect();
+    for start in ids {
+        let mut current = start.clone();
+        let mut steps = 0;
+        while let Some(next) = parents.get(&current).cloned() {
+            steps += 1;
+            if next == start {
+                parents.remove(&start);
+                break;
+            }
+            if steps > parents.len() {
+                break;
+            }
+            current = next;
+        }
+    }
 }
 
 fn state_declaration(element: &Element, alias: &str) -> Option<String> {
-    let display = plantuml_text(&element.name);
+    let display = puml_text(&element.name);
     let kind = element.kind.as_str();
     match kind {
         "initial_pseudo" | "final_state" | "state_region" => None,
@@ -910,7 +1128,10 @@ fn state_declaration(element: &Element, alias: &str) -> Option<String> {
             };
             Some(format!("state \"{label}\" as {alias} <<history>>"))
         }
-        "note" => Some(format!("note \"{display}\" as {alias}")),
+        "note" => Some(format!(
+            "note \"{}\" as {alias}",
+            plantuml_note_text(element)
+        )),
         "composite_state" => Some(format!("state \"{display}\" as {alias} {{")),
         _ => Some(format!("state \"{display}\" as {alias}")),
     }
@@ -945,7 +1166,7 @@ fn emit_state_scope(
                 lines.push(format!("{indent}--"));
             }
             emitted_regions += 1;
-            let name = plantuml_text(&element.name);
+            let name = puml_text(&element.name);
             if !name.is_empty() {
                 lines.push(format!("{indent}' region: {name}"));
             }
@@ -964,7 +1185,7 @@ fn emit_state_scope(
                 lines.push(format!("{indent}}}"));
             }
             for activity in &element.attributes {
-                let trimmed = activity.trim();
+                let trimmed = puml_text(activity);
                 if !trimmed.is_empty() {
                     lines.push(format!("{indent}{alias} : {trimmed}"));
                 }
@@ -986,7 +1207,7 @@ fn state_machine(diagram: &Diagram) -> String {
             let alias = ids.get(&element.id).unwrap_or("note");
             lines.push(format!(
                 "note \"{}\" as {alias}",
-                plantuml_text(&element.name)
+                plantuml_note_text(element)
             ));
         }
     }
@@ -1013,7 +1234,7 @@ fn state_machine(diagram: &Diagram) -> String {
                     if let Some(alias) = ids.get(&relationship.from) {
                         let label = effective_label(relationship);
                         if !label.is_empty() {
-                            lines.push(format!("{alias} : {}", plantuml_label(&label)));
+                            lines.push(format!("{alias} : {}", puml_label(&label)));
                         }
                     }
                     continue;
@@ -1030,14 +1251,17 @@ fn state_machine(diagram: &Diagram) -> String {
                 let label = effective_label(relationship);
                 if !label.is_empty() {
                     line.push_str(" : ");
-                    line.push_str(&plantuml_label(&label));
+                    line.push_str(&puml_label(&label));
                 }
                 lines.push(line);
             }
             _ => {
-                if let Some(line) =
-                    relation_line(&ids, relationship, uml_arrow(relationship.kind.as_str()))
-                {
+                // The dotted arrow `..>` is not valid in a state diagram.
+                let arrow = match uml_arrow(relationship.kind.as_str()) {
+                    "..>" => "-[dashed]->",
+                    other => other,
+                };
+                if let Some(line) = relation_line(&ids, relationship, arrow) {
                     lines.push(line);
                 }
             }
@@ -1076,13 +1300,13 @@ fn puml_fragment_keyword(op: &str) -> &'static str {
 
 fn puml_fragment_guard(fragment: &Element, branch: usize) -> String {
     if let Some(value) = fragment.attributes.get(branch) {
-        let trimmed = value.trim();
+        let trimmed = strip_guard_brackets(value);
         if !trimmed.is_empty() {
             return trimmed.to_owned();
         }
     }
     if branch == 0 {
-        fragment.name.trim().to_owned()
+        strip_guard_brackets(&fragment.name).to_owned()
     } else {
         String::new()
     }
@@ -1098,7 +1322,7 @@ fn sequence(diagram: &Diagram) -> String {
         .collect();
     for element in &lifelines {
         let alias = ids.alias(&element.id, &element.name, element.kind.as_str());
-        let display = plantuml_text(&element.name);
+        let display = puml_text(&element.name);
         match element.kind.as_str() {
             "actor_lifeline" => lines.push(format!("actor \"{display}\" as {alias}")),
             "boundary_lifeline" => lines.push(format!("boundary \"{display}\" as {alias}")),
@@ -1287,7 +1511,7 @@ fn sequence(diagram: &Diagram) -> String {
                     .map(String::as_str)
                     .unwrap_or("alt");
                 let keyword = puml_fragment_keyword(operator);
-                let guard = plantuml_text(&puml_fragment_guard(fragment, 0));
+                let guard = puml_text(&puml_fragment_guard(fragment, 0));
                 if guard.is_empty() {
                     lines.push(keyword.to_owned());
                 } else {
@@ -1309,7 +1533,7 @@ fn sequence(diagram: &Diagram) -> String {
             let previous = current_branch.get(&fragment_id).copied().unwrap_or(0);
             if branch != previous {
                 if let Some(fragment) = fragments.get(&fragment_id) {
-                    let guard = plantuml_text(&puml_fragment_guard(fragment, branch));
+                    let guard = puml_text(&puml_fragment_guard(fragment, branch));
                     if guard.is_empty() {
                         lines.push("else".to_owned());
                     } else {
@@ -1357,7 +1581,7 @@ fn sequence(diagram: &Diagram) -> String {
         if label.is_empty() {
             label = "message".to_owned();
         }
-        lines.push(format!("{from} {arrow} {to} : {}", plantuml_label(&label)));
+        lines.push(format!("{from} {arrow} {to} : {}", puml_label(&label)));
         if let Some(list) = deactivate_after.get(&index) {
             for lifeline in list {
                 if let Some(alias) = ids.get(lifeline) {
@@ -1395,7 +1619,7 @@ fn sequence(diagram: &Diagram) -> String {
             .map(String::as_str)
             .unwrap_or("alt");
         let keyword = puml_fragment_keyword(operator);
-        let guard = plantuml_text(&puml_fragment_guard(fragment, 0));
+        let guard = puml_text(&puml_fragment_guard(fragment, 0));
         if guard.is_empty() {
             lines.push(keyword.to_owned());
         } else {
@@ -1410,13 +1634,13 @@ fn sequence(diagram: &Diagram) -> String {
         if element.kind.as_str() != "note" {
             continue;
         }
-        if element.name.trim().is_empty() {
+        if plantuml_note_text(element).is_empty() {
             continue;
         }
         if let (Some(first), Some(last)) = (first, last) {
             lines.push(format!(
                 "note over {first}, {last} : {}",
-                plantuml_label(&element.name)
+                plantuml_note_text(element)
             ));
         }
     }
@@ -1436,14 +1660,18 @@ fn communication(diagram: &Diagram) -> String {
     let mut ids = IdAllocator::new();
     for element in &diagram.elements {
         let alias = ids.alias(&element.id, &element.name, element.kind.as_str());
-        let display = plantuml_text(&element.name);
+        let display = puml_text(&element.name);
         match element.kind.as_str() {
             "object" => {
                 let header = format!("object \"{display}\" as {alias}");
                 push_body(&header, &member_lines(element, false), &mut lines);
             }
-            "actor" => lines.push(format!("actor \"{display}\" as {alias}")),
-            "note" => lines.push(format!("note \"{display}\" as {alias}")),
+            // An actor keyword is not valid next to objects, so it is an object.
+            "actor" => lines.push(format!("object \"{display}\" as {alias} <<actor>>")),
+            "note" => lines.push(format!(
+                "note \"{}\" as {alias}",
+                plantuml_note_text(element)
+            )),
             _ => lines.push(format!("object \"{display}\" as {alias}")),
         }
     }
@@ -1461,7 +1689,7 @@ fn communication(diagram: &Diagram) -> String {
 // ---------------------------------------------------------------------------
 
 fn timing_state_label(raw: &str) -> String {
-    let trimmed = plantuml_text(raw);
+    let trimmed = puml_text(raw);
     if trimmed.is_empty() {
         return "State".to_owned();
     }
@@ -1490,12 +1718,12 @@ fn timing(diagram: &Diagram) -> String {
         .collect();
     for lane in &lanes {
         let alias = ids.alias(&lane.id, &lane.name, "lane");
-        let display = plantuml_text(&lane.name);
+        let display = puml_text(&lane.name);
         lines.push(format!("robust \"{display}\" as {alias}"));
     }
     for element in &diagram.elements {
         if element.kind.as_str() == "note" {
-            lines.push(format!("' note: {}", plantuml_text(&element.name)));
+            lines.push(format!("' note: {}", puml_text(note_body_of(element))));
         }
     }
 

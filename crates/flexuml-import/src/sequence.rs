@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use flexuml_domain::{DiagramKind, Element, Relationship};
 
 use crate::common::{
-    clean_text, find_unquoted, first_word, unquote, Failure, Ids, Line, Outcome, Parse,
+    clean_text, find_unquoted, first_word, statement_body, unquote, Failure, Ids, Line, Outcome,
+    Parse,
 };
 
 enum Frame {
@@ -80,7 +81,7 @@ impl Sequence {
 
     fn statement(&mut self, line: &Line) -> Parse<()> {
         let no = line.no;
-        let text = line.text.trim().trim_end_matches(';').trim();
+        let text = statement_body(&line.text);
         if text.is_empty() {
             return Ok(());
         }

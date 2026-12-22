@@ -65,7 +65,7 @@ const LIGHTNESS_STEPS: [f64; 9] = [0.0, -0.05, 0.05, -0.10, 0.10, -0.15, 0.15, -
 
 /// Colour at `index` of the palette, extended beyond its base list. The first
 /// `colors.len()` entries are the base colours unchanged; further entries keep
-/// each base hue, shift it by [`HUE_STEP`] per round and step its lightness
+/// each base hue, shift it by `HUE_STEP` per round and step its lightness
 /// until the colour still has at least 3:1 contrast on both surfaces.
 /// Deterministic; mirrored by `paletteColorAt` in shapes.js.
 pub fn palette_color_at(palette: &Palette, index: usize) -> String {

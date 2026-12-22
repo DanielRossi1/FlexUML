@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use flexuml_domain::{
-    check_layout, find_element, find_free_position, relationship_label_anchors, reroute_attached,
+    check_layout, find_element, find_free_position, fit_container, node_spacing_issues,
+    reattach_locked_routes, relationship_label_anchors, reroute_after_move, reroute_attached,
     route_relationship, Diagram, LayoutOptions, Point,
 };
 use serde::Serialize;
@@ -50,10 +51,14 @@ pub struct SettledMoveDto {
     pub conflicts: Vec<IssueDto>,
 }
 
-fn options_of(options: Option<LayoutOptionsDto>) -> LayoutOptions {
+/// Explicit options when given, the document margins otherwise.
+fn options_of(
+    options: Option<LayoutOptionsDto>,
+    diagram: &flexuml_domain::Diagram,
+) -> LayoutOptions {
     options
         .map(|value| LayoutOptions::from(&value))
-        .unwrap_or_default()
+        .unwrap_or_else(|| LayoutOptions::for_diagram(diagram))
 }
 
 fn point_dto(point: Point) -> PointDto {
@@ -100,17 +105,25 @@ fn model_errors(diagram: &Diagram) -> Vec<ModelErrorDto> {
 }
 
 /// Layout issues, model errors and label anchors of a diagram in one call.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn analyze_layout(
     diagram: DiagramDto,
     options: Option<LayoutOptionsDto>,
 ) -> Result<AnalysisDto, String> {
     let diagram = diagram.into_domain()?;
-    let options = options_of(options);
+    let options = options_of(options, &diagram);
+    let advice = diagram.warnings().into_iter().map(|warning| IssueDto {
+        kind: "design",
+        elements: path_id(&warning.path, "elements["),
+        relationships: path_id(&warning.path, "relationships["),
+        message: warning.message,
+        blocking: false,
+    });
     Ok(AnalysisDto {
         issues: check_layout(&diagram, &options)
             .iter()
             .map(|issue| issue_dto(issue, &options))
+            .chain(advice)
             .collect(),
         errors: model_errors(&diagram),
         label_anchors: relationship_label_anchors(&diagram)
@@ -122,21 +135,29 @@ pub fn analyze_layout(
 
 /// Called when a move or resize ends: reports node spacing conflicts of the
 /// moved elements and, with `reroute`, re-routes the arrows attached to them.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settle_move(
     diagram: DiagramDto,
     ids: Vec<String>,
     reroute: bool,
+    previous: Option<DiagramDto>,
     options: Option<LayoutOptionsDto>,
 ) -> Result<SettledMoveDto, String> {
     let mut diagram = diagram.into_domain()?;
-    let options = options_of(options);
-    if reroute {
-        reroute_attached(&mut diagram, &ids, &options);
+    let options = options_of(options, &diagram);
+    // Locked routes are never re-routed. They follow their elements instead.
+    let previous = previous.map(DiagramDto::into_domain).transpose()?;
+    if let Some(previous) = &previous {
+        reattach_locked_routes(previous, &mut diagram);
     }
-    let conflicts = check_layout(&diagram, &options)
+    if reroute {
+        match &previous {
+            Some(previous) => reroute_after_move(previous, &mut diagram, &ids, &options),
+            None => reroute_attached(&mut diagram, &ids, &options),
+        }
+    }
+    let conflicts = node_spacing_issues(&diagram, &options)
         .iter()
-        .filter(|issue| matches!(issue.kind.id(), "node_overlap" | "node_too_close"))
         .filter(|issue| issue.elements.iter().any(|id| ids.contains(id)))
         .map(|issue| issue_dto(issue, &options))
         .collect();
@@ -146,9 +167,22 @@ pub fn settle_move(
     })
 }
 
+/// The diagram with container `id` resized to its content (children stay in
+/// place), or `None` when it is locked, missing or has no children.
+#[tauri::command(async)]
+pub fn fit_container_command(
+    diagram: DiagramDto,
+    id: String,
+    options: Option<LayoutOptionsDto>,
+) -> Result<Option<DiagramDto>, String> {
+    let diagram = diagram.into_domain()?;
+    let options = options_of(options, &diagram);
+    Ok(fit_container(&diagram, &id, &options).map(|fitted| DiagramDto::from(&fitted)))
+}
+
 /// Waypoints of one relationship routed around the other elements, optionally
 /// bent through `hint`. `None` when no route exists (the caller keeps its own).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn route_relationship_command(
     diagram: DiagramDto,
     relationship_id: String,
@@ -156,7 +190,7 @@ pub fn route_relationship_command(
     options: Option<LayoutOptionsDto>,
 ) -> Result<Option<Vec<PointDto>>, String> {
     let diagram = diagram.into_domain()?;
-    let options = options_of(options);
+    let options = options_of(options, &diagram);
     let hint = hint.map(|point| Point::new(point.x, point.y));
     Ok(
         route_relationship(&diagram, &relationship_id, hint, &options)
@@ -166,7 +200,7 @@ pub fn route_relationship_command(
 
 /// Free top-left position near the preferred one for a new element of `kind`.
 /// Background layers and ports are exempt from spacing and keep the position.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn find_free_position_command(
     diagram: DiagramDto,
     kind: String,
@@ -187,7 +221,7 @@ pub fn find_free_position_command(
         height,
         x,
         y,
-        &options_of(options),
+        &options_of(options, &diagram),
     )))
 }
 

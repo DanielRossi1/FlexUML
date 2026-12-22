@@ -10,7 +10,7 @@ import { mockInvoke } from "../js/mock.js";
 
 if (typeof structuredClone === "undefined") globalThis.structuredClone = (v) => JSON.parse(JSON.stringify(v));
 // The mock loads catalog.json with fetch(); provide a file-based one.
-if (typeof fetch === "undefined") {
+if (typeof fetch === "undefined" || typeof process !== "undefined") {
   const path = import.meta.url.replace(/^file:\/\//, "").replace(/tests\/[^/]*$/, "catalog.json");
   let text;
   if (typeof process !== "undefined" && process.versions?.node) {
@@ -80,7 +80,7 @@ check("explicit line weight wins", effectiveLineWeight(weighted, weighted.relati
 check("unknown line weight falls back to automatic", effectiveLineWeight(weighted, { ...weighted.relationships[1], lineWeight: "heavy" }) === "normal");
 check("bold spec stroke and scale", lineWeightSpec(weighted, weighted.relationships[2]).stroke === 2.6);
 const thinMarkup = relationshipMarkup(weighted.relationships[0], weighted, { skipLabels: true });
-check("thin edge uses stroke-width 1", thinMarkup.includes('style="stroke-width:1"'));
+check("thin edge uses stroke-width 1.3", thinMarkup.includes('style="stroke-width:1.3"'));
 const boldMarkup = relationshipMarkup(weighted.relationships[2], weighted, { skipLabels: true });
 check("bold edge uses stroke-width 2.6", boldMarkup.includes('style="stroke-width:2.6"'));
 
@@ -133,13 +133,13 @@ check("nested shades keep 3:1 contrast", ["mid", "low"].every((id) => [colorOf(i
 // Notes: the body wins over the name, is wrapped and never cut; the size mirrors text.rs.
 const NOTE_BODY = "Retries use exponential backoff and stop after five attempts.\nFailed messages stay in the dead letter queue for seven days.";
 const noteSizeResult = noteSize(NOTE_BODY);
-check("note size matches the domain", noteSizeResult.width === 258 && noteSizeResult.height === 86);
-check("short note size matches the domain", noteSize("Cache is optional").width === 137 && noteSize("Cache is optional").height === 37);
-check("note width is capped", noteSize("word ".repeat(120)).width === 251 && noteSize("word ".repeat(120)).height === 317);
-const note = el("n1", "note", { name: "retry-note", text: NOTE_BODY, width: 258, height: 86 });
-check("note shows the body, not the name", noteText(note) === NOTE_BODY && noteLines(note, 258).length === 4);
+check("note size matches the domain", noteSizeResult.width === 257 && noteSizeResult.height === 86);
+check("short note size matches the domain", noteSize("Cache is optional").width === 121 && noteSize("Cache is optional").height === 37);
+check("note width is capped", noteSize("word ".repeat(120)).width === 279 && noteSize("word ".repeat(120)).height === 268);
+const note = el("n1", "note", { name: "retry-note", text: NOTE_BODY, width: 257, height: 86 });
+check("note shows the body, not the name", noteText(note) === NOTE_BODY && noteLines(note, 257).length === 4);
 const noteMarkup = elementFrontMarkup(note, { diagram });
-check("note body is drawn in full", noteMarkup.includes("letter queue for seven days.") && !noteMarkup.includes("…") && !noteMarkup.includes("retry-note"));
+check("note body is drawn in full", noteMarkup.includes("queue for seven days.") && !noteMarkup.includes("…") && !noteMarkup.includes("retry-note"));
 const oldNote = el("n2", "note", { name: "Cache is optional" });
 check("note without a body shows its name", elementFrontMarkup(oldNote, { diagram }).includes("Cache is optional"));
 

@@ -41,8 +41,17 @@ const INDEX_MAX_CELLS: f64 = 4096.0;
 /// are never stored; a query with a non-finite bound sees everything.
 #[derive(Default)]
 pub(super) struct BoxIndex {
-    buckets: FastMap<(i64, i64), Vec<usize>>,
+    buckets: FastMap<(i64, i64), Vec<Entry>>,
     oversize: Vec<usize>,
+}
+
+/// One stored box: its id and the corner that decides in which bucket a query
+/// reports it (see `visit`).
+#[derive(Clone, Copy)]
+struct Entry {
+    id: usize,
+    min_x: f64,
+    min_y: f64,
 }
 
 impl BoxIndex {
@@ -70,7 +79,10 @@ impl BoxIndex {
         }
         for cx in x0..=x1 {
             for cy in y0..=y1 {
-                self.buckets.entry((cx, cy)).or_default().push(id);
+                self.buckets
+                    .entry((cx, cy))
+                    .or_default()
+                    .push(Entry { id, min_x, min_y });
             }
         }
     }
@@ -82,13 +94,13 @@ impl BoxIndex {
         let (x0, y0, x1, y1) = Self::cells(min_x, min_y, max_x, max_y);
         if !finite_box || Self::cell_count(x0, y0, x1, y1) > INDEX_MAX_CELLS {
             for ids in self.buckets.values() {
-                out.extend_from_slice(ids);
+                out.extend(ids.iter().map(|e| e.id));
             }
         } else {
             for cx in x0..=x1 {
                 for cy in y0..=y1 {
                     if let Some(ids) = self.buckets.get(&(cx, cy)) {
-                        out.extend_from_slice(ids);
+                        out.extend(ids.iter().map(|e| e.id));
                     }
                 }
             }
@@ -96,5 +108,60 @@ impl BoxIndex {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// Calls `visit` with the id of every box that may overlap the query box
+    /// (each at most once, in no particular order) without building a list.
+    /// A box is reported by the bucket that holds the lower corner of its
+    /// overlap with the query, so boxes spanning several buckets are not
+    /// repeated. Callers test the exact geometry themselves.
+    pub fn visit(
+        &self,
+        min_x: f64,
+        min_y: f64,
+        max_x: f64,
+        max_y: f64,
+        mut visit: impl FnMut(usize),
+    ) {
+        self.any(min_x, min_y, max_x, max_y, |id| {
+            visit(id);
+            false
+        });
+    }
+
+    /// `visit` that stops at the first id for which `test` is true and
+    /// reports whether there was one.
+    pub fn any(
+        &self,
+        min_x: f64,
+        min_y: f64,
+        max_x: f64,
+        max_y: f64,
+        mut test: impl FnMut(usize) -> bool,
+    ) -> bool {
+        let finite_box =
+            min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite();
+        let (x0, y0, x1, y1) = Self::cells(min_x, min_y, max_x, max_y);
+        if !finite_box || Self::cell_count(x0, y0, x1, y1) > INDEX_MAX_CELLS {
+            return self.query(min_x, min_y, max_x, max_y).into_iter().any(test);
+        }
+        if self.oversize.iter().any(|id| test(*id)) {
+            return true;
+        }
+        for cx in x0..=x1 {
+            for cy in y0..=y1 {
+                let Some(entries) = self.buckets.get(&(cx, cy)) else {
+                    continue;
+                };
+                for entry in entries {
+                    let ref_x = (entry.min_x.max(min_x) / INDEX_CELL).floor() as i64;
+                    let ref_y = (entry.min_y.max(min_y) / INDEX_CELL).floor() as i64;
+                    if ref_x == cx && ref_y == cy && test(entry.id) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 }

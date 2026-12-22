@@ -1,0 +1,79 @@
+# Where an orthogonal end meets the drawn outline. Read by outline_tests.rs and
+# ui/tests/main-loads.mjs: the element sits at (100, 200), the end comes from
+# `side` along the line at `lat`; `end` is its x (left, right) or y.
+# family kind shape name width height side lat end
+ellipse use_case - A 150 80 left 240 100
+ellipse use_case - A 150 80 left 216 115
+ellipse use_case - A 150 80 right 264 235
+ellipse use_case - A 150 80 top 220 208
+ellipse use_case - A 150 80 bottom 220 272
+ellipse dfd_process - A 100 100 left 220 110
+circle initial_node - A 46 46 left 223 103
+circle initial_node - A 46 46 top 135 207
+circle final_node - A 46 46 right 223 143
+circle flow_final_node - A 46 46 bottom 123 243
+circle history_pseudo - A 46 46 left 223 103
+interface provided_interface - A 100 90 left 230 132
+interface provided_interface - A 100 90 right 230 168
+interface required_interface - A 100 90 top 150 212
+interface provided_interface - A 100 90 bottom 150 267
+actor actor - User 100 100 left 240 129
+actor actor - User 100 100 right 240 171
+actor actor - User 100 100 top 150 206
+actor actor - User 100 100 bottom 150 288
+port port - A 60 60 left 218 119
+port port - A 60 60 top 130 207
+diamond decision_node - A 80 60 left 230 102
+diamond decision_node - A 80 60 left 244 121
+diamond merge_node - A 80 60 top 159 216
+diamond choice_pseudo - A 80 60 right 230 178
+bar fork_node - A 100 6 bottom 150 208
+cube node - A 180 90 left 206 107
+cube device - A 180 90 top 105 208
+cube execution_environment - A 180 90 right 280 277
+cube process - A 180 90 bottom 270 287
+fold note - A 160 80 top 252 208
+fold note - A 160 80 right 206 250
+fold artifact - A 160 80 right 206 250
+signal send_signal - A 180 56 right 228 280
+signal send_signal - A 180 56 right 214 271
+signal send_signal - A 180 56 left 228 106
+signal accept_event - A 180 56 left 228 116
+signal accept_event - A 180 56 left 214 108
+rounded component - A 200 90 top 106 201.6077
+rounded state - A 150 60 left 208 102.1436
+rounded class - A 200 120 left 260 100
+package package - A 200 120 top 150 200
+package package - A 200 120 top 260 217
+package profile - A 200 120 right 210 200
+store dfd_data_store - A 180 60 left 230 122
+graph graph_node hexagon A 160 80 left 220 111.2
+graph graph_node hexagon A 160 80 top 111.2 220
+graph graph_node parallelogram A 160 80 left 240 112.8
+graph graph_node parallelogram A 160 80 right 240 247.2
+graph graph_node diamond A 160 80 left 220 140
+graph graph_node ellipse A 160 80 left 216 116
+ai ai_agent - A 200 100 left 206 110
+ai ai_knowledge_store - A 200 90 top 260 202.25
+ai ai_data_source - A 200 90 bottom 200 282
+ai ai_data_source - A 200 90 bottom 250 276
+ai ai_memory - A 200 96 left 204 108
+# Last legs that pass beside the figure. The route is orthogonal, through
+# (0, lat) (0, 930) from the left, (1100, lat) (1100, 930) from the right,
+# (lat, 0) (950, 0) from the top and (lat, 1100) (950, 1100) from the bottom.
+# After `side` and `lat`: the first drawn points as x,y pairs.
+bent required_interface - A 100 90 left 211 135.6,219.2 0,219.2
+bent required_interface - A 100 90 left 282 135.6,240.8 100,240.8 100,282 0,282
+bent port - A 60 60 left 236 119,228.12 0,228.12
+bent port - A 60 60 top 150 140.12,207 140.12,0
+bent provided_interface - A 100 90 bottom 125 139.2,267 139.2,1100
+bent provided_interface - A 100 90 top 100 139.2,215.6 139.2,199.6 100,199.6 100,0
+bent initial_node - A 46 46 left 244 107,235 0,235
+# A container at (100, 200) with its content: `inside` outer kind, width,
+# height, inner kind, x, y, width, height, waypoint or -, then the points from
+# the container to the content.
+inside ai_agent 400 300 ai_tool 140 300 160 80 - 100,340 140,340
+inside package 400 300 class 180 320 160 80 - 100,360 180,360
+inside ai_agent 400 300 ai_tool 140 300 160 80 900,900 100,340 140,340
+inside ai_agent 400 300 ai_tool 140 300 160 80 400,340 500,340 400,340 300,340
+inside ai_agent 400 300 ai_tool 300 204 160 30 - 500,219 460,219

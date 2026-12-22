@@ -49,10 +49,14 @@ fn laid_out(diagram: &Diagram) -> Diagram {
 }
 
 fn measure() -> Vec<(&'static str, Diagram, LayoutMetrics)> {
+    measure_in(LayoutDirection::LeftToRight)
+}
+
+fn measure_in(direction: LayoutDirection) -> Vec<(&'static str, Diagram, LayoutMetrics)> {
     benchmarks::all()
         .into_iter()
         .map(|fixture| {
-            let out = laid_out(&fixture.diagram);
+            let out = auto_layout(&fixture.diagram, &options(), direction);
             let metrics = layout_metrics(&out, &options());
             (fixture.name, out, metrics)
         })
@@ -194,7 +198,12 @@ fn geometry_is_finite_and_every_element_is_placed() {
 
 #[test]
 fn no_blocking_issue_beyond_the_known_baseline() {
-    for (name, out, _) in measure() {
+    // Both directions: a lane spacing that is right left-to-right can be off
+    // by a unit top-to-bottom.
+    let rows = measure_in(LayoutDirection::LeftToRight)
+        .into_iter()
+        .chain(measure_in(LayoutDirection::TopToBottom));
+    for (name, out, _) in rows {
         let known: BTreeSet<&str> = KNOWN_BASELINE_BLOCKING
             .iter()
             .find(|(fixture, _)| *fixture == name)
@@ -215,11 +224,11 @@ fn no_blocking_issue_beyond_the_known_baseline() {
 
 #[test]
 fn loose_container_is_reported_when_far_larger_than_content() {
-    // Content: a 100 x 60 child. Required size is the catalogue minimum
-    // package (200 x 120) because it exceeds content plus padding. A 260-wide
-    // package is beyond the 40 unit slack; the old check (padding counted
-    // twice, threshold 288) missed it.
-    let package = Element::new("pkg", "package", "Package", 0.0, 0.0, 260.0, 170.0);
+    // Content: a 100 x 60 child. Required size is 200 wide (the catalogue
+    // minimum package) and 198 high (title band, the child and a lane of
+    // padding around it). A package 320 wide is beyond the 40 unit slack. The
+    // old check (padding counted twice, threshold 288) missed it.
+    let package = Element::new("pkg", "package", "Package", 0.0, 0.0, 320.0, 200.0);
     let mut child = Element::new("child", "component", "Service", 24.0, 56.0, 100.0, 60.0);
     child.parent = Some("pkg".to_owned());
     let mut diagram = Diagram::new(flexuml_domain::DiagramKind::Component, "loose");
@@ -233,10 +242,136 @@ fn loose_container_is_reported_when_far_larger_than_content() {
 
     // A package at the catalogue minimum for this content is not loose.
     diagram.element_mut("pkg").unwrap().width = 200.0;
-    diagram.element_mut("pkg").unwrap().height = 140.0;
+    diagram.element_mut("pkg").unwrap().height = 200.0;
     let tight: Vec<LayoutIssueKind> = check_layout(&diagram, &options())
         .into_iter()
         .map(|issue| issue.kind)
         .collect();
     assert!(!tight.contains(&LayoutIssueKind::ContainerTooLoose));
+}
+
+/// Ceilings `(crossings, total length)` of the commerce models in either
+/// direction. A layered drawing of the flat one had 294 crossings and 170000
+/// units of route.
+const COMMERCE_CEILINGS: &[(&str, usize, f64)] = &[
+    ("commerce-flat", 40, 52_000.0),
+    ("commerce-mid", 8, 18_000.0),
+    ("commerce-pack", 45, 58_000.0),
+];
+
+#[test]
+fn large_class_models_stay_readable() {
+    for (fixture, (name, crossings, length)) in
+        benchmarks::commerce().into_iter().zip(COMMERCE_CEILINGS)
+    {
+        assert_eq!(fixture.name, *name);
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::TopToBottom] {
+            let out = auto_layout(&fixture.diagram, &options(), direction);
+            let metrics = layout_metrics(&out, &options());
+            let (w, h) = extent(&out);
+            println!(
+                "{name} {direction:?}: {} crossings, length {:.0}, {w:.0} x {h:.0}",
+                metrics.crossings, metrics.total_edge_length
+            );
+            assert!(
+                metrics.crossings <= *crossings,
+                "{name} {direction:?}: {} crossings",
+                metrics.crossings
+            );
+            assert!(
+                metrics.total_edge_length <= *length,
+                "{name} {direction:?}: length {:.0}",
+                metrics.total_edge_length
+            );
+            assert!(
+                (0.5..=2.0).contains(&(w / h)),
+                "{name} {direction:?}: aspect {:.2}",
+                w / h
+            );
+            let blocking: Vec<&str> = check_layout(&out, &options())
+                .iter()
+                .filter(|issue| issue.kind.is_blocking(&options()))
+                .map(|issue| issue.kind.id())
+                .filter(|id| *id != "isolated_element")
+                .collect();
+            assert!(blocking.is_empty(), "{name} {direction:?}: {blocking:?}");
+        }
+    }
+}
+
+fn extent(diagram: &Diagram) -> (f64, f64) {
+    let edge = |f: fn(&Element) -> f64, pick: fn(f64, f64) -> f64, start: f64| {
+        diagram.elements.iter().map(f).fold(start, pick)
+    };
+    (
+        edge(|e| e.x + e.width, f64::max, f64::NEG_INFINITY)
+            - edge(|e| e.x, f64::min, f64::INFINITY),
+        edge(|e| e.y + e.height, f64::max, f64::NEG_INFINITY)
+            - edge(|e| e.y, f64::min, f64::INFINITY),
+    )
+}
+
+#[test]
+fn general_elements_come_before_their_specializations() {
+    let mut diagram = Diagram::new(flexuml_domain::DiagramKind::Class, "hierarchy");
+    for id in ["base", "first", "second", "third", "contract"] {
+        diagram.push_element(Element::new(id, "class", id, 0.0, 0.0, 180.0, 90.0));
+    }
+    let rel = |id: &str, kind: &str, from: &str, to: &str| {
+        flexuml_domain::Relationship::new(id, kind, from, to)
+    };
+    for (i, child) in ["first", "second", "third"].iter().enumerate() {
+        diagram.push_relationship(rel(&format!("g{i}"), "generalization", child, "base"));
+    }
+    diagram.push_relationship(rel("r", "realization", "base", "contract"));
+    for direction in [LayoutDirection::LeftToRight, LayoutDirection::TopToBottom] {
+        let out = auto_layout(&diagram, &options(), direction);
+        let at = |id: &str| {
+            let e = out.element(id).expect("element");
+            if direction == LayoutDirection::LeftToRight {
+                e.x
+            } else {
+                e.y
+            }
+        };
+        assert!(at("contract") < at("base"), "{direction:?}");
+        for child in ["first", "second", "third"] {
+            assert!(at("base") < at(child), "{direction:?}: {child}");
+        }
+        // The arrows themselves are not turned around.
+        for (before, after) in diagram.relationships.iter().zip(&out.relationships) {
+            assert_eq!((&before.from, &before.to), (&after.from, &after.to));
+        }
+    }
+}
+
+#[test]
+fn large_class_layout_does_not_depend_on_the_thread_count() {
+    let flat = &benchmarks::commerce()[0].diagram;
+    let run = |threads| {
+        flexuml_domain::layout::with_thread_count(threads, || {
+            auto_layout(flat, &options(), LayoutDirection::TopToBottom)
+        })
+    };
+    assert_eq!(run(1), run(7));
+}
+
+/// No route end may be drawn without touching its element, in either direction.
+#[test]
+fn no_route_end_is_detached() {
+    for direction in [LayoutDirection::LeftToRight, LayoutDirection::TopToBottom] {
+        for fixture in benchmarks::all().into_iter().chain(benchmarks::commerce()) {
+            let out = auto_layout(&fixture.diagram, &options(), direction);
+            let detached: Vec<String> = check_layout(&out, &options())
+                .into_iter()
+                .filter(|issue| issue.kind == LayoutIssueKind::EdgeEndDetached)
+                .map(|issue| issue.message)
+                .collect();
+            assert!(
+                detached.is_empty(),
+                "{} {direction:?}: {detached:#?}",
+                fixture.name
+            );
+        }
+    }
 }

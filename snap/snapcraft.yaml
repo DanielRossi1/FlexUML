@@ -4,7 +4,7 @@ title: FlexUML
 icon: snap/local/flexuml.png
 summary: UML 2.5 and architecture diagrams in Markdown
 description: |
-  FlexUML is a cross-platform desktop editor for 21 diagram types: the 14 UML 2.5 diagrams, C4 context/container/component/code, DAG, DFD and generic graphs.
+  FlexUML is a cross-platform desktop editor for 22 diagram types: the 14 UML 2.5 diagrams, C4 context/container/component/code, DAG, DFD, generic graphs and AI architectures.
 
   Diagrams are stored as readable Markdown files and stay in two-way sync with the canvas: edit the file by hand, or edit on the canvas. Diagrams can be exported to Mermaid, PlantUML, SVG and PNG.
 
@@ -30,6 +30,7 @@ apps:
       - home
       - network
       - network-bind   # embedded MCP HTTP server on 127.0.0.1:3927
+      - network-status # WebKit queries the network monitor portal
       - removable-media
 
   cli:
@@ -50,7 +51,7 @@ parts:
     override-pull: |
       cp -r "$CRAFT_PROJECT_DIR/Cargo.toml" "$CRAFT_PROJECT_DIR/Cargo.lock" \
             "$CRAFT_PROJECT_DIR/LICENSE" "$CRAFT_PROJECT_DIR/README.md" \
-            "$CRAFT_PROJECT_DIR/crates" "$CRAFT_PART_SRC/"
+            "$CRAFT_PROJECT_DIR/crates" "$CRAFT_PROJECT_DIR/examples" "$CRAFT_PART_SRC/"
       craftctl set version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$CRAFT_PART_SRC/Cargo.toml" | head -n1)"
     build-snaps:
       - rustup/latest/stable
@@ -69,6 +70,39 @@ parts:
       - libayatana-appindicator3-1
       - librsvg2-common
       - libxdo3
+    # Do not bundle a second GL/EGL stack. libwebkit2gtk-4.1-0 pulls Mesa
+    # (libEGL, libGL, libglapi, libgbm, libdrm, dri/ drivers, glvnd and drirc
+    # config) into the snap. desktop-launch puts $SNAP/usr/lib first, so that
+    # bundled libEGL loads a driver from a different Mesa build than itself.
+    # On NVIDIA hosts this aborts with "libEGL fatal: did not find extension
+    # DRI_Mesa version 1". The gnome extension (gnome-42-2204 platform) and
+    # snapd's opengl interface provide one consistent GL stack instead.
+    # "*" is explicit: a prime list with only exclusions must not rely on
+    # implicit inclusion. Entries are quoted because they start with "-".
+    prime:
+      - "*"
+      - "-usr/lib/*/libEGL*"
+      - "-usr/lib/*/libGL*"
+      - "-usr/lib/*/libOpenGL*"
+      - "-usr/lib/*/libglapi*"
+      - "-usr/lib/*/libgbm*"
+      - "-usr/lib/*/libdrm*"
+      - "-usr/lib/*/libwayland-egl*"
+      - "-usr/lib/*/libepoxy*"
+      - "-usr/lib/*/dri"
+      - "-usr/lib/*/dri/*"
+      - "-usr/share/glvnd"
+      - "-usr/share/glvnd/*"
+      - "-usr/share/drirc.d"
+      - "-usr/share/drirc.d/*"
+      - "-etc/glvnd"
+      - "-etc/glvnd/*"
+      - "-etc/glvnd/*/*"
+      # gsettings-desktop-schemas comes along too. The gnome-42-2204 platform
+      # ships the same schemas precompiled. Bundled copies make desktop-launch
+      # recompile them on first launch, printing deprecated-path warnings.
+      - "-usr/share/glib-2.0/schemas"
+      - "-usr/share/glib-2.0/schemas/*"
     override-build: |
       set -eu
       # The rustup build-snap installs no default toolchain; without this

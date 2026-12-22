@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
-use crate::dto::DiagramDto;
+use crate::dto::{DiagramDto, LayoutMarginsDto};
 
 /// Entries listed per category; the summary counts are always complete.
 const MAX_LISTED: usize = 100;
@@ -147,6 +147,48 @@ pub fn diff_diagrams(before: &DiagramDto, after: &DiagramDto) -> Value {
     if before.description != after.description {
         diagram_fields.push("description");
     }
+    // Absent and default margins both mean the defaults, so compare the
+    // normalised values.
+    let effective = |layout: Option<LayoutMarginsDto>| {
+        layout
+            .map(flexuml_domain::LayoutMargins::from)
+            .and_then(flexuml_domain::LayoutMargins::normalized)
+    };
+    if effective(before.layout) != effective(after.layout) {
+        diagram_fields.push("layout");
+    }
+    let meta_pairs = [
+        ("subtitle", &before.meta.subtitle, &after.meta.subtitle),
+        ("project", &before.meta.project, &after.meta.project),
+        ("author", &before.meta.author, &after.meta.author),
+        (
+            "organization",
+            &before.meta.organization,
+            &after.meta.organization,
+        ),
+        ("version", &before.meta.version, &after.meta.version),
+        ("status", &before.meta.status, &after.meta.status),
+        ("date", &before.meta.date, &after.meta.date),
+    ];
+    for (name, old, new) in meta_pairs {
+        if old != new {
+            diagram_fields.push(name);
+        }
+    }
+    let meta_flags = [
+        ("frame", before.meta.frame, after.meta.frame),
+        ("showTitle", before.meta.show_title, after.meta.show_title),
+        (
+            "titleBlock",
+            before.meta.title_block,
+            after.meta.title_block,
+        ),
+    ];
+    for (name, old, new) in meta_flags {
+        if old != new {
+            diagram_fields.push(name);
+        }
+    }
 
     let summary = json!({
         "elementsAdded": elements_added.len(),
@@ -199,6 +241,59 @@ mod tests {
         let a = dto(|_| {});
         let result = diff_diagrams(&a, &a.clone());
         assert_eq!(result["changed"], json!(false));
+    }
+
+    #[test]
+    fn layout_change_alone_is_reported() {
+        let before = dto(|_| {});
+        let after = dto(|diagram| {
+            diagram.layout = Some(flexuml_domain::LayoutMargins {
+                node_node: 99.0,
+                node_edge: 12.0,
+                edge_edge: 8.0,
+            });
+        });
+        let result = diff_diagrams(&before, &after);
+        assert_eq!(result["changed"], json!(true));
+        assert_eq!(result["diagram"]["fields"], json!(["layout"]));
+    }
+
+    #[test]
+    fn metadata_changes_alone_are_reported() {
+        let before = dto(|_| {});
+        let fields = [
+            ("subtitle", "Sub"),
+            ("project", "Proj"),
+            ("author", "Someone"),
+            ("organization", "Org"),
+            ("version", "2.0"),
+            ("status", "Draft"),
+            ("date", "2026-01-02"),
+        ];
+        for (field, value) in fields {
+            let after = dto(|diagram| match field {
+                "subtitle" => diagram.meta.subtitle = value.to_owned(),
+                "project" => diagram.meta.project = value.to_owned(),
+                "author" => diagram.meta.author = value.to_owned(),
+                "organization" => diagram.meta.organization = value.to_owned(),
+                "version" => diagram.meta.version = value.to_owned(),
+                "status" => diagram.meta.status = value.to_owned(),
+                _ => diagram.meta.date = value.to_owned(),
+            });
+            let result = diff_diagrams(&before, &after);
+            assert_eq!(result["changed"], json!(true), "{field} should count");
+            assert_eq!(result["diagram"]["fields"], json!([field]));
+        }
+        let flags = ["frame", "showTitle", "titleBlock"];
+        for flag in flags {
+            let after = dto(|diagram| match flag {
+                "frame" => diagram.meta.frame = !diagram.meta.frame,
+                "showTitle" => diagram.meta.show_title = !diagram.meta.show_title,
+                _ => diagram.meta.title_block = !diagram.meta.title_block,
+            });
+            let result = diff_diagrams(&before, &after);
+            assert_eq!(result["changed"], json!(true), "{flag} should count");
+        }
     }
 
     #[test]

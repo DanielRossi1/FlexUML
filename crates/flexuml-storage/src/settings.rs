@@ -16,6 +16,14 @@ use crate::FileDocumentStore;
 pub const SETTINGS_VERSION: u32 = 1;
 const MAX_RECENTS: usize = 6;
 
+/// Layout spacing defaults (mirrors the domain layout constants).
+pub const DEFAULT_NODE_NODE_SPACING: f64 = 24.0;
+pub const DEFAULT_NODE_EDGE_SPACING: f64 = 24.0;
+pub const DEFAULT_EDGE_EDGE_SPACING: f64 = 16.0;
+/// Allowed range for each spacing margin, in diagram units.
+pub const SPACING_MIN: f64 = 4.0;
+pub const SPACING_MAX: f64 = 200.0;
+
 /// Title block defaults, used when a diagram leaves a field empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -69,6 +77,12 @@ pub struct AppSettings {
     pub layout_direction: String,
     pub smart_layout: bool,
     pub count_crossings_as_errors: bool,
+    /// Minimum gap kept between two elements (node-node margin).
+    pub node_node_spacing: f64,
+    /// Clearance kept between an arrow and the elements it passes (node-edge margin).
+    pub node_edge_spacing: f64,
+    /// Clearance kept between two arrows (edge-edge margin).
+    pub edge_edge_spacing: f64,
     pub window: WindowState,
     /// Open side panels, by name.
     pub panels: BTreeMap<String, bool>,
@@ -87,6 +101,9 @@ impl Default for AppSettings {
             layout_direction: String::new(),
             smart_layout: true,
             count_crossings_as_errors: false,
+            node_node_spacing: DEFAULT_NODE_NODE_SPACING,
+            node_edge_spacing: DEFAULT_NODE_EDGE_SPACING,
+            edge_edge_spacing: DEFAULT_EDGE_EDGE_SPACING,
             window: WindowState::default(),
             panels: BTreeMap::new(),
             recents: Vec::new(),
@@ -142,6 +159,9 @@ impl AppSettings {
             layout_direction: field(&object, "layoutDirection"),
             smart_layout: field_or(&object, "smartLayout", true),
             count_crossings_as_errors: field(&object, "countCrossingsAsErrors"),
+            node_node_spacing: field_or(&object, "nodeNodeSpacing", DEFAULT_NODE_NODE_SPACING),
+            node_edge_spacing: field_or(&object, "nodeEdgeSpacing", DEFAULT_NODE_EDGE_SPACING),
+            edge_edge_spacing: field_or(&object, "edgeEdgeSpacing", DEFAULT_EDGE_EDGE_SPACING),
             window: field(&object, "window"),
             panels: field(&object, "panels"),
             recents: field(&object, "recents"),
@@ -152,6 +172,9 @@ impl AppSettings {
     /// Clamps values to what the application accepts.
     pub fn sanitized(mut self) -> Self {
         self.export.scale = self.export.scale.clamp(0.5, 8.0);
+        self.node_node_spacing = clamp_spacing(self.node_node_spacing, DEFAULT_NODE_NODE_SPACING);
+        self.node_edge_spacing = clamp_spacing(self.node_edge_spacing, DEFAULT_NODE_EDGE_SPACING);
+        self.edge_edge_spacing = clamp_spacing(self.edge_edge_spacing, DEFAULT_EDGE_EDGE_SPACING);
         if !matches!(self.theme.as_str(), "light" | "dark") {
             self.theme.clear();
         }
@@ -162,6 +185,15 @@ impl AppSettings {
         });
         self.recents.truncate(MAX_RECENTS);
         self
+    }
+}
+
+/// Keeps a spacing inside the allowed range. A non-finite value falls back to the default.
+fn clamp_spacing(value: f64, default: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(SPACING_MIN, SPACING_MAX)
+    } else {
+        default
     }
 }
 
@@ -315,5 +347,25 @@ mod tests {
     fn values_are_clamped() {
         let settings = AppSettings::from_json(r#"{"export":{"scale":500}}"#);
         assert_eq!(settings.export.scale, 8.0);
+    }
+
+    #[test]
+    fn spacing_defaults_and_clamping() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.node_node_spacing, 24.0);
+        assert_eq!(defaults.node_edge_spacing, 24.0);
+        assert_eq!(defaults.edge_edge_spacing, 16.0);
+
+        let settings = AppSettings::from_json(
+            r#"{"nodeNodeSpacing":200,"nodeEdgeSpacing":1,"edgeEdgeSpacing":"wide"}"#,
+        );
+        assert_eq!(settings.node_node_spacing, SPACING_MAX);
+        assert_eq!(settings.node_edge_spacing, SPACING_MIN);
+        assert_eq!(settings.edge_edge_spacing, DEFAULT_EDGE_EDGE_SPACING);
+
+        let settings = AppSettings::from_json(r#"{"nodeNodeSpacing":40,"edgeEdgeSpacing":30}"#);
+        assert_eq!(settings.node_node_spacing, 40.0);
+        assert_eq!(settings.node_edge_spacing, DEFAULT_NODE_EDGE_SPACING);
+        assert_eq!(settings.edge_edge_spacing, 30.0);
     }
 }

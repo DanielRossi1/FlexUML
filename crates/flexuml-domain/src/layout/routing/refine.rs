@@ -74,7 +74,7 @@ pub(super) fn negotiate(
     let mut best = polys.clone();
     let mut best_score = score(polys, &found);
     for pass in 1..=PASSES {
-        if found.is_empty() {
+        if found.is_empty() || super::budget::exhausted() {
             break;
         }
         history.add(&found, HISTORY_STEP);
@@ -87,6 +87,7 @@ pub(super) fn negotiate(
             limit: LIMIT,
             weight: WEIGHT,
             history: Some(&history),
+            attempts: route::STRICT_ATTEMPTS,
             spent: Some(&spent),
         };
         let mut involved: BTreeSet<usize> = BTreeSet::new();
@@ -108,7 +109,7 @@ pub(super) fn negotiate(
             }
         }
         for rel in order {
-            if spent.get() >= BUDGET {
+            if spent.get() >= BUDGET || super::budget::exhausted() {
                 break;
             }
             let Some(old) = polys[rel].clone() else {
@@ -152,7 +153,7 @@ pub(super) fn straighten(
     let (scene, diagram) = (router.scene, router.diagram);
     // The bend-heavy routes of a huge diagram are left as they are: each
     // search over the dense drawing costs a large share of the whole routing.
-    if scene.huge {
+    if scene.huge || super::budget::exhausted() {
         return;
     }
     let crooked: Vec<usize> = (0..polys.len())
@@ -175,10 +176,14 @@ pub(super) fn straighten(
         limit: route::EXPANSION_LIMIT,
         weight: 1.0,
         history: None,
+        attempts: route::ALL_ATTEMPTS,
         spent: None,
     };
     let mut changed = false;
     for rel in crooked {
+        if super::budget::exhausted() {
+            break;
+        }
         let Some(mut old) = polys[rel].clone() else {
             continue;
         };
@@ -220,10 +225,12 @@ fn shortcut(router: &Router, book: &Book, rel: usize, mut points: Vec<Point>) ->
         h: (r.h - 4.0).max(0.0),
     };
     let bodies = [shrink(scene.rects[from]), shrink(scene.rects[to])];
+    let zones = scene.end_zones(from, to);
     let lane = scene.edge_edge + 0.3;
     let free = |a: Point, b: Point| -> bool {
         !scene.blocked(&excluded, a, b)
             && !bodies.iter().any(|r| segment_intersects_rect(a, b, *r))
+            && !Scene::in_zones(&zones, a, b)
             && book.parallel_within(rel, a, b, lane) == 0
     };
     let cost = |pts: &[Point]| -> usize {

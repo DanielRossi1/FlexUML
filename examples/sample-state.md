@@ -15,14 +15,14 @@ elements:
   kind: initial_pseudo
   name: ''
   x: 55.0
-  y: 127.0
+  y: 129.0
   width: 32.0
   height: 32.0
 - id: draft
   kind: state
   name: Draft
   x: 159.0
-  y: 97.0
+  y: 99.0
   width: 200.0
   height: 92.0
 - id: processing
@@ -30,21 +30,21 @@ elements:
   name: Processing
   x: 527.0
   y: 55.0
-  width: 576.0
-  height: 268.0
+  width: 610.0
+  height: 276.0
 - id: processing_region
   kind: state_region
   name: fulfilment
   x: 551.0
-  y: 119.0
-  width: 528.0
-  height: 180.0
+  y: 105.0
+  width: 562.0
+  height: 202.0
   parent: processing
 - id: confirmed
   kind: state
   name: Confirmed
-  x: 575.0
-  y: 163.0
+  x: 592.0
+  y: 174.0
   width: 200.0
   height: 92.0
   attributes:
@@ -54,8 +54,8 @@ elements:
 - id: shipped
   kind: state
   name: Shipped
-  x: 855.0
-  y: 163.0
+  x: 872.0
+  y: 174.0
   width: 200.0
   height: 92.0
   attributes:
@@ -64,28 +64,28 @@ elements:
 - id: delivered
   kind: state
   name: Delivered
-  x: 1243.0
+  x: 1277.0
   y: 219.0
   width: 200.0
   height: 92.0
 - id: cancelled
   kind: state
   name: Cancelled
-  x: 1243.0
+  x: 1277.0
   y: 55.0
   width: 200.0
   height: 92.0
 - id: end_ok
   kind: final_state
   name: ''
-  x: 1524.0
+  x: 1558.0
   y: 245.0
   width: 40.0
   height: 40.0
 - id: end_ko
   kind: final_state
   name: ''
-  x: 1524.0
+  x: 1558.0
   y: 81.0
   width: 40.0
   height: 40.0
@@ -96,38 +96,40 @@ relationships:
   to: draft
   waypoints:
   - x: 123.0
-    y: 143.0
+    y: 145.0
 - id: t2
   kind: transition
   from: draft
   to: confirmed
   label: confirm [lines > 0]
   waypoints:
-  - x: 467.0
-    y: 176.0
+  - x: 568.0
+    y: 160.33333333333331
+  - x: 568.0
+    y: 204.66666666666666
 - id: t3
   kind: transition
   from: confirmed
   to: shipped
   label: ship()
   waypoints:
-  - x: 815.0
-    y: 183.0
+  - x: 832.0
+    y: 191.6
 - id: t4
   kind: transition
   from: shipped
   to: delivered
   label: deliver()
   waypoints:
-  - x: 1149.0
-    y: 237.0
+  - x: 1174.5
+    y: 242.5
 - id: t5
   kind: transition
   from: delivered
   to: end_ok
   label: signed
   waypoints:
-  - x: 1483.5
+  - x: 1517.5
     y: 265.0
 - id: t6
   kind: transition
@@ -136,10 +138,10 @@ relationships:
   label: cancel
   waypoints:
   - x: 502.0
-    y: 109.0
+    y: 123.0
   - x: 502.0
     y: 30.0
-  - x: 1309.6666666666667
+  - x: 1343.6666666666667
     y: 30.0
 - id: t7
   kind: transition
@@ -147,20 +149,18 @@ relationships:
   to: cancelled
   label: cancel [unpaid]
   waypoints:
-  - x: 708.3333333333333
-    y: 336.0
-  - x: 1589.0
-    y: 336.0
-  - x: 1589.0
-    y: 159.8
-  - x: 1376.3333333333333
-    y: 159.8
+  - x: 725.3333333333333
+    y: 149.0
+  - x: 1235.5
+    y: 149.0
+  - x: 1235.5
+    y: 83.0
 - id: t8
   kind: transition
   from: cancelled
   to: end_ko
   waypoints:
-  - x: 1483.5
+  - x: 1517.5
     y: 101.0
 - id: t9
   kind: exception_handler
@@ -168,8 +168,8 @@ relationships:
   to: cancelled
   label: delivery failed
   waypoints:
-  - x: 1107.75
-    y: 193.66666666666666
-  - x: 1107.75
-    y: 85.66666666666666
+  - x: 1252.0
+    y: 204.66666666666666
+  - x: 1252.0
+    y: 119.0
 ```

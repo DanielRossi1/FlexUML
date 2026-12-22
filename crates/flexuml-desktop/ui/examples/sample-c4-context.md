@@ -15,36 +15,36 @@ elements:
   kind: c4_person
   name: Customer
   x: 60.0
-  y: 155.0
+  y: 215.0
   width: 210.0
-  height: 120.0
+  height: 90.0
   attributes:
   - '[Person]'
   - Browses and buys products
 - id: boundary
   kind: system_boundary
   name: E-commerce System
-  x: 340.0
-  y: 90.0
-  width: 340.0
-  height: 240.0
+  x: 451.0
+  y: 160.0
+  width: 480.0
+  height: 200.0
 - id: shop
   kind: c4_system
   name: Shop Platform
-  x: 435.0
-  y: 145.0
+  x: 492.0
+  y: 200.0
   width: 240.0
-  height: 140.0
+  height: 90.0
   attributes:
   - '[Software System]'
   - Order and catalog management
 - id: payments
   kind: c4_external_system
   name: Payment Provider
-  x: 914.0
-  y: 153.0
+  x: 1186.0
+  y: 216.0
   width: 240.0
-  height: 125.0
+  height: 90.0
   attributes:
   - '[External System]'
   - Card authorization
@@ -55,8 +55,8 @@ relationships:
   to: shop
   label: Browses, buys
   waypoints:
-  - x: 352.5
-    y: 189.0
+  - x: 381.0
+    y: 245.0
   props:
     technology: HTTPS
 - id: u2
@@ -65,8 +65,8 @@ relationships:
   to: payments
   label: Authorizes payments
   waypoints:
-  - x: 794.5
-    y: 189.5
+  - x: 959.0
+    y: 253.0
   props:
     technology: REST/HTTPS
 ```

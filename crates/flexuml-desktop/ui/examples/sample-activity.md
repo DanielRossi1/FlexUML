@@ -89,7 +89,7 @@ relationships:
   from: receive
   to: validate
   waypoints:
-  - x: 458.3333333333333
+  - x: 490.0
     y: 247.5
 - id: f3
   kind: flow

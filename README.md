@@ -2,17 +2,18 @@
 
 **Desktop UML 2.5 sketches, saved as Markdown.**
 
-FlexUML is a cross-platform desktop application (Linux, Windows, macOS) for drawing **21 diagram types** on a modern drag-and-drop canvas: the **14 UML 2.5 diagrams**, the **C4 model** (Context, Container, Component, Code), **DAG** pipelines, **data flow diagrams** (DFD) and **generic graphs**. Every diagram lives in a readable `.md` file that you can edit by hand, or let an AI agent edit through the embedded MCP server: the Markdown source and the canvas stay in **two-way sync**.
+FlexUML is a cross-platform desktop application (Linux, Windows, macOS) for drawing **22 diagram types** on a modern drag-and-drop canvas: the **14 UML 2.5 diagrams**, the **C4 model** (Context, Container, Component, Code), **DAG** pipelines, **data flow diagrams** (DFD), **generic graphs** and **AI architecture** diagrams (LLM apps, RAG, agents). Every diagram lives in a readable `.md` file that you can edit by hand, or let an AI agent edit through the embedded MCP server: the Markdown source and the canvas stay in **two-way sync**.
 
 ![FlexUML editor](docs/assets/editor-dark.png)
 
 ## Features
 
-- **21 diagram types**:
+- **22 diagram types**:
   - **14 UML 2.5 diagrams**: class, object, component, composite structure, package, deployment, profile, use case, activity, state machine, sequence, communication, interaction overview, and timing;
   - **C4 model**: context, container, component, and code;
-  - **DAG / pipeline**, **data flow diagram** (DFD), and **generic graph**.
-- **Complete catalog**: 72 elements and 38 relationships, with shapes, defaults, palette entries, and validation generated from a single source of truth in the domain.
+  - **DAG / pipeline**, **data flow diagram** (DFD), and **generic graph**;
+  - **AI architecture**: agents, models, tools, knowledge stores, data sources, memory and guardrails.
+- **Complete catalog**: 79 elements and 42 relationships, with shapes, defaults, palette entries, and validation generated from a single source of truth in the domain.
 - **Interactive canvas**: drag from the palette or onto the canvas, move and resize elements, connect via ports or click-click, pan and zoom, fit to view, contextual inspector, undo/redo, duplicate, and delete.
 - **Editable routes**: relationships can be re-routed by hand. Drag the small handle at a segment midpoint to add a bend, drag a bend to move it, and double-click a bend to remove it. **Reset route** returns the connector to automatic routing.
 - **Layout guardrails**: nodes keep at least 24 units from each other, relationships are routed automatically around unrelated nodes and away from other relationships, keep 24 units from unrelated nodes and 16 units from other relationships, and may cross each other (crossings are reported as warnings). Containers, background layers, children, and ports are exempt. New elements are placed in a free spot, and an **auto-layout** arranges the diagram left-to-right or top-to-bottom. Hold `Alt` while dragging to bypass the guardrails.
@@ -50,7 +51,7 @@ cargo run -p flexuml-desktop
 cargo build --release -p flexuml-desktop
 ```
 
-The app opens on the welcome screen: pick one of the 21 diagram types to start from scratch or open an existing `.md` file. Every card also includes a complete example that you can customize and save.
+The app opens on the welcome screen: pick one of the 22 diagram types to start from scratch or open an existing `.md` file. Every card also includes a complete example that you can customize and save.
 
 ![Welcome screen with the diagram types](docs/assets/welcome.png)
 
@@ -85,7 +86,7 @@ sudo snap install flexuml --edge
 
 The snap provides two apps:
 
-- `flexuml` runs the desktop editor;
+- `flexuml` runs the desktop editor
 - `flexuml.cli` runs the command-line tool, for example `flexuml.cli validate diagram.md`.
 
 Because the snap uses strict confinement, it can read and write files in your home directory and on removable media. The desktop app requests the `network-bind` plug so that the embedded MCP server can listen on `127.0.0.1`. The MCP server only accepts loopback connections.
@@ -176,7 +177,7 @@ relationships:
 
 The parser is tolerant (integers or decimals, quoted or unquoted scalars, CRLF/BOM, omitted optional fields) and domain validation ensures the diagram stays consistent. Full specification: [docs/markdown-format.md](docs/markdown-format.md).
 
-All 21 ready-to-use examples live in [`examples/`](examples/).
+All 22 ready-to-use examples live in [`examples/`](examples/).
 
 ### Privacy
 
@@ -202,11 +203,11 @@ cargo run -p flexuml-cli -- export examples/sample-class.md --format mermaid -o 
 cargo run -p flexuml-cli -- export examples/sample-class.md --format plantuml -o class.puml
 cargo run -p flexuml-cli -- export examples/sample-class.md --format svg -o class.svg
 cargo run -p flexuml-cli -- export examples/sample-class.md --format png -o class.png
-cargo run -p flexuml-cli -- examples examples
+cargo run -p flexuml-cli -- examples my-examples
 cargo run -p flexuml-cli -- check-all examples --strict
 cargo run -p flexuml-cli -- check-all . --format json --include-crossings
 cargo run -p flexuml-cli -- import process.mmd -o process.flexuml.md
-cargo run -p flexuml-cli -- import docs/architecture.md --out-dir diagrams
+cargo run -p flexuml-cli -- import meeting-notes.md --out-dir diagrams
 cargo run -p flexuml-cli -- catalog --out crates/flexuml-desktop/ui/catalog.json
 ```
 
@@ -222,11 +223,11 @@ After `cargo build --release -p flexuml-cli` the binary is `target/release/flexu
 | `layout <file.md> [--apply] [--direction <lr\|tb>] [--json]` | Run the deterministic auto-layout (`lr` by default) and print the resulting Markdown; `--apply` writes it back to the file and lists any remaining layout issues. `--json` prints a report instead. |
 | `route <file.md> [--apply] [--json]` | Re-route every relationship around unrelated elements and away from the other relationships, keeping element positions. `--apply` writes the result back and lists any remaining layout issues. |
 | `export <file.md> --format <mermaid\|plantuml\|svg\|png> [-o <file>]` | Export to stdout (Mermaid, PlantUML, SVG), or to a file with `-o`. PNG is binary and needs `-o`. Mermaid is the default format. Add `--no-frame`, `--no-title` or `--no-title-block` to hide the SVG/PNG decorations. |
-| `examples <directory> [--force]` | Write the 21 built-in examples as Markdown files. Refuses to overwrite existing example files unless `--force` is given. |
+| `examples <directory> [--force]` | Write the 22 built-in examples as Markdown files. Refuses to overwrite existing example files unless `--force` is given. |
 | `check-all [dir] [--strict] [--format text\|json\|github] [--fix] [--include-crossings]` | Validate every FlexUML document under `dir` (default `.`) without opening the editor. A file is a document when its front matter has `flexuml: 1`; other Markdown files and the directories `target/`, `node_modules/`, `.git/` and hidden directories are skipped. Exits with an error on semantic errors, and with `--strict` also on layout warnings. `--format json` prints `documents` (path, kind, `semanticErrors`, `layoutIssues`) and `totals`. `--format github` prints one GitHub Actions annotation per issue (`::error` for blocking issues, `::warning` otherwise). `--fix` re-routes the relationships of each document whose routes change (as `route --apply` does), prints `FIXED <path>`, then checks again. `--include-crossings` also reports pairs of relationships whose routes cross, as `edge_crossing` warnings. |
 | `import <file.(mmd\|md)> [-o <file> \| --out-dir <dir>] [--force] [--direction <lr\|tb>]`; `import <file.md\|dir> --in-place [--diagrams-dir <dir>] [--dry-run] [--force]` | Import Mermaid flowchart, sequence, class, state and C4 diagrams (or the ```` ```mermaid ```` blocks of a Markdown file) into FlexUML Markdown. One diagram goes to `-o` (default `<stem>.flexuml.md`); several go to `--out-dir`. Problems are reported per block with line numbers. `--in-place` replaces the Mermaid blocks of Markdown files by an SVG image and a link to the FlexUML diagram. See [docs/mermaid-import.md](docs/mermaid-import.md). |
 
-Layout margins can be changed for `validate`, `check`, `check-all`, and `layout` with `--node-margin` (default 24), `--edge-margin` (default 16), and `--edge-edge-margin` (default 12).
+Layout margins belong to the document: a `layout:` block in the front matter (`nodeSpacing`, `nodeClearance`, `edgeClearance`, defaults 24, 24 and 16, range 4 to 200) is used by `validate`, `check`, `check-all`, `layout` and `route`, by the desktop app and by MCP, so every tool agrees on the same diagram. `--node-margin`, `--edge-margin` and `--edge-edge-margin` override the document values for one run.
 
 ## AI Agents (MCP)
 
@@ -234,13 +235,13 @@ The desktop app embeds a **Model Context Protocol** server. There is no separate
 
 - **Endpoint**: `http://127.0.0.1:3927/mcp` (Streamable HTTP, loopback only)
 - **Authentication**: a bearer token, generated on first run
-- **Tools and resources**: 23 tools, 3 prompts, and 4 fixed resources plus one example resource per diagram kind (21), 25 in total
+- **Tools and resources**: 28 tools, 3 prompts, and 4 fixed resources plus one example resource per diagram kind (22), 26 in total
 
 To enable it, open the **AI / MCP** panel in the editor. It shows the server status and lets you:
 
-- turn the server on or off (**Server enabled**);
-- change the port (a change restarts the server);
-- copy the endpoint, copy the bearer token, or regenerate the token (update your MCP clients afterwards);
+- turn the server on or off (**Server enabled**)
+- change the port (a change restarts the server)
+- copy the endpoint, copy the bearer token, or regenerate the token (update your MCP clients afterwards)
 - press **Copy client config** to copy a ready-to-use client configuration, or **Copy guide** to copy the agent guide.
 
 Settings are stored in `mcp.json` in the application configuration directory, for example `~/.config/dev.flexuml.desktop/mcp.json` on Linux. On Unix systems the file is owner-only (`0600`).
@@ -269,12 +270,12 @@ The agent guide, the tool reference, the live editing rules, and the layout guar
 
 FlexUML follows **Hexagonal Architecture (Ports & Adapters)**:
 
-- `flexuml-domain` — UML model, catalog, validation. **Zero dependencies.**
-- `flexuml-application` — driving port `DiagramUseCases`, driven ports `MarkdownCodec`, `DocumentStore`, `DiagramExporter`, and the `DiagramService`.
-- `flexuml-markdown`, `flexuml-storage`, `flexuml-export` — driven adapters (canonical codec, filesystem, Mermaid/PlantUML/SVG/PNG exporters).
-- `flexuml-samples` — the 21 built-in examples.
-- `flexuml-desktop` — Tauri driving adapter, embedded MCP server, composition root, and static frontend in `crates/flexuml-desktop/ui/`.
-- `flexuml-cli` — terminal driving adapter and second composition root.
+- `flexuml-domain`: UML model, catalog, validation. **Zero dependencies.**
+- `flexuml-application`: driving port `DiagramUseCases`, driven ports `MarkdownCodec`, `DocumentStore`, `DiagramExporter`, and the `DiagramService`.
+- `flexuml-markdown`, `flexuml-storage`, `flexuml-export`: driven adapters (canonical codec, filesystem, Mermaid/PlantUML/SVG/PNG exporters).
+- `flexuml-samples`: the 22 built-in examples.
+- `flexuml-desktop`: Tauri driving adapter, embedded MCP server, composition root, and static frontend in `crates/flexuml-desktop/ui/`.
+- `flexuml-cli`: terminal driving adapter and second composition root.
 
 See [docs/architecture.md](docs/architecture.md) for dependency diagrams, the port table, flows, and extension guide, and [docs/uml-support.md](docs/uml-support.md) for UML coverage and export details.
 
@@ -287,15 +288,15 @@ crates/
   flexuml-markdown/     FlexUML Markdown codec (two-way)
   flexuml-storage/      filesystem store
   flexuml-export/       Mermaid, PlantUML, SVG and PNG exporters
-  flexuml-samples/      21 example diagrams
+  flexuml-samples/      22 example diagrams
   flexuml-cli/          CLI
   flexuml-desktop/      Tauri app (Rust backend, embedded MCP server in src/mcp/, static ui/)
 docs/
   architecture.md       hexagonal architecture and extension guide
   markdown-format.md    FlexUML Markdown specification
-  uml-support.md        elements, relationships, and exports for the 21 diagrams
+  uml-support.md        elements, relationships, and exports for the 22 diagrams
   mcp.md                embedded MCP server: endpoint, settings, tools, resources
-examples/               21 sample Markdown files
+examples/               22 sample Markdown files
 snap/                   snapcraft.yaml and desktop entry for the Snap package
 .github/workflows/      CI, multi-platform release, and Snap pipelines
 ```
@@ -308,10 +309,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Tests cover the domain (including layout guardrails and auto-layout), the application service (with in-memory fakes), the Markdown codec (round-trip, CRLF/BOM, hand-written files, errors), the exporters (all 21 diagram types, including SVG and PNG), storage, the MCP server (authentication and tools over HTTP), and the built-in examples.
+Tests cover the domain (including layout guardrails and auto-layout), the application service (with in-memory fakes), the Markdown codec (round-trip, CRLF/BOM, hand-written files, errors), the exporters (all 22 diagram types, including SVG and PNG), storage, the MCP server (authentication and tools over HTTP), and the built-in examples.
 
 CI runs the clippy, test, and release build steps on every push to `main` and on every pull request. It does not run `cargo fmt`, so run the format check locally. The release and Snap workflows run on tags matching `v*`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

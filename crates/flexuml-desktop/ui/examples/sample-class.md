@@ -15,9 +15,9 @@ elements:
   kind: class
   name: Customer
   x: 50.0
-  y: 110.0
+  y: 216.0
   width: 230.0
-  height: 150.0
+  height: 133.0
   stereotype: entity
   attributes:
   - '+ id: UUID'
@@ -28,10 +28,10 @@ elements:
 - id: order
   kind: class
   name: Order
-  x: 420.0
-  y: 90.0
+  x: 369.0
+  y: 208.0
   width: 230.0
-  height: 150.0
+  height: 149.0
   stereotype: entity
   attributes:
   - '- number: String'
@@ -43,29 +43,29 @@ elements:
 - id: line
   kind: class
   name: OrderLine
-  x: 770.0
-  y: 110.0
+  x: 688.0
+  y: 90.0
   width: 230.0
-  height: 150.0
+  height: 80.0
   attributes:
   - '- quantity: int'
   - '- price: Money'
 - id: payable
   kind: interface
   name: Payable
-  x: 420.0
-  y: 390.0
+  x: 688.0
+  y: 242.0
   width: 220.0
-  height: 130.0
+  height: 73.0
   methods:
   - '+ pay(amount: Money): bool'
 - id: card
   kind: class
   name: CardPayment
-  x: 770.0
-  y: 390.0
+  x: 990.0
+  y: 234.0
   width: 230.0
-  height: 150.0
+  height: 90.0
   attributes:
   - '- network: String'
   methods:
@@ -73,10 +73,10 @@ elements:
 - id: status
   kind: enum
   name: OrderStatus
-  x: 50.0
-  y: 390.0
+  x: 688.0
+  y: 387.0
   width: 220.0
-  height: 140.0
+  height: 113.0
   attributes:
   - DRAFT
   - CONFIRMED
@@ -91,8 +91,8 @@ relationships:
   source_multiplicity: '1'
   target_multiplicity: 0..*
   waypoints:
-  - x: 350.0
-    y: 149.0
+  - x: 324.5
+    y: 254.1
 - id: r2
   kind: composition
   from: order
@@ -101,31 +101,33 @@ relationships:
   source_multiplicity: '1'
   target_multiplicity: 1..*
   waypoints:
-  - x: 710.0
-    y: 149.0
+  - x: 663.0
+    y: 239.5
+  - x: 663.0
+    y: 143.33333333333331
 - id: r3
   kind: realization
   from: card
   to: payable
   waypoints:
-  - x: 705.0
-    y: 429.0
+  - x: 949.0
+    y: 261.5
 - id: r4
   kind: dependency
   from: order
   to: payable
   label: uses
   waypoints:
-  - x: 504.0
-    y: 315.0
+  - x: 643.5
+    y: 278.5
 - id: r5
   kind: dependency
   from: order
   to: status
   label: status
   waypoints:
-  - x: 305.0
-    y: 190.0
-  - x: 305.0
-    y: 436.6666666666667
+  - x: 663.0
+    y: 325.5
+  - x: 663.0
+    y: 424.6666666666667
 ```

@@ -89,3 +89,8 @@ jobs:
             echo "Checking $file"
             node --experimental-default-type=module --check "$file" || { echo "Syntax error in $file"; exit 1; }
           done
+
+      - name: Run UI tests
+        run: |
+          node --experimental-default-type=module crates/flexuml-desktop/ui/tests/colors.mjs
+          node --experimental-default-type=module crates/flexuml-desktop/ui/tests/main-loads.mjs

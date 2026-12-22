@@ -469,3 +469,103 @@ pub fn hub_packages() -> Diagram {
         .with_elements(elements)
         .with_relationships(relationships)
 }
+
+/// The two stored class models of a commerce platform (a flat one with 69
+/// classifiers and 84 relationships, its core with 34 and 35, and the flat
+/// one again inside seven packages).
+#[allow(dead_code)] // Not every test binary that includes this file reads them.
+pub fn commerce() -> Vec<Fixture> {
+    vec![
+        Fixture {
+            name: "commerce-flat",
+            diagram: stored(include_str!("benchmarks/commerce-flat.md")),
+        },
+        Fixture {
+            name: "commerce-mid",
+            diagram: stored(include_str!("benchmarks/commerce-mid.md")),
+        },
+        Fixture {
+            name: "commerce-pack",
+            diagram: stored(include_str!("benchmarks/commerce-pack.md")),
+        },
+    ]
+}
+
+/// Reads the block of a stored class fixture (only the fields these use; the
+/// domain tests have no Markdown codec).
+#[allow(dead_code)]
+fn stored(markdown: &str) -> Diagram {
+    let block = markdown
+        .split("```flexuml\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("a flexuml block");
+    let (elements, relationships) = block
+        .split_once("relationships:\n")
+        .expect("elements and relationships");
+    let mut diagram = Diagram::new(DiagramKind::Class, "Commerce platform");
+    let records = |text: &str| -> Vec<Vec<(String, String)>> {
+        let mut out: Vec<Vec<(String, String)>> = Vec::new();
+        let mut list = String::new();
+        for line in text.lines() {
+            let value = |v: &str| v.trim().trim_matches('\'').to_owned();
+            if let Some(id) = line.strip_prefix("- id: ") {
+                out.push(vec![("id".to_owned(), value(id))]);
+            } else if let (Some(record), Some(item)) = (out.last_mut(), line.strip_prefix("  - ")) {
+                record.push((list.clone(), value(item)));
+            } else if let Some(record) = out.last_mut() {
+                if let Some((key, v)) = line.trim().split_once(':') {
+                    list = key.to_owned();
+                    record.push((key.to_owned(), value(v)));
+                }
+            }
+        }
+        out
+    };
+    let get = |record: &[(String, String)], key: &str| {
+        record
+            .iter()
+            .find(|(k, v)| k == key && !v.is_empty())
+            .map(|(_, v)| v.clone())
+    };
+    for record in records(elements) {
+        let number = |key: &str| {
+            get(&record, key)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0)
+        };
+        let mut element = Element::new(
+            get(&record, "id").expect("id"),
+            get(&record, "kind").expect("kind").as_str(),
+            get(&record, "name").expect("name"),
+            0.0,
+            0.0,
+            number("width"),
+            number("height"),
+        );
+        let members = |key: &str| -> Vec<String> {
+            record
+                .iter()
+                .filter(|(k, v)| k == key && !v.is_empty())
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        element.attributes = members("attributes");
+        element.methods = members("methods");
+        element.parent = get(&record, "parent");
+        diagram.push_element(element);
+    }
+    for record in records(relationships) {
+        let mut rel = edge(
+            &get(&record, "id").expect("id"),
+            &get(&record, "kind").expect("kind"),
+            &get(&record, "from").expect("from"),
+            &get(&record, "to").expect("to"),
+            get(&record, "label").as_deref(),
+        );
+        rel.source_multiplicity = get(&record, "source_multiplicity");
+        rel.target_multiplicity = get(&record, "target_multiplicity");
+        diagram.push_relationship(rel);
+    }
+    diagram
+}

@@ -66,7 +66,7 @@ fn usage() -> String {
         "                                               Assign palette colours to top-level containers (dry run without --apply)",
         "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
         "                      [--no-frame] [--no-title] [--no-title-block]   SVG/PNG decorations",
-        "  flexuml examples <directory> [--force]       Create the 21 example diagrams",
+        "  flexuml examples <directory> [--force]       Create the 22 example diagrams",
         "  flexuml check-all [dir] [--strict] [--format text|json|github] [--fix] [--include-crossings]",
         "                                               Check every FlexUML document under dir",
         "                                               (--format github: Actions annotations; --fix: re-route)",
@@ -75,10 +75,14 @@ fn usage() -> String {
         "  flexuml import <file.md|dir> --in-place [--diagrams-dir <dir>] [--dry-run] [--force]",
         "                                              Replace Mermaid blocks by FlexUML diagrams (SVG + link)",
         "",
-        "Layout margins (validate/check/layout):",
+        "  flexuml <command> --help                    Show the usage of one command",
+        "  flexuml --version                           Print the version (also -V)",
+        "",
+        "Layout margins (validate/check/layout/route/check-all, range 4-200):",
+        "  (override the margins stored in the document front matter `layout:`)",
         "  --node-margin <units>       Minimum node-to-node distance (default 24)",
-        "  --edge-margin <units>       Minimum node-to-edge distance (default 16)",
-        "  --edge-edge-margin <units>  Minimum edge-to-edge distance (default 12)",
+        "  --edge-margin <units>       Minimum node-to-edge distance (default 24)",
+        "  --edge-edge-margin <units>  Minimum edge-to-edge distance (default 16)",
         "  --no-isolated               Do not report elements without relationships",
         "  --count-crossings           Treat edge crossings as blocking under --strict",
         "",
@@ -87,7 +91,7 @@ fn usage() -> String {
         "       usecase, activity, state, sequence, communication,",
         "       interaction-overview, timing",
         "  C4:  c4-context, c4-container, c4-component, c4-code",
-        "  Other: dag, dfd, graph",
+        "  Other: dag, dfd, graph, ai-architecture",
     ]
     .join("\n")
 }
@@ -98,23 +102,198 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     };
     match command {
-        "help" | "--help" | "-h" => {
-            println!("{}", usage());
-            Ok(())
+        "--version" | "-V" => {
+            println!("flexuml {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
         }
-        "catalog" => cmd_catalog(&args[1..]),
-        "new" => cmd_new(&args[1..]),
-        "validate" => cmd_validate(&args[1..], false),
-        "check" => cmd_validate(&args[1..], true),
-        "layout" => cmd_layout(&args[1..]),
-        "route" => cmd_route(&args[1..]),
-        "palette" => cmd_palette(&args[1..]),
-        "export" => cmd_export(&args[1..]),
-        "examples" => cmd_examples(&args[1..]),
-        "check-all" => check_all::cmd_check_all(&args[1..], &layered_options(&args[1..])),
-        "import" => cmd_import(&args[1..]),
+        "help" | "--help" | "-h" => {
+            match args
+                .get(1)
+                .and_then(|topic| flag_spec(topic, &[]).map(|spec| (topic, spec)))
+            {
+                Some((topic, spec)) => println!("{}", command_help(topic, &spec)),
+                None => println!("{}", usage()),
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let rest = &args[1..];
+    if let Some(spec) = flag_spec(command, rest) {
+        if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+            println!("{}", command_help(command, &spec));
+            return Ok(());
+        }
+        check_flags(command, rest, &spec)?;
+    }
+    if matches!(
+        command,
+        "validate" | "check" | "layout" | "route" | "check-all"
+    ) {
+        check_margin_flags(rest)?;
+    }
+    match command {
+        "catalog" => cmd_catalog(rest),
+        "new" => cmd_new(rest),
+        "validate" | "check" => cmd_validate(rest),
+        "layout" => cmd_layout(rest),
+        "route" => cmd_route(rest),
+        "palette" => cmd_palette(rest),
+        "export" => cmd_export(rest),
+        "examples" => cmd_examples(rest),
+        "check-all" => check_all::cmd_check_all(rest),
+        "import" => cmd_import(rest),
         other => Err(format!("unknown command `{other}`\n\n{}", usage())),
     }
+}
+
+const MARGINS: &[&str] = &["--node-margin", "--edge-margin", "--edge-edge-margin"];
+const LAYOUT_SWITCHES: &[&str] = &["--no-isolated", "--ignore-isolated", "--count-crossings"];
+
+/// The options one command accepts. Each value option takes the next argument.
+struct FlagSpec {
+    values: Vec<&'static str>,
+    switches: Vec<&'static str>,
+}
+
+impl FlagSpec {
+    fn takes_value(&self, arg: &str) -> bool {
+        self.values.contains(&arg)
+    }
+
+    fn takes_switch(&self, arg: &str) -> bool {
+        self.switches.contains(&arg)
+    }
+}
+
+fn spec(values: &[&[&'static str]], switches: &[&[&'static str]]) -> FlagSpec {
+    FlagSpec {
+        values: values
+            .iter()
+            .flat_map(|group| group.iter().copied())
+            .collect(),
+        switches: switches
+            .iter()
+            .flat_map(|group| group.iter().copied())
+            .collect(),
+    }
+}
+
+/// The options of a command, or `None` when the name is not a command.
+fn flag_spec(command: &str, args: &[String]) -> Option<FlagSpec> {
+    let in_place = args.iter().any(|arg| arg == "--in-place");
+    let spec = match command {
+        "catalog" => spec(&[&["--out"]], &[]),
+        "new" => spec(&[&["--title", "-o"]], &[&["--sample", "--force"]]),
+        "validate" | "check" => spec(
+            &[MARGINS],
+            &[
+                &["--strict", "--json", "--metrics", "--auto-layout"],
+                LAYOUT_SWITCHES,
+            ],
+        ),
+        "layout" => spec(
+            &[&["--direction"], MARGINS],
+            &[&["--apply", "--json"], LAYOUT_SWITCHES],
+        ),
+        "route" => spec(&[MARGINS], &[&["--apply", "--json"], LAYOUT_SWITCHES]),
+        "palette" => spec(&[&["--name"]], &[&["--overwrite", "--apply"]]),
+        "export" => spec(
+            &[&["--format", "-o"]],
+            &[&["--no-frame", "--no-title", "--no-title-block"]],
+        ),
+        "examples" => spec(&[], &[&["--force"]]),
+        "check-all" => spec(
+            &[&["--format"], MARGINS],
+            &[
+                &["--strict", "--fix", "--json", "--include-crossings"],
+                LAYOUT_SWITCHES,
+            ],
+        ),
+        "import" if in_place => spec(
+            &[&["--diagrams-dir"]],
+            &[&["--in-place", "--dry-run", "--force"]],
+        ),
+        "import" => spec(
+            &[&["-o", "--out", "--out-dir", "--direction"]],
+            &[&["--force"]],
+        ),
+        _ => return None,
+    };
+    Some(spec)
+}
+
+/// Rejects options the command does not take and values given without one.
+fn check_flags(command: &str, args: &[String], spec: &FlagSpec) -> Result<(), String> {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg.len() > 1 && arg.starts_with('-') {
+            if spec.takes_value(arg) {
+                if index + 1 >= args.len() {
+                    return Err(format!(
+                        "`{arg}` needs a value (see `flexuml {command} --help`)"
+                    ));
+                }
+                index += 2;
+                continue;
+            }
+            if !spec.takes_switch(arg) {
+                return Err(format!(
+                    "unknown option `{arg}` for `flexuml {command}` (see `flexuml {command} --help`)"
+                ));
+            }
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+/// The usage of one command: its lines from `usage()` and, for commands
+/// that take layout margins, the margin block.
+fn command_help(command: &str, spec: &FlagSpec) -> String {
+    let text = usage();
+    let prefix = format!("  flexuml {command} ");
+    let mut lines = vec!["Usage:".to_owned()];
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with("  flexuml ") {
+            inside = line.starts_with(&prefix);
+        } else if !line.starts_with("                ") {
+            inside = false;
+        }
+        if inside {
+            lines.push(line.to_owned());
+        }
+    }
+    if spec.takes_value("--node-margin") {
+        lines.push(String::new());
+        let mut in_margins = false;
+        for line in text.lines() {
+            if line.starts_with("Layout margins") {
+                in_margins = true;
+            } else if line.is_empty() {
+                in_margins = false;
+            }
+            if in_margins {
+                lines.push(line.to_owned());
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+/// Rejects margin flags that are not numbers inside the allowed range.
+fn check_margin_flags(args: &[String]) -> Result<(), String> {
+    for name in ["--node-margin", "--edge-margin", "--edge-edge-margin"] {
+        if let Some(raw) = take_option(args, name) {
+            let value: f64 = raw
+                .parse()
+                .map_err(|_| format!("{name} must be a number, got `{raw}`"))?;
+            flexuml_domain::check_margin(name, value)?;
+        }
+    }
+    Ok(())
 }
 
 fn take_option(args: &[String], name: &str) -> Option<String> {
@@ -206,7 +385,7 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_new(args: &[String]) -> Result<(), String> {
-    let positional = positional(args, &["--title", "-o", "--format"]);
+    let positional = positional(args, &["--title", "-o"]);
     let kind_id = positional
         .first()
         .ok_or_else(|| "specify the diagram kind".to_owned())?;
@@ -236,20 +415,19 @@ fn cmd_new(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn layered_options(args: &[String]) -> LayoutOptions {
-    let margin = |name: &str, fallback: f64| {
-        take_option(args, name)
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .unwrap_or(fallback)
+/// Layout options for a command: the document margins when it carries them,
+/// the defaults otherwise, with explicit `--node-margin`, `--edge-margin` and
+/// `--edge-edge-margin` flags overriding either.
+fn layered_options(args: &[String], diagram: Option<&flexuml_domain::Diagram>) -> LayoutOptions {
+    let flag = |name: &str| take_option(args, name).and_then(|value| value.parse::<f64>().ok());
+    let base = match diagram {
+        Some(diagram) => LayoutOptions::for_diagram(diagram),
+        None => LayoutOptions::default(),
     };
     let mut options = LayoutOptions::with_margins(
-        margin("--node-margin", flexuml_domain::layout::DEFAULT_NODE_NODE),
-        margin("--edge-margin", flexuml_domain::layout::DEFAULT_NODE_EDGE),
-        margin(
-            "--edge-edge-margin",
-            flexuml_domain::layout::DEFAULT_EDGE_EDGE,
-        ),
+        flag("--node-margin").unwrap_or(base.node_node),
+        flag("--edge-margin").unwrap_or(base.node_edge),
+        flag("--edge-edge-margin").unwrap_or(base.edge_edge),
     );
     if args
         .iter()
@@ -263,7 +441,7 @@ fn layered_options(args: &[String]) -> LayoutOptions {
     options
 }
 
-fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
+fn cmd_validate(args: &[String]) -> Result<(), String> {
     let file = positional(
         args,
         &["--node-margin", "--edge-margin", "--edge-edge-margin"],
@@ -273,8 +451,6 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
     .ok_or_else(|| "specify the Markdown file".to_owned())?;
     let strict = args.iter().any(|arg| arg == "--strict");
     let json = args.iter().any(|arg| arg == "--json");
-    let options = layered_options(args);
-
     let raw =
         std::fs::read_to_string(&file).map_err(|error| format!("cannot read `{file}`: {error}"))?;
     let codec = FlexMarkdownCodec::new();
@@ -295,6 +471,7 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
             return Err(format!("invalid document `{file}`"));
         }
     };
+    let options = layered_options(args, Some(&diagram));
 
     if args.iter().any(|arg| arg == "--metrics") {
         let auto = args.iter().any(|arg| arg == "--auto-layout");
@@ -308,10 +485,17 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
     };
 
     let issues = check_layout(&diagram, &options);
-    let isolated: Vec<String> = isolated_elements(&diagram)
-        .into_iter()
-        .map(|element| element.id.clone())
-        .collect();
+    // Design advice (AI architecture). Never affects the exit status.
+    let advice = diagram.warnings();
+    // Isolated elements are listed only when the check is on (`--no-isolated` turns it off).
+    let isolated: Vec<String> = if options.include_isolated {
+        isolated_elements(&diagram)
+            .into_iter()
+            .map(|element| element.id.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     if json {
         let report = serde_json::json!({
@@ -320,6 +504,7 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
             "kind": diagram.kind.id(),
             "valid": semantic_errors.is_empty(),
             "errors": semantic_errors,
+            "designWarnings": advice.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "warnings": issues.iter().map(|issue| serde_json::json!({
                 "kind": issue.kind.id(),
                 "message": issue.message,
@@ -360,6 +545,9 @@ fn cmd_validate(args: &[String], _check_alias: bool) -> Result<(), String> {
             for error in &semantic_errors {
                 println!("  error: {error}");
             }
+        }
+        for warning in &advice {
+            println!("  warning: [design] {warning}");
         }
         if !semantic_errors.is_empty() {
             println!("Layout check skipped: fix the semantic errors above first.");
@@ -419,9 +607,9 @@ fn cmd_layout(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| format!("unknown layout direction `{direction_id}` (use lr or tb)"))?;
     let apply = args.iter().any(|arg| arg == "--apply");
     let json = args.iter().any(|arg| arg == "--json");
-    let options = layered_options(args);
 
     let opened = service().open(&file).map_err(|error| error.to_string())?;
+    let options = layered_options(args, Some(&opened.diagram));
     let laid_out = auto_layout(&opened.diagram, &options, direction);
     let remaining = check_layout(&laid_out, &options);
     if apply {
@@ -517,9 +705,9 @@ fn cmd_route(args: &[String]) -> Result<(), String> {
     .ok_or_else(|| "specify the Markdown file".to_owned())?;
     let apply = args.iter().any(|arg| arg == "--apply");
     let json = args.iter().any(|arg| arg == "--json");
-    let options = layered_options(args);
 
     let opened = service().open(&file).map_err(|error| error.to_string())?;
+    let options = layered_options(args, Some(&opened.diagram));
     let mut routed = opened.diagram.clone();
     let ids: Vec<String> = routed
         .relationships
@@ -636,6 +824,7 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
     }
     std::fs::create_dir_all(&dir).map_err(|error| format!("cannot create `{dir}`: {error}"))?;
     let service = service();
+    let count = samples.len();
     for diagram in samples {
         let path = PathBuf::from(&dir).join(format!("{}.md", diagram.id));
         let location = path.to_string_lossy().to_string();
@@ -644,7 +833,7 @@ fn cmd_examples(args: &[String]) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         println!("  {location}");
     }
-    println!("Created 21 examples in {dir}");
+    println!("Created {count} examples in {dir}");
     Ok(())
 }
 
@@ -758,7 +947,7 @@ fn unique_path(path: &Path, taken: &std::collections::BTreeSet<PathBuf>) -> Path
         Some((stem, extension)) => (stem.to_owned(), format!(".{extension}")),
         None => (name, String::new()),
     };
-    (2..)
+    (2..=u32::MAX)
         .map(|n| path.with_file_name(format!("{stem}-{n}{extension}")))
         .find(|candidate| !taken.contains(candidate))
         .unwrap_or_else(|| path.to_path_buf())
@@ -789,7 +978,7 @@ fn file_slug(label: &str, index: usize) -> String {
     }
 }
 
-#[allow(dead_code)]
-fn _assert_error_is_send_sync(error: AppError) -> Box<dyn std::error::Error + Send + Sync> {
-    Box::new(error)
-}
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<AppError>();
+};

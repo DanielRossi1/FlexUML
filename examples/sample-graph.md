@@ -35,6 +35,7 @@ elements:
   y: 90.0
   width: 180.0
   height: 90.0
+  parent: group
   props:
     shape: rounded
 - id: review
@@ -44,6 +45,7 @@ elements:
   y: 320.0
   width: 180.0
   height: 130.0
+  parent: group
   props:
     shape: diamond
 - id: publish
@@ -53,6 +55,7 @@ elements:
   y: 90.0
   width: 190.0
   height: 90.0
+  parent: group
   props:
     shape: ellipse
 - id: archive
@@ -63,6 +66,7 @@ elements:
   width: 180.0
   height: 90.0
   color: '#64748b'
+  parent: group
   props:
     shape: box
 relationships:
@@ -72,17 +76,15 @@ relationships:
   to: draft
   label: creates
   waypoints:
-  - x: 285.0
+  - x: 370.0
     y: 253.33333333333331
-  - x: 285.0
-    y: 150.0
 - id: g2
   kind: graph_edge
   from: draft
   to: review
   label: review
   waypoints:
-  - x: 370.0
+  - x: 400.0
     y: 250.0
   props:
     style: dashed
@@ -93,7 +95,7 @@ relationships:
   label: publish
   waypoints:
   - x: 545.0
-    y: 349.0
+    y: 385.0
 - id: g4
   kind: graph_link
   from: draft
@@ -101,13 +103,13 @@ relationships:
   label: shares
   waypoints:
   - x: 545.0
-    y: 109.0
+    y: 106.6
 - id: g5
   kind: graph_link
   from: publish
   to: archive
   label: syncs
   waypoints:
-  - x: 664.0
+  - x: 633.2
     y: 255.0
 ```

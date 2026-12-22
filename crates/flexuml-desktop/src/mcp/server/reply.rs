@@ -61,7 +61,7 @@ pub(super) fn validation_summary(report: &ValidationReportDto) -> Value {
     warnings.sort_by_key(|issue| issue.kind == "edge_crossing");
     let total = warnings.len();
     let listed: Vec<&&_> = warnings.iter().take(MAX_LISTED).collect();
-    json!({
+    let mut summary = json!({
         "semanticValid": report.semantic_valid,
         "errorCount": report.errors.len(),
         "warningCount": total,
@@ -70,7 +70,15 @@ pub(super) fn validation_summary(report: &ValidationReportDto) -> Value {
         "errors": report.errors.iter().take(MAX_LISTED).collect::<Vec<_>>(),
         "issues": listed,
         "truncated": total > MAX_LISTED || report.errors.len() > MAX_LISTED,
-    })
+    });
+    if !report.design_warnings.is_empty() {
+        summary["designWarnings"] = json!(report
+            .design_warnings
+            .iter()
+            .take(MAX_LISTED)
+            .collect::<Vec<_>>());
+    }
+    summary
 }
 
 /// Counts of elements and relationships in the document.

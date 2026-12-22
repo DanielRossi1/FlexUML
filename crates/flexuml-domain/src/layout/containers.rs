@@ -11,6 +11,31 @@ use std::collections::BTreeMap;
 use super::structural::header_of;
 use super::*;
 
+/// Space kept between a container's children and its border (and below its
+/// title band): wide enough for a route lane next to a child, which keeps the
+/// node-edge margin from the child and the edge-edge margin from the border.
+pub(super) fn container_pad(options: &LayoutOptions) -> f64 {
+    options
+        .node_node
+        .max(24.0)
+        .max(options.node_edge + options.edge_edge + 1.0)
+}
+
+/// Padding the placement leaves inside container `el` whose children are
+/// `kids`: a composite state that only holds concurrent regions needs no
+/// corridor (the regions' own padding provides it) and states keep to the plain
+/// node margin. The fit rounds give back what routes inside need beyond it.
+pub(super) fn placement_pad(el: &Element, kids: &[&Element], options: &LayoutOptions) -> f64 {
+    let only_regions = !kids.is_empty() && kids.iter().all(|k| k.kind.as_str() == "state_region");
+    if only_regions {
+        12.0
+    } else if el.kind.as_str() == "composite_state" {
+        options.node_node.max(24.0)
+    } else {
+        container_pad(options)
+    }
+}
+
 /// Slack (beyond twice the padding) above which a container is loose.
 const LOOSE_SLACK: f64 = 40.0;
 
@@ -20,6 +45,9 @@ pub(super) struct ContainerFit {
     pub content: Rect,
     /// Area the content must stay inside.
     pub inner: Rect,
+    /// Union of children, internal routes and labels with the padding the
+    /// placement leaves around the children (used by `fit_container`).
+    pub placed: Rect,
     /// Smallest box (width, height) that holds the content with its padding.
     pub required: (f64, f64),
     /// Same as `required` but counting the children only (no routes or labels):
@@ -87,7 +115,12 @@ pub(super) fn container_fits(diagram: &Diagram, options: &LayoutOptions) -> Vec<
         return Vec::new();
     }
     let anchors = relationship_label_anchors(diagram);
-    let pad = options.node_node.max(24.0);
+    // Routes and labels keep the edge-edge margin from the border and from
+    // the title band. Children are accepted down to the plain padding (so
+    // drawings laid out before the lane padding existed still fit). The
+    // placement itself leaves `container_pad`.
+    let lane = options.edge_edge;
+    let grow = (options.node_node.max(24.0) - lane).max(0.0);
     let mut fits = Vec::new();
     for container in &diagram.elements {
         let Some(children) = kids.get(container.id.as_str()) else {
@@ -96,11 +129,32 @@ pub(super) fn container_fits(diagram: &Diagram, options: &LayoutOptions) -> Vec<
         if container.locked || !(finite(container.width) && finite(container.height)) {
             continue;
         }
+        let pad = placement_pad(container, children, options);
+        let placed_grow = (pad - lane).max(0.0);
         let mut content: Option<Rect> = None;
+        let mut placed: Option<Rect> = None;
         for child in children {
-            content = union(content, Rect::of(child));
+            // Old drawings put the children right under the title band.
+            let body = Rect::of(child);
+            let accepted = Rect {
+                x: body.x - grow,
+                y: body.y,
+                w: body.w + 2.0 * grow,
+                h: body.h + grow,
+            };
+            content = union(content, accepted);
+            let body = Rect::of(child);
+            placed = union(
+                placed,
+                Rect {
+                    x: body.x - placed_grow,
+                    y: body.y - pad,
+                    w: body.w + 2.0 * placed_grow,
+                    h: body.h + pad + placed_grow,
+                },
+            );
         }
-        let children_box = content;
+        let children_box = placed;
         for rel in &diagram.relationships {
             if !is_ancestor_element(diagram, &container.id, &rel.from)
                 || !is_ancestor_element(diagram, &container.id, &rel.to)
@@ -108,24 +162,26 @@ pub(super) fn container_fits(diagram: &Diagram, options: &LayoutOptions) -> Vec<
                 continue;
             }
             for point in relationship_points(diagram, rel) {
-                content = union(
-                    content,
-                    Rect {
-                        x: point.x,
-                        y: point.y,
-                        w: 0.0,
-                        h: 0.0,
-                    },
-                );
+                let spot = Rect {
+                    x: point.x,
+                    y: point.y,
+                    w: 0.0,
+                    h: 0.0,
+                };
+                content = union(content, spot);
+                placed = union(placed, spot);
             }
             if let Some(anchor) = anchors.get(&rel.id) {
                 let text = relationship_label(rel);
                 if !text.trim().is_empty() {
-                    content = union(content, label_box(&text, *anchor));
+                    let label = label_box(&text, *anchor);
+                    content = union(content, label);
+                    placed = union(placed, label);
                 }
             }
         }
         let Some(content) = content else { continue };
+        let placed = placed.unwrap_or(content);
         let header = header_of(container);
         let (min_w, min_h) = container
             .kind
@@ -137,19 +193,20 @@ pub(super) fn container_fits(diagram: &Diagram, options: &LayoutOptions) -> Vec<
         fits.push(ContainerFit {
             id: container.id.clone(),
             content,
+            placed,
             inner: Rect {
-                x: container.x + pad,
+                x: container.x + lane,
                 y: container.y + header,
-                w: container.width - 2.0 * pad,
-                h: container.height - header - pad,
+                w: container.width - 2.0 * lane,
+                h: container.height - header - lane,
             },
             required: (
-                (content.w + 2.0 * pad).max(min_w).max(title_w),
-                (content.h + header + pad).max(min_h),
+                (placed.w + 2.0 * lane).max(min_w).max(title_w),
+                (placed.h + header + lane).max(min_h),
             ),
             tight: (
-                (tight_box.w + 2.0 * pad).max(min_w).max(title_w),
-                (tight_box.h + header + pad).max(min_h),
+                (tight_box.w + 2.0 * lane).max(min_w).max(title_w),
+                (tight_box.h + header + lane).max(min_h),
             ),
             width: container.width,
             height: container.height,

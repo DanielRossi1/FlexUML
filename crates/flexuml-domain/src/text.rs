@@ -2,10 +2,11 @@
 //!
 //! The SVG exporter and the layout guardrails both use these functions so a
 //! "text truncated" or "label overlap" verdict matches what is actually drawn.
-//! Widths are estimates: `CHAR_WIDTH_EM` of the font size per character.
+//! Widths are the advance widths of the bundled Inter font (kerning ignored,
+//! which only makes text narrower). `ui/js/metrics.js` mirrors them.
 
-/// Average glyph advance in em, the same constant the SVG wrapper uses.
-pub const CHAR_WIDTH_EM: f64 = 0.56;
+mod widths;
+
 /// Line pitch in em used for stacked text blocks.
 pub const LINE_HEIGHT_EM: f64 = 1.2;
 /// Font size of relationship labels.
@@ -13,14 +14,56 @@ pub const LABEL_FONT_SIZE: f64 = 12.0;
 
 use crate::model::Element;
 
-/// Maximum characters that fit in `max_width` at `size` (at least 4).
-pub fn max_chars(max_width: f64, size: f64) -> usize {
-    ((max_width / (size * CHAR_WIDTH_EM)).floor() as usize).max(4)
+/// Width in em of a character the tables do not cover (another script, a
+/// symbol): wide for CJK and emoji, else a generous average.
+fn fallback_advance(ch: char) -> f64 {
+    match u32::from(ch) {
+        0..=0x1F | 0x300..=0x36F | 0x200B..=0x200F => 0.0,
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0x1F300.. => 1.0,
+        _ => 0.68,
+    }
 }
 
-/// Estimated width of a single line of text at `size`.
+/// Advance of `ch` in em, in the medium (`bold` false: regular and medium
+/// text) or bold (`bold` true: semibold and bold text) face.
+pub fn advance(ch: char, bold: bool) -> f64 {
+    let table: &[u16] = if bold {
+        &widths::BOLD
+    } else {
+        &widths::REGULAR
+    };
+    let code = u32::from(ch);
+    let mut base = 0;
+    for (low, high) in widths::RANGES {
+        if (low..=high).contains(&code) {
+            return match table[base + (code - low) as usize] {
+                0 => fallback_advance(ch),
+                units => f64::from(units) / 2048.0,
+            };
+        }
+        base += (high - low + 1) as usize;
+    }
+    fallback_advance(ch)
+}
+
+fn measure(text: &str, size: f64, bold: bool) -> f64 {
+    text.chars().map(|ch| advance(ch, bold)).sum::<f64>() * size
+}
+
+/// Width of a single line of regular or medium text at `size`.
 pub fn text_width(text: &str, size: f64) -> f64 {
-    text.chars().count() as f64 * size * CHAR_WIDTH_EM
+    measure(text, size, false)
+}
+
+/// Width of a single line of semibold or bold text at `size`.
+pub fn text_width_bold(text: &str, size: f64) -> f64 {
+    measure(text, size, true)
 }
 
 /// Height of `lines` stacked lines at `size`.
@@ -28,71 +71,109 @@ pub fn block_height(lines: usize, size: f64) -> f64 {
     lines as f64 * size * LINE_HEIGHT_EM
 }
 
-/// Word-wraps `text` into at most `max_lines` lines of `max_width`, adding an
-/// ellipsis to the last line when the text does not fit. Identical to the rule
-/// used by the SVG exporter.
-pub fn wrap_lines(text: &str, max_width: f64, size: f64, max_lines: usize) -> Vec<String> {
-    let raw = text.trim();
-    if raw.is_empty() {
-        return Vec::new();
+/// Cuts `text` to `max_width`, ending with "…" when shortened (at least one
+/// character is kept).
+pub fn truncate_width(text: &str, max_width: f64, size: f64, bold: bool) -> String {
+    if measure(text, size, bold) <= max_width {
+        return text.to_owned();
     }
-    let max_chars = max_chars(max_width, size);
+    let mut used = advance('…', bold) * size;
+    let mut out = String::new();
+    for ch in text.chars() {
+        used += advance(ch, bold) * size;
+        if used > max_width && !out.is_empty() {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+/// Pieces of one word that each fit `max_width`.
+fn break_word(word: &str, max_width: f64, size: f64, bold: bool) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut piece = String::new();
+    for ch in word.chars() {
+        piece.push(ch);
+        if piece.chars().count() > 1 && measure(&piece, size, bold) > max_width {
+            piece.pop();
+            pieces.push(std::mem::replace(&mut piece, ch.to_string()));
+        }
+    }
+    if !piece.is_empty() {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// Greedy word wrap. With `split`, words wider than the line are broken.
+fn flow(text: &str, max_width: f64, size: f64, bold: bool, split: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    for paragraph in raw.split('\n') {
+    for paragraph in text.trim().split('\n') {
         let mut current = String::new();
         for word in paragraph.split_whitespace() {
-            if current.is_empty() {
-                current.push_str(word);
-            } else if word.len() <= max_chars && current.len() + 1 + word.len() <= max_chars {
-                current.push(' ');
-                current.push_str(word);
+            let pieces = if split {
+                break_word(word, max_width, size, bold)
             } else {
-                lines.push(current);
-                current = word.to_owned();
+                vec![word.to_owned()]
+            };
+            for piece in pieces {
+                if current.is_empty() {
+                    current = piece;
+                } else if measure(&format!("{current} {piece}"), size, bold) <= max_width {
+                    current.push(' ');
+                    current.push_str(&piece);
+                } else {
+                    lines.push(std::mem::replace(&mut current, piece));
+                }
             }
         }
         if !current.is_empty() {
             lines.push(current);
         }
     }
-    if lines.len() > max_lines {
-        lines.truncate(max_lines);
-        if let Some(last) = lines.last_mut() {
-            let kept: String = last.chars().take(max_chars - 1).collect();
-            *last = format!("{kept}…");
-        }
-    }
     lines
 }
 
-/// True when `wrap_lines` would emit an ellipsis, i.e. the text is truncated.
-pub fn wraps_truncated(text: &str, max_width: f64, size: f64, max_lines: usize) -> bool {
-    wrap_lines(text, max_width, size, usize::MAX).len() > max_lines
-}
-
-/// Single-line truncation: true when `line` is longer than fits in `max_width`.
-pub fn line_truncated(line: &str, max_width: f64, size: f64) -> bool {
-    line.trim().chars().count() > max_chars(max_width, size)
-}
-
-/// Smallest width (at least `min_width`, grown in whole units) at which `text`
-/// is no longer truncated with `max_lines` lines and `size`. Returns `None`
-/// when no width up to `limit` is enough.
-pub fn width_to_fit(
-    text: &str,
-    min_width: f64,
+fn clip(
+    mut lines: Vec<String>,
+    max_width: f64,
     size: f64,
     max_lines: usize,
-    limit: f64,
-) -> Option<f64> {
-    let mut width = min_width.max(1.0).ceil();
-    while width <= limit {
-        if !wraps_truncated(text, width, size, max_lines) {
-            return Some(width);
+    bold: bool,
+) -> Vec<String> {
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
         }
-        width += 4.0;
     }
-    None
+    lines
+        .iter()
+        .map(|line| truncate_width(line, max_width, size, bold))
+        .collect()
+}
+
+/// Word-wraps regular `text` into at most `max_lines` lines of `max_width`,
+/// with an ellipsis where the text does not fit. Identical to the rule used by
+/// the SVG exporter.
+pub fn wrap_lines(text: &str, max_width: f64, size: f64, max_lines: usize) -> Vec<String> {
+    clip(
+        flow(text, max_width, size, false, false),
+        max_width,
+        size,
+        max_lines,
+        false,
+    )
+}
+
+fn overflows(text: &str, max_width: f64, size: f64, max_lines: usize, bold: bool) -> bool {
+    let lines = flow(text, max_width, size, bold, false);
+    lines.len() > max_lines
+        || lines
+            .iter()
+            .any(|line| measure(line, size, bold) > max_width)
 }
 
 /// How a text block is fitted into its element.
@@ -100,8 +181,10 @@ pub fn width_to_fit(
 pub enum Fit {
     /// Word-wrapped into `max_lines` lines of `max_width`; "…" on overflow.
     Wrap { max_width: f64, max_lines: usize },
-    /// Single line cut to `max_chars` characters; "…" on overflow.
-    Chars { max_chars: usize },
+    /// Word-wrapped without limit, long words broken: never cut.
+    Flow { max_width: f64 },
+    /// Single line of `max_width`. "…" on overflow.
+    Line { max_width: f64 },
 }
 
 /// One piece of text drawn inside an element, exactly as the SVG exporter
@@ -109,27 +192,35 @@ pub enum Fit {
 /// and the `text_truncated` check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextBlock {
-    /// "name", "attribute", "operation" or "branch".
+    /// "name", "attribute", "operation", "technology" or "branch".
     pub role: &'static str,
     pub text: String,
     pub size: f64,
+    /// Drawn semibold or bold.
+    pub bold: bool,
     pub fit: Fit,
 }
 
 impl TextBlock {
     /// Lines as printed (with the trailing ellipsis when cut).
     pub fn lines(&self) -> Vec<String> {
+        if self.text.trim().is_empty() {
+            return Vec::new();
+        }
         match self.fit {
             Fit::Wrap {
                 max_width,
                 max_lines,
-            } => wrap_lines(&self.text, max_width, self.size, max_lines),
-            Fit::Chars { max_chars } => {
-                if self.text.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    vec![truncate_chars(&self.text, max_chars)]
-                }
+            } => clip(
+                flow(&self.text, max_width, self.size, self.bold, false),
+                max_width,
+                self.size,
+                max_lines,
+                self.bold,
+            ),
+            Fit::Flow { max_width } => flow(&self.text, max_width, self.size, self.bold, true),
+            Fit::Line { max_width } => {
+                vec![truncate_width(&self.text, max_width, self.size, self.bold)]
             }
         }
     }
@@ -140,8 +231,9 @@ impl TextBlock {
             Fit::Wrap {
                 max_width,
                 max_lines,
-            } => wraps_truncated(&self.text, max_width, self.size, max_lines),
-            Fit::Chars { max_chars } => max_chars >= 4 && self.text.chars().count() > max_chars,
+            } => overflows(&self.text, max_width, self.size, max_lines, self.bold),
+            Fit::Flow { .. } => false,
+            Fit::Line { max_width } => measure(&self.text, self.size, self.bold) > max_width,
         }
     }
 }
@@ -178,6 +270,7 @@ fn wrap_block(
         role,
         text: text.to_owned(),
         size,
+        bold: true,
         fit: Fit::Wrap {
             max_width,
             max_lines,
@@ -185,12 +278,13 @@ fn wrap_block(
     }
 }
 
-fn chars_block(role: &'static str, text: &str, size: f64, max_chars: usize) -> TextBlock {
+fn line_block(role: &'static str, text: &str, size: f64, max_width: f64) -> TextBlock {
     TextBlock {
         role,
         text: text.to_owned(),
         size,
-        fit: Fit::Chars { max_chars },
+        bold: false,
+        fit: Fit::Line { max_width },
     }
 }
 
@@ -198,8 +292,9 @@ fn cells(lines: &[String]) -> impl Iterator<Item = &str> {
     lines.iter().map(|s| s.trim()).filter(|s| !s.is_empty())
 }
 
-fn per_char(width: f64, px: f64) -> usize {
-    ((width / px).floor().max(4.0)) as usize
+/// Trimmed `technology` property, drawn under the header of a card.
+fn technology(el: &Element) -> &str {
+    el.props.get("technology").map_or("", |value| value.trim())
 }
 
 /// Text blocks of `element` as the SVG exporter draws them when the element is
@@ -215,7 +310,7 @@ fn per_char(width: f64, px: f64) -> usize {
 /// | other lifelines (stereotype present)  | 12.5 / w-14 / 1               |
 /// | other lifelines                       | 13 / w-14 / 2                 |
 /// | note                                  | 12 / w-22 / 4                 |
-/// | package, profile                      | 13.5 / w-24 / 2; attributes 11 pt, chars (w-24)/(11*CHAR_WIDTH_EM) below the name |
+/// | package, profile                      | 13.5 / w-24 / 2. Attributes 11 pt, w-24 below the name |
 /// | actor                                 | 12.5 / w-4 / 2                |
 /// | use_case                              | 12.5 / .72w / 3               |
 /// | decision/merge/choice                 | 11 / .55w / 2                 |
@@ -226,17 +321,17 @@ fn per_char(width: f64, px: f64) -> usize {
 /// | dfd_data_store                        | 12.5 / w-40 / 2               |
 /// | dfd_external_entity, dag_*            | 12.5 / w-20 / 2               |
 /// | graph_node                            | 12.5 / .68w / 3               |
-/// | class-like cards (class, interface, abstract_class, enum, object, stereotype, metaclass, c4_*) | 13.5 / w-22 / 1; attributes and operations 12 pt, chars (w-24)/6.6 |
-/// | state, composite_state (header form)  | 13 / w-24 / 1; attributes 11.5 pt, chars (w-24)/6.4 |
+/// | class-like cards (class, interface, abstract_class, enum, object, stereotype, metaclass, c4_*) | 13.5 / w-22 / 1. Technology, attributes and operations, w-24 |
+/// | state, composite_state (header form)  | 13 / w-24 / 1. Attributes 11.5 pt, w-24 |
 /// | state (plain)                         | 13 / w-22 / 2                 |
 /// | node, device, execution_environment, container, process | 13.5 / w-d-22 / 2, d=min(13,w/6,h/6) |
 /// | component (no attributes)             | 13.5 / w-54 / 2               |
-/// | component (with attributes)           | name 13.5 / w-24 / 2 at body top; attributes 11.5 pt, chars (w-26)/6.44 below a separator |
+/// | component (with attributes)           | name 13.5 / w-24 / 2 at body top. Attributes 11.5 pt, w-26 below a separator |
 /// | provided/required_interface           | 12.5 / w-8 / 3 (label under the circle) |
 /// | port                                  | 11 / w-4 / 2                  |
 /// | artifact and any other kind           | 13 / w-22 / 2                 |
-/// | state_region                          | chars 40                      |
-/// | fragment                              | name chars 44 (top level), branches chars 48 |
+/// | state_region                          | w-20 / 1                      |
+/// | fragment                              | name w-80, branches w-20 |
 /// | note with a `text` body               | 12 / w-22 / unlimited (height grows) |
 pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
     let w = width;
@@ -254,15 +349,15 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
         "system_boundary" => out.push(name_block(15.0, (w - 32.0).min(420.0), 2)),
         "state_region" => {
             if !name.trim().is_empty() {
-                out.push(chars_block("name", name, 10.5, 40));
+                out.push(wrap_block("name", name, 10.5, w - 20.0, 1));
             }
         }
         "fragment" => {
-            if !name.trim().is_empty() && el.parent.is_none() {
-                out.push(chars_block("name", name, 11.0, 44));
+            if !name.trim().is_empty() {
+                out.push(wrap_block("name", name, 11.0, w - 80.0, 1));
             }
             for branch in cells(&el.attributes) {
-                out.push(chars_block("branch", branch, 10.5, 48));
+                out.push(wrap_block("branch", branch, 10.5, w - 20.0, 1));
             }
         }
         "timing_lifeline" => {
@@ -291,20 +386,24 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
             }
         }
         "note" if has_note_text(el) => {
-            out.push(wrap_block(
-                "name",
-                el.display_text(),
-                NOTE_FONT,
-                w - NOTE_PAD_X,
-                NOTE_MAX_LINES,
-            ));
+            out.push(TextBlock {
+                role: "name",
+                text: el.display_text().to_owned(),
+                size: NOTE_FONT,
+                bold: false,
+                fit: Fit::Flow {
+                    max_width: w - NOTE_PAD_X,
+                },
+            });
         }
-        "note" => out.push(name_block(12.0, w - 22.0, 4)),
+        "note" => out.push(TextBlock {
+            bold: false,
+            ..name_block(12.0, w - 22.0, 4)
+        }),
         "package" | "profile" => {
             out.push(name_block(13.5, w - 24.0, 2));
-            let max_chars = per_char(w - 24.0, PACKAGE_ATTR_FONT * CHAR_WIDTH_EM);
             for attr in cells(&el.attributes) {
-                out.push(chars_block("attribute", attr, PACKAGE_ATTR_FONT, max_chars));
+                out.push(line_block("attribute", attr, PACKAGE_ATTR_FONT, w - 24.0));
             }
         }
         "actor" => out.push(name_block(12.5, w - 4.0, 2)),
@@ -321,30 +420,47 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
             out.push(name_block(12.5, w - 20.0, 2));
         }
         "graph_node" => out.push(name_block(12.5, w * 0.68, 3)),
+        "ai_agent" | "ai_model" | "ai_tool" | "ai_knowledge_store" | "ai_data_source"
+        | "ai_memory" | "ai_guardrail" => out.push(name_block(13.0, w - 40.0, 2)),
         "state" | "composite_state" => {
             let attrs: Vec<&str> = cells(&el.attributes).collect();
             let stereo = el.stereotype.as_deref().unwrap_or("");
             if kind == "composite_state" || !attrs.is_empty() || !stereo.trim().is_empty() {
                 out.push(name_block(13.0, w - 24.0, 1));
-                let max_chars = per_char(w - 24.0, 6.4);
                 for attr in attrs {
-                    out.push(chars_block("attribute", attr, 11.5, max_chars));
+                    out.push(line_block("attribute", attr, 11.5, w - 24.0));
                 }
             } else {
                 out.push(name_block(13.0, w - 22.0, 2));
             }
         }
-        "class" | "interface" | "abstract_class" | "enum" | "object" | "stereotype"
-        | "metaclass" | "c4_person" | "c4_system" | "c4_external_system" | "c4_container"
-        | "c4_component" | "c4_code" | "c4_database" => {
+        "class"
+        | "interface"
+        | "abstract_class"
+        | "enum"
+        | "object"
+        | "stereotype"
+        | "metaclass"
+        | "structured_classifier"
+        | "part"
+        | "c4_person"
+        | "c4_system"
+        | "c4_external_system"
+        | "c4_container"
+        | "c4_component"
+        | "c4_code"
+        | "c4_database" => {
             out.push(name_block(13.5, w - 22.0, 1));
-            let max_chars = per_char(w - 24.0, 6.6);
+            if !technology(el).is_empty() {
+                let text = format!("[{}]", technology(el));
+                out.push(line_block("technology", &text, 11.0, w - 24.0));
+            }
             for attr in cells(&el.attributes) {
-                out.push(chars_block("attribute", attr, 12.0, max_chars));
+                out.push(line_block("attribute", attr, 12.0, w - 24.0));
             }
             if kind != "enum" {
                 for method in cells(&el.methods) {
-                    out.push(chars_block("operation", method, 12.0, max_chars));
+                    out.push(line_block("operation", method, 12.0, w - 24.0));
                 }
             }
         }
@@ -360,9 +476,8 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
                 // Details compartment: the name moves to the body top, the
                 // attributes go below a separator (see COMPONENT_* constants).
                 out.push(name_block(13.5, w - 24.0, 2));
-                let max_chars = per_char(w - 26.0, COMPARTMENT_FONT * CHAR_WIDTH_EM);
                 for attr in attrs {
-                    out.push(chars_block("attribute", attr, COMPARTMENT_FONT, max_chars));
+                    out.push(line_block("attribute", attr, COMPARTMENT_FONT, w - 26.0));
                 }
             }
         }
@@ -373,6 +488,64 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
         _ => out.push(name_block(13.0, w - 22.0, 2)),
     }
     out
+}
+
+/// Header height of a class-like card without and with a stereotype line.
+pub const CARD_HEADER_H: f64 = 36.0;
+pub const CARD_STEREO_HEADER_H: f64 = 46.0;
+/// From the header to the first member baseline.
+pub const CARD_FIRST: f64 = 16.0;
+/// Line pitch of card members.
+pub const CARD_LINE_H: f64 = 16.5;
+/// Extra space taken by the rule between attributes and operations.
+pub const CARD_SEPARATOR_H: f64 = 10.0;
+/// Space below the last member baseline (descender plus the padding that
+/// matches the one above the first line).
+pub const CARD_BOTTOM: f64 = 11.0;
+
+/// Height that shows every line of a class-like card, or 0 without members.
+pub fn card_height(el: &Element) -> f64 {
+    let attrs = cells(&el.attributes).count();
+    let methods = if el.kind.as_str() == "enum" {
+        0
+    } else {
+        cells(&el.methods).count()
+    };
+    let lines = attrs + methods + usize::from(!technology(el).is_empty());
+    if lines == 0 {
+        return 0.0;
+    }
+    let stereotype = el
+        .stereotype
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || matches!(
+            el.kind.as_str(),
+            "interface"
+                | "abstract_class"
+                | "stereotype"
+                | "metaclass"
+                | "structured_classifier"
+                | "part"
+                | "c4_person"
+                | "c4_system"
+                | "c4_external_system"
+                | "c4_container"
+                | "c4_component"
+                | "c4_code"
+                | "c4_database"
+        );
+    let header = if stereotype {
+        CARD_STEREO_HEADER_H
+    } else {
+        CARD_HEADER_H
+    };
+    let separator = if attrs > 0 && methods > 0 {
+        CARD_SEPARATOR_H
+    } else {
+        0.0
+    };
+    header + CARD_FIRST + (lines as f64 - 1.0) * CARD_LINE_H + separator + CARD_BOTTOM
 }
 
 /// Font size of the attribute lines in a component details compartment.
@@ -432,8 +605,6 @@ pub const NOTE_PAD_Y: f64 = 20.0;
 pub const NOTE_MAX_WIDTH: f64 = 280.0;
 /// Narrowest note produced by [`note_size`].
 pub const NOTE_MIN_WIDTH: f64 = 96.0;
-/// Notes with a body never truncate: their height grows with the text.
-const NOTE_MAX_LINES: usize = 10_000;
 
 /// True when the note has its own body (`text`), which is drawn untruncated.
 fn has_note_text(el: &Element) -> bool {
@@ -442,7 +613,7 @@ fn has_note_text(el: &Element) -> bool {
 
 /// Wrapped lines of note text drawn in a note `width` wide.
 fn note_lines(text: &str, width: f64) -> Vec<String> {
-    wrap_lines(text, width - NOTE_PAD_X, NOTE_FONT, NOTE_MAX_LINES)
+    flow(text, width - NOTE_PAD_X, NOTE_FONT, false, true)
 }
 
 /// Height of a note that shows `lines` lines of text.
@@ -466,8 +637,9 @@ pub fn note_size(text: &str) -> (f64, f64) {
 }
 
 /// Minimum height (world units) that shows all content of `el` drawn at
-/// `width`: a component with attributes (name, separator, attribute lines) or
-/// an interface with its label under the circle. Returns 0 for every other
+/// `width`: a class-like card with members, a component with attributes (name,
+/// separator, attribute lines) or an interface with its label under the circle.
+/// Returns 0 for every other
 /// element, whose height is not driven by text. Layout code should use
 /// `max(current height, content_height)` so the lines are not clipped.
 pub fn content_height(el: &Element, width: f64) -> f64 {
@@ -502,6 +674,22 @@ pub fn content_height(el: &Element, width: f64) -> f64 {
                 + (attrs as f64 - 1.0) * PACKAGE_ATTR_LINE_H
                 + 12.0
         }
+        "class"
+        | "interface"
+        | "abstract_class"
+        | "enum"
+        | "object"
+        | "stereotype"
+        | "metaclass"
+        | "structured_classifier"
+        | "part"
+        | "c4_person"
+        | "c4_system"
+        | "c4_external_system"
+        | "c4_container"
+        | "c4_component"
+        | "c4_code"
+        | "c4_database" => card_height(el),
         "provided_interface" | "required_interface" => {
             let lines = name_lines_at(el, width).len().max(1) as f64;
             INTERFACE_CENTER_Y

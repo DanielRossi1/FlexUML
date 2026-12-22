@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use flexuml_domain::{DiagramKind, Element, ElementKind, Relationship};
 
 use crate::common::{
-    clean_text, find_unquoted, first_word, split_unquoted, strip_class_shorthand, unquote, Failure,
-    Ids, Line, Outcome, Parse,
+    clean_text, find_unquoted, first_word, split_unquoted, statement_body, strip_class_shorthand,
+    unquote, Failure, Ids, Line, Outcome, Parse,
 };
 
 /// A multi-line note being collected until `end note`.
@@ -71,7 +71,7 @@ pub(crate) fn parse(lines: &[Line]) -> Parse<Outcome> {
 impl State {
     fn statement(&mut self, line: &Line) -> Parse<()> {
         let no = line.no;
-        let text = line.text.trim().trim_end_matches(';').trim();
+        let text = statement_body(&line.text);
         if text.is_empty() {
             return Ok(());
         }

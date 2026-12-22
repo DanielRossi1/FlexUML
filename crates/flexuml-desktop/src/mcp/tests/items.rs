@@ -255,7 +255,12 @@ async fn note_text_is_stored_sized_exported_and_editable() {
         .await;
     assert!(!error, "{svg}");
     let svg = svg["text"].as_str().unwrap();
-    assert!(svg.contains("letter queue for seven days"), "{svg}");
+    // The last sentence wraps onto two lines.
+    assert!(
+        svg.contains("Failed messages stay in the dead letter"),
+        "{svg}"
+    );
+    assert!(svg.contains("queue for seven days."), "{svg}");
     assert!(!svg.contains('…'), "{svg}");
 
     // An explicit size is kept.

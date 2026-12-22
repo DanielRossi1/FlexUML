@@ -1,12 +1,12 @@
 //! FlexUML diagram catalogue: the 14 UML 2.5 diagram kinds, four C4 levels,
-//! DAG, data flow and generic graph kinds, and for each kind which element and
+//! DAG, data flow, generic graph and AI architecture kinds, and for each kind which element and
 //! relationship kinds are valid. This is pure domain knowledge: it does not
 //! know anything about SVG, Markdown or Tauri.
 
 use std::fmt;
 
 /// The diagram kinds supported by FlexUML: 14 UML 2.5 kinds, the four C4
-/// levels, DAG, data flow and generic graph diagrams.
+/// levels, DAG, data flow, generic graph and AI architecture diagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DiagramKind {
     Class,
@@ -30,10 +30,11 @@ pub enum DiagramKind {
     Dag,
     Dfd,
     Graph,
+    AiArchitecture,
 }
 
 impl DiagramKind {
-    pub const ALL: [DiagramKind; 21] = [
+    pub const ALL: [DiagramKind; 22] = [
         DiagramKind::Class,
         DiagramKind::Object,
         DiagramKind::Component,
@@ -55,6 +56,7 @@ impl DiagramKind {
         DiagramKind::Dag,
         DiagramKind::Dfd,
         DiagramKind::Graph,
+        DiagramKind::AiArchitecture,
     ];
 
     pub fn id(self) -> &'static str {
@@ -80,6 +82,7 @@ impl DiagramKind {
             DiagramKind::Dag => "dag",
             DiagramKind::Dfd => "dfd",
             DiagramKind::Graph => "graph",
+            DiagramKind::AiArchitecture => "ai-architecture",
         }
     }
 
@@ -409,6 +412,20 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
     // Generic graph
     el("graph_node", "Graph node", "Node", 180.0, 90.0),
     back(el("graph_group", "Group / cluster", "Group", 400.0, 300.0)),
+    // AI architecture (run-time view of LLM applications, RAG and agents)
+    el("ai_agent", "Agent", "Agent", 210.0, 100.0),
+    el("ai_model", "Model", "Model", 200.0, 90.0),
+    el("ai_tool", "Tool", "Tool", 200.0, 90.0),
+    el(
+        "ai_knowledge_store",
+        "Knowledge store",
+        "Knowledge store",
+        200.0,
+        110.0,
+    ),
+    el("ai_data_source", "Data source", "Data source", 200.0, 90.0),
+    el("ai_memory", "Memory", "Memory", 200.0, 96.0),
+    el("ai_guardrail", "Guardrail", "Guardrail", 200.0, 90.0),
     // Generic
     texty(el("note", "Note", "Note", 200.0, 100.0)),
 ];
@@ -452,14 +469,25 @@ pub static RELATIONSHIP_SPECS: &[RelationshipSpec] = &[
     rel("data_flow", "Data flow", "", true),
     rel("graph_edge", "Directed edge", "", true),
     rel("graph_link", "Undirected edge", "", true),
+    rel("ai_invokes", "Invokes", "", false),
+    rel("ai_retrieves", "Retrieves", "«retrieve»", false),
+    rel("ai_delegates", "Delegates", "«delegate»", false),
+    rel("ai_guards", "Guards / evaluates", "«guard»", false),
 ];
 
 pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
     DiagramSpec {
         kind: DiagramKind::Class,
         label: "Class diagram",
-        description: "Classes, interfaces, enums and structural relationships.",
-        elements: &["class", "interface", "abstract_class", "enum", "note"],
+        description: "Classes, interfaces, enums, packages and structural relationships.",
+        elements: &[
+            "class",
+            "interface",
+            "abstract_class",
+            "enum",
+            "package",
+            "note",
+        ],
         relationships: &[
             "association",
             "directed_association",
@@ -469,6 +497,9 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "realization",
             "dependency",
             "usage",
+            "import",
+            "access",
+            "merge",
         ],
         default_relationship: "association",
     },
@@ -521,7 +552,14 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::Package,
         label: "Package diagram",
         description: "Packages and dependencies between groups of elements.",
-        elements: &["package", "class", "interface", "abstract_class", "note"],
+        elements: &[
+            "package",
+            "class",
+            "interface",
+            "abstract_class",
+            "enum",
+            "note",
+        ],
         relationships: &[
             "dependency",
             "import",
@@ -530,6 +568,10 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "realization",
             "generalization",
             "association",
+            "directed_association",
+            "aggregation",
+            "composition",
+            "usage",
         ],
         default_relationship: "dependency",
     },
@@ -788,5 +830,32 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         elements: &["graph_node", "graph_group", "note"],
         relationships: &["graph_edge", "graph_link", "dependency"],
         default_relationship: "graph_edge",
+    },
+    DiagramSpec {
+        kind: DiagramKind::AiArchitecture,
+        label: "AI architecture",
+        description:
+            "LLM applications, RAG and agents: models, tools, knowledge, memory and guardrails.",
+        elements: &[
+            "actor",
+            "component",
+            "ai_agent",
+            "ai_model",
+            "ai_tool",
+            "ai_knowledge_store",
+            "ai_data_source",
+            "ai_memory",
+            "ai_guardrail",
+            "architecture_boundary",
+            "note",
+        ],
+        relationships: &[
+            "ai_invokes",
+            "ai_retrieves",
+            "ai_delegates",
+            "data_flow",
+            "ai_guards",
+        ],
+        default_relationship: "ai_invokes",
     },
 ];

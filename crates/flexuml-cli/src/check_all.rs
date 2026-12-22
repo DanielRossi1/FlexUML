@@ -57,11 +57,12 @@ struct Finding {
 
 /// True when edge crossings are reported and blocking: `--include-crossings`
 /// or the global `--count-crossings` (`count_crossings_as_errors`).
-fn crossings_included(args: &[String], options: &LayoutOptions) -> bool {
-    options.count_crossings_as_errors || args.iter().any(|arg| arg == "--include-crossings")
+fn crossings_included(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--count-crossings")
+        || args.iter().any(|arg| arg == "--include-crossings")
 }
 
-pub fn cmd_check_all(args: &[String], options: &LayoutOptions) -> Result<(), String> {
+pub fn cmd_check_all(args: &[String]) -> Result<(), String> {
     let directory = positional(
         args,
         &[
@@ -79,12 +80,7 @@ pub fn cmd_check_all(args: &[String], options: &LayoutOptions) -> Result<(), Str
     // Edge crossings are informational unless `--include-crossings` (or the
     // global `--count-crossings`, which sets the option) makes the domain
     // treat them as blocking (they then fail `--strict`).
-    let include_crossings = crossings_included(args, options);
-    let options = &if include_crossings {
-        options.with_crossings_as_errors()
-    } else {
-        *options
-    };
+    let include_crossings = crossings_included(args);
     let format = if args.iter().any(|arg| arg == "--json") {
         "json".to_owned()
     } else {
@@ -105,27 +101,34 @@ pub fn cmd_check_all(args: &[String], options: &LayoutOptions) -> Result<(), Str
     markdown.sort();
 
     let (fixed, fix_errors) = if fix {
-        fix_documents(&markdown, options, format != "json")?
+        fix_documents(&markdown, args, format != "json")?
     } else {
         (Vec::new(), Vec::new())
     };
 
     let codec = FlexMarkdownCodec::new();
-    let mut findings = Vec::new();
-    for path in &markdown {
-        if !is_flexuml_document(path) {
-            continue;
-        }
+    let documents_to_check: Vec<&PathBuf> = markdown
+        .iter()
+        .filter(|path| is_flexuml_document(path))
+        .collect();
+    // Documents are independent: check them on several threads, then take
+    // the results in path order (the first unreadable file is the error).
+    let results = par_map(documents_to_check.len(), |i| {
+        let path = documents_to_check[i];
         let display = path.display().to_string();
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("cannot read `{display}`: {error}"))?;
-        findings.push(check_document(
+        Ok::<Finding, String>(check_document(
             &codec,
             &display,
             &text,
-            options,
+            args,
             include_crossings,
-        ));
+        ))
+    });
+    let mut findings = Vec::new();
+    for result in results {
+        findings.push(result?);
     }
 
     let documents = findings.len();
@@ -304,52 +307,104 @@ fn flexuml_fence_line(text: &str) -> usize {
 /// does not stop the other documents from being fixed.
 fn fix_documents(
     paths: &[PathBuf],
-    options: &LayoutOptions,
+    args: &[String],
     announce: bool,
 ) -> Result<(Vec<String>, Vec<String>), String> {
+    let documents: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|path| is_flexuml_document(path))
+        .collect();
+    // Each document is rerouted and saved by one worker. The announcements
+    // and the result lists follow path order.
+    let outcomes = par_map(documents.len(), |i| fix_document(documents[i], args));
     let mut fixed = Vec::new();
     let mut errors = Vec::new();
-    for path in paths {
-        if !is_flexuml_document(path) {
-            continue;
-        }
-        let display = path.display().to_string();
-        let Ok(opened) = super::service().open(&display) else {
-            continue;
-        };
-        let before = opened.diagram;
-        if before.validate().is_err() {
-            continue;
-        }
-        let mut routed = before.clone();
-        let ids: Vec<String> = routed
-            .relationships
-            .iter()
-            .map(|rel| rel.id.clone())
-            .collect();
-        reroute_relationships(&mut routed, &ids, options);
-        if waypoints(&before) == waypoints(&routed) {
-            continue;
-        }
-        let read_only = std::fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly());
-        if read_only {
-            eprintln!("warning: {display} is read-only, not fixed");
-            continue;
-        }
-        match super::service().save(&display, &routed) {
-            Ok(_) => {
+    for outcome in outcomes {
+        match outcome {
+            FixOutcome::Untouched => {}
+            FixOutcome::ReadOnly(display) => {
+                eprintln!("warning: {display} is read-only, not fixed");
+            }
+            FixOutcome::Fixed(display) => {
                 if announce {
                     say(&format!("FIXED {display}"))?;
                 }
                 fixed.push(display);
             }
-            Err(error) => {
+            FixOutcome::SaveFailed(display, error) => {
                 eprintln!("error: cannot save `{display}`: {error}");
                 errors.push(format!("`{display}`: {error}"));
             }
         }
     }
     Ok((fixed, errors))
+}
+
+enum FixOutcome {
+    Untouched,
+    ReadOnly(String),
+    Fixed(String),
+    SaveFailed(String, String),
+}
+
+fn fix_document(path: &Path, args: &[String]) -> FixOutcome {
+    let display = path.display().to_string();
+    let Ok(opened) = super::service().open(&display) else {
+        return FixOutcome::Untouched;
+    };
+    let before = opened.diagram;
+    if before.validate().is_err() {
+        return FixOutcome::Untouched;
+    }
+    let mut routed = before.clone();
+    let ids: Vec<String> = routed
+        .relationships
+        .iter()
+        .map(|rel| rel.id.clone())
+        .collect();
+    let options = document_options(args, &before);
+    reroute_relationships(&mut routed, &ids, &options);
+    if waypoints(&before) == waypoints(&routed) {
+        return FixOutcome::Untouched;
+    }
+    let read_only = std::fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly());
+    if read_only {
+        return FixOutcome::ReadOnly(display);
+    }
+    match super::service().save(&display, &routed) {
+        Ok(_) => FixOutcome::Fixed(display),
+        Err(error) => FixOutcome::SaveFailed(display, error.to_string()),
+    }
+}
+
+/// `(0..n).map(job)` on up to `worker_count()` scoped threads, results in
+/// index order.
+fn par_map<T: Send>(n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let workers = flexuml_domain::layout::worker_count().min(n);
+    if workers <= 1 {
+        return (0..n).map(job).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: std::sync::Mutex<Vec<Option<T>>> =
+        std::sync::Mutex::new((0..n).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                let value = job(i);
+                slots.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(value);
+            });
+        }
+    });
+    slots
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .into_iter()
+        .map(|v| v.expect("every job ran"))
+        .collect()
 }
 
 fn waypoints(diagram: &Diagram) -> Vec<Vec<(f64, f64)>> {
@@ -415,11 +470,22 @@ fn is_flexuml_document(path: &Path) -> bool {
     false
 }
 
+/// Margins from the document, overridden by flags. Crossings blocking when
+/// `--include-crossings` is given.
+fn document_options(args: &[String], diagram: &flexuml_domain::Diagram) -> LayoutOptions {
+    let options = super::layered_options(args, Some(diagram));
+    if crossings_included(args) {
+        options.with_crossings_as_errors()
+    } else {
+        options
+    }
+}
+
 fn check_document(
     codec: &FlexMarkdownCodec,
     path: &str,
     text: &str,
-    options: &LayoutOptions,
+    args: &[String],
     include_crossings: bool,
 ) -> Finding {
     let line = flexuml_fence_line(text);
@@ -439,6 +505,7 @@ fn check_document(
         Ok(()) => Vec::new(),
         Err(issues) => issues.iter().map(|issue| issue.to_string()).collect(),
     };
+    let options = &document_options(args, &diagram);
     let layout = check_layout(&diagram, options)
         .into_iter()
         .filter(|issue| include_crossings || issue.kind != LayoutIssueKind::EdgeCrossing)
@@ -449,6 +516,13 @@ fn check_document(
             elements: issue.elements,
             relationships: issue.relationships,
         })
+        .chain(diagram.warnings().into_iter().map(|warning| Issue {
+            kind: "design",
+            blocking: false,
+            message: warning.to_string(),
+            elements: Vec::new(),
+            relationships: Vec::new(),
+        }))
         .collect();
     Finding {
         path: path.to_owned(),
@@ -475,14 +549,12 @@ mod tests {
 
     #[test]
     fn count_crossings_option_is_an_alias_of_include_crossings() {
-        let plain = LayoutOptions::default();
-        let counted = plain.with_crossings_as_errors();
         let flag = vec!["dir".to_owned(), "--include-crossings".to_owned()];
+        let counted = vec!["dir".to_owned(), "--count-crossings".to_owned()];
         let none = vec!["dir".to_owned()];
-        assert!(!crossings_included(&none, &plain));
-        assert!(crossings_included(&flag, &plain));
-        assert!(crossings_included(&none, &counted));
-        assert!(crossings_included(&flag, &counted));
+        assert!(!crossings_included(&none));
+        assert!(crossings_included(&flag));
+        assert!(crossings_included(&counted));
     }
 
     #[test]
@@ -513,7 +585,7 @@ mod tests {
     fn github_lines_for_a_document_with_a_semantic_error() {
         let text = "---\nflexuml: 1\ntype: gantt\ntitle: X\n---\n\n```flexuml\nid: x\n```\n";
         let codec = FlexMarkdownCodec::new();
-        let finding = check_document(&codec, "doc.md", text, &LayoutOptions::default(), false);
+        let finding = check_document(&codec, "doc.md", text, &[], false);
         assert!(!finding.semantic_errors.is_empty());
         let lines = github_lines(&finding, false);
         assert_eq!(lines.len(), finding.semantic_errors.len());
@@ -599,7 +671,7 @@ mod tests {
         std::fs::write(&unrouted_path, &unrouted_text).unwrap();
 
         let paths = vec![routed_path.clone(), unrouted_path.clone()];
-        let (fixed, _) = fix_documents(&paths, &options, false).unwrap();
+        let (fixed, _) = fix_documents(&paths, &[], false).unwrap();
         assert_eq!(fixed, vec![unrouted_path.display().to_string()]);
 
         assert_eq!(std::fs::read_to_string(&routed_path).unwrap(), routed_text);

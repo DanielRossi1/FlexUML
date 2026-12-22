@@ -154,7 +154,7 @@ fn class_diagram_members_annotations_and_relations() {
     assert_eq!(diagram.kind, DiagramKind::Class);
     let shape = element(&diagram, "Shape");
     assert_eq!(shape.kind.as_str(), "interface");
-    assert_eq!(shape.methods, vec!["+area() float".to_owned()]);
+    assert_eq!(shape.methods, vec!["+area(): float".to_owned()]);
     assert_eq!(shape.attributes, vec!["-id: int".to_owned()]);
     assert_eq!(element(&diagram, "Customer order").kind.as_str(), "class");
     let generalization = diagram

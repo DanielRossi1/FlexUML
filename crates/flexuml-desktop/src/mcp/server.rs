@@ -14,8 +14,9 @@ use base64::Engine as _;
 use flexuml_application::ExportFormat;
 use flexuml_domain::{
     check_layout, element_allowed, find_element, find_relationship, place_new_elements,
-    relationship_allowed, reroute_attached, reroute_relationships, route_relationship, Diagram,
-    DiagramKind, LayoutDirection, LayoutIssue, LayoutOptions, Point, DIAGRAM_SPECS,
+    reattach_locked_routes, relationship_allowed, reroute_after_move, reroute_relationships,
+    route_relationship, Diagram, DiagramKind, LayoutDirection, LayoutIssue, LayoutOptions, Point,
+    DIAGRAM_SPECS,
 };
 use flexuml_samples::sample_diagram;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -36,11 +37,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::history::Step;
 use super::ops::{
-    checked_color, checked_line_weight, element_default_name, element_from_fields,
-    format_geometry_issues, geometry_issues_for, next_element_id, next_message_order,
-    next_relationship_id, non_empty, place_and_route, relationship_from_fields, run_auto_layout,
-    take_legacy_abstract, validation_report, validation_report_from, ElementFields,
-    RelationshipFields,
+    checked_color, checked_line_weight, checked_side, element_default_name, element_from_fields,
+    format_geometry_issues, geometry_issues_for, issue_key, issue_keys, next_element_id,
+    next_message_order, next_relationship_id, non_empty, place_and_route, relationship_from_fields,
+    run_auto_layout, take_legacy_abstract, validation_report, validation_report_from,
+    ElementFields, RelationshipFields,
 };
 use super::prompts;
 use super::schema::sanitize_tool;
@@ -76,6 +77,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "remove_relationship",
     "validate_diagram",
     "layout_diagram",
+    "route_diagram",
     "export_diagram",
     "apply_batch",
     "render_diagram",
@@ -119,7 +121,11 @@ open in the editor live through the frontend bridge.
    error names the failing operation index.
 5. Call `layout_diagram` to run the deterministic auto-layout when a diagram
    has grown (locks are respected), or `validate_diagram` to inspect guardrail
-   issues without changing anything.
+   issues without changing anything. `route_diagram` only re-routes the arrows
+   (all or some `ids`) without moving elements; `update_element` with
+   `fitToContent: true` resizes a container around its children. Pass
+   `geometry: true` to `list_elements` / `list_relationships` to read
+   positions, sizes, locks and routed points.
 6. Use `export_diagram` to generate Mermaid, PlantUML, SVG or PNG output. Pass
    `path` to write a file: the reply is then compact (path, size, width/height);
    without `path` the content is inline and capped at 32 KB. Use
@@ -137,6 +143,10 @@ open in the editor live through the frontend bridge.
   unrelated edges, 16 units between parallel edges. Edges may not pass through
   unrelated elements; crossings are reported as warnings, not errors, and
   collinear overlap or near-parallel routes closer than the margin are errors.
+- The margins are stored in the document (`nodeSpacing`, `nodeClearance`,
+  `edgeClearance`) and shared with the editor and the CLI; set them with
+  `update_document` (changing them re-routes every relationship; `resetSpacing`
+  restores the defaults). Every tool uses the document margins.
 - Relationships are auto-routed. `add_relationship` without `waypoints` computes
   a route around elements and away from other relationships. Moving or resizing
   an element always re-routes its attached relationships (once, at the end of
@@ -164,6 +174,14 @@ open in the editor live through the frontend bridge.
   pass `override: true`.
 - Elements with `locked: true` cannot be moved, resized, reparented or deleted
   unless you pass `override: true`. Auto-layout never moves locked elements.
+- Relationships take `sourceSide` / `targetSide` (`top`, `right`, `bottom`,
+  `left`; empty string on update returns to automatic) to pin the side the
+  arrow leaves from or arrives at, and `locked: true` to freeze its route.
+  Stored waypoints of an unlocked relationship may be recomputed by the app
+  (moves, spacing changes, `layout_diagram`); a locked route is kept, still acts
+  as an obstacle for the others and follows its elements. Changing the
+  endpoints, waypoints or sides of a locked relationship needs `override: true`.
+  Lock a route only after FlexUML routed it.
 - Always prefer omitting coordinates and letting FlexUML auto-place elements,
   then run `layout_diagram` for the final arrangement.
 - Semantic-only mode: x/y/width/height on elements and waypoints on
@@ -171,10 +189,11 @@ open in the editor live through the frontend bridge.
   placement, catalog sizes and automatic arrow routing.
 
 ## Diagram kinds
-The catalog supports 21 diagram kinds: 14 UML 2.5 diagrams (class, object,
+The catalog supports 22 diagram kinds: 14 UML 2.5 diagrams (class, object,
 component, composite, package, deployment, profile, usecase, activity, state,
 sequence, communication, interaction-overview, timing) plus C4 (C4Context,
-C4Container, C4Component, C4Code), DAG, DFD and Generic Graph. Use
+C4Container, C4Component, C4Code), DAG, DFD, Generic Graph and AI architecture
+(`ai-architecture`). Use
 `get_catalog` for allowed element and relationship kinds per diagram, and read
 `flexuml://uml-support` for a compact reference.
 
@@ -229,6 +248,12 @@ C4Container, C4Component, C4Code), DAG, DFD and Generic Graph. Use
   parent colour, alternating lighter and darker per nesting level; elements
   and relationships keep inheriting from their nearest coloured container.
 
+## Packages (UML 2.5)
+- `class` and `package` diagrams both take packages and classifiers
+  (`class`, `interface`, `abstract_class`, `enum`) with every structural
+  relationship. Put a classifier or a nested package inside a package with
+  `parent`.
+
 ## Abstraction notation (UML 2.5)
 - Interfaces are rectangles with the keyword «interface»: use element kind
   `interface` (class, component, package and C4 code diagrams). In component
@@ -240,6 +265,18 @@ C4Container, C4Component, C4Code), DAG, DFD and Generic Graph. Use
   `abstract` / `isAbstract` = "true", which are converted to the field).
 - `realization` is a dashed line with a hollow triangle; `dependency` and
   `usage` are dashed lines with an open arrow.
+
+## AI architecture diagrams (`ai-architecture`)
+- Run-time view of an LLM application: `ai_agent`, `ai_model`, `ai_tool`,
+  `ai_knowledge_store`, `ai_data_source`, `ai_memory`, `ai_guardrail`;
+  `actor` is a human, `component` an application or service,
+  `architecture_boundary` a trust boundary.
+- `ai_invokes` calls a model, agent, service or tool; `ai_retrieves` reads a
+  store; `ai_delegates` hands a task from agent to agent; `data_flow` moves
+  data; `ai_guards` checks or evaluates its target.
+- Vendors and products go in `props` (`provider`, `model`, `protocol`, `role`,
+  `sensitivity`), never in the kind. Agents can hold tools and memory through
+  `parent`. Validation may return `designWarnings`; they never block.
 "#;
 
 pub const MARKDOWN_FORMAT: &str = r#"# FlexUML Markdown format
@@ -294,7 +331,7 @@ relationships:
 ```
 
 ## Notes
-- Front matter keys: `flexuml` (must be `1`), `type` (one of the 21 diagram
+- Front matter keys: `flexuml` (must be `1`), `type` (one of the 22 diagram
   kinds), `title`.
 - The body heading and paragraphs are the diagram description.
 - `elements` and `relationships` are YAML lists. Optional fields are omitted
@@ -314,9 +351,9 @@ relationships:
 pub struct LayoutOptionsInput {
     #[schemars(description = "Minimum distance between two nodes (default 24)")]
     pub node_node: Option<f64>,
-    #[schemars(description = "Minimum distance between a node and an unrelated edge (default 16)")]
+    #[schemars(description = "Minimum distance between a node and an unrelated edge (default 24)")]
     pub node_edge: Option<f64>,
-    #[schemars(description = "Minimum distance between parallel edges (default 12)")]
+    #[schemars(description = "Minimum distance between parallel edges (default 16)")]
     pub edge_edge: Option<f64>,
     #[schemars(description = "Include isolated elements in the report (default true)")]
     pub include_isolated: Option<bool>,
@@ -325,17 +362,22 @@ pub struct LayoutOptionsInput {
 }
 
 impl LayoutOptionsInput {
-    fn resolve(&self) -> LayoutOptions {
-        let base = LayoutOptions::default();
-        LayoutOptions {
-            node_node: self.node_node.unwrap_or(base.node_node).max(0.0),
-            node_edge: self.node_edge.unwrap_or(base.node_edge).max(0.0),
-            edge_edge: self.edge_edge.unwrap_or(base.edge_edge).max(0.0),
+    /// Explicit values win over the document margins, which win over the defaults.
+    fn resolve(&self, diagram: &Diagram) -> Result<LayoutOptions, String> {
+        let base = LayoutOptions::for_diagram(diagram);
+        let pick = |name: &str, value: Option<f64>, base: f64| match value {
+            Some(value) => flexuml_domain::check_margin(name, value),
+            None => Ok(base),
+        };
+        Ok(LayoutOptions {
+            node_node: pick("nodeNode", self.node_node, base.node_node)?,
+            node_edge: pick("nodeEdge", self.node_edge, base.node_edge)?,
+            edge_edge: pick("edgeEdge", self.edge_edge, base.edge_edge)?,
             include_isolated: self.include_isolated.unwrap_or(base.include_isolated),
             count_crossings_as_errors: self
                 .count_crossings_as_errors
                 .unwrap_or(base.count_crossings_as_errors),
-        }
+        })
     }
 }
 
@@ -410,6 +452,18 @@ pub struct CreateDiagramRequest {
     pub show_title: Option<bool>,
     #[schemars(description = "Draw the title block in SVG/PNG exports (default true)")]
     pub title_block: Option<bool>,
+    #[schemars(
+        description = "Document layout spacing: minimum distance between nodes (default 24, range 4-200). Stored in the file and used by every layout, routing and check of this document"
+    )]
+    pub node_spacing: Option<f64>,
+    #[schemars(
+        description = "Document layout spacing: minimum clearance between a route and an unrelated node (default 24)"
+    )]
+    pub node_clearance: Option<f64>,
+    #[schemars(
+        description = "Document layout spacing: minimum distance between parallel routes (default 16)"
+    )]
+    pub edge_clearance: Option<f64>,
     #[schemars(description = "Mirror the new document in the live editor (default true)")]
     pub sync: Option<bool>,
     #[schemars(
@@ -538,6 +592,10 @@ pub struct UpdateElementRequest {
     #[schemars(description = "New parent id; empty string clears containment")]
     pub parent: Option<String>,
     pub locked: Option<bool>,
+    #[schemars(
+        description = "Resize the container to its content (children, inner routes, labels) plus padding and title band; the children stay where they are, the container's x, y, width and height change, and its edges are re-routed. Only for containers (elements with children); a locked container needs override:true. Applied after the other fields of the same call"
+    )]
+    pub fit_to_content: Option<bool>,
     #[schemars(description = "Replaces the props map when provided")]
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
@@ -598,6 +656,18 @@ pub struct AddRelationshipRequest {
         description = "Line weight: thin, normal or bold. Omit for automatic (thin inside one top-level container, normal across containers)"
     )]
     pub line_weight: Option<String>,
+    #[schemars(
+        description = "Lock the route: it is never re-routed automatically (moves, layout_diagram, spacing changes). Changing the waypoints, sides or endpoints of a locked relationship needs override:true. A locked relationship needs waypoints"
+    )]
+    pub locked: Option<bool>,
+    #[schemars(
+        description = "Side of the source element the route leaves from: top, right, bottom or left. Omit for automatic"
+    )]
+    pub source_side: Option<String>,
+    #[schemars(
+        description = "Side of the target element the route arrives at: top, right, bottom or left. Omit for automatic"
+    )]
+    pub target_side: Option<String>,
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
@@ -637,6 +707,18 @@ pub struct UpdateRelationshipRequest {
         description = "Line weight: thin, normal or bold; empty string returns to automatic (thin inside one top-level container, normal across)"
     )]
     pub line_weight: Option<String>,
+    #[schemars(
+        description = "Lock the route: it is never re-routed automatically (moves, layout_diagram, spacing changes). Changing the waypoints, sides or endpoints of a locked relationship needs override:true. A locked relationship needs waypoints"
+    )]
+    pub locked: Option<bool>,
+    #[schemars(
+        description = "Side of the source element the route leaves from: top, right, bottom or left. Empty string returns to automatic"
+    )]
+    pub source_side: Option<String>,
+    #[schemars(
+        description = "Side of the target element the route arrives at: top, right, bottom or left. Empty string returns to automatic"
+    )]
+    pub target_side: Option<String>,
     #[schemars(description = "Replaces the props map when provided")]
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
@@ -699,7 +781,7 @@ pub struct ApplyBatchRequest {
 /// One batch step. `op` selects the operation; the other fields are the same as
 /// the matching single tool. Fields that do not apply to `op` are ignored.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatchOperation {
     #[schemars(
         description = "add_element, update_element, remove_element, add_relationship, update_relationship or remove_relationship"
@@ -728,6 +810,14 @@ pub struct BatchOperation {
     pub line_weight: Option<String>,
     pub parent: Option<String>,
     pub locked: Option<bool>,
+    #[schemars(
+        description = "Side of the source element the route leaves from: top, right, bottom or left. Empty string is automatic (add_relationship/update_relationship, `locked` also locks a relationship's route)"
+    )]
+    pub source_side: Option<String>,
+    #[schemars(
+        description = "Side of the target element the route arrives at: top, right, bottom or left. Empty string is automatic (add_relationship/update_relationship)"
+    )]
+    pub target_side: Option<String>,
     pub props: Option<BTreeMap<String, String>>,
     #[serde(rename = "override")]
     pub r#override: Option<bool>,
@@ -740,6 +830,56 @@ pub struct BatchOperation {
     pub target_multiplicity: Option<String>,
     pub order: Option<u32>,
     pub waypoints: Option<Vec<PointInput>>,
+    #[schemars(
+        description = "Resize the container to its content, as update_element does (update_element only): the children stay where they are and the edges are re-routed. A locked container needs override:true"
+    )]
+    pub fit_to_content: Option<bool>,
+}
+
+/// Partial update of the document layout spacing (`None` keeps the value).
+#[derive(Default)]
+struct LayoutPatch {
+    reset: bool,
+    node_spacing: Option<f64>,
+    node_clearance: Option<f64>,
+    edge_clearance: Option<f64>,
+}
+
+impl LayoutPatch {
+    /// Applies the patch. Returns true when the effective margins changed.
+    fn apply(self, diagram: &mut Diagram) -> Result<bool, String> {
+        for (name, value) in [
+            ("nodeSpacing", self.node_spacing),
+            ("nodeClearance", self.node_clearance),
+            ("edgeClearance", self.edge_clearance),
+        ] {
+            if let Some(value) = value {
+                flexuml_domain::check_margin(name, value)?;
+            }
+        }
+        let before = LayoutOptions::for_diagram(diagram);
+        if self.reset {
+            diagram.layout = None;
+        }
+        if self.node_spacing.is_some()
+            || self.node_clearance.is_some()
+            || self.edge_clearance.is_some()
+        {
+            let current = LayoutOptions::for_diagram(diagram);
+            diagram.layout = Some(flexuml_domain::LayoutMargins {
+                node_node: self.node_spacing.unwrap_or(current.node_node),
+                node_edge: self.node_clearance.unwrap_or(current.node_edge),
+                edge_edge: self.edge_clearance.unwrap_or(current.edge_edge),
+            });
+        }
+        diagram.layout = diagram
+            .layout
+            .and_then(flexuml_domain::LayoutMargins::normalized);
+        let after = LayoutOptions::for_diagram(diagram);
+        Ok(before.node_node != after.node_node
+            || before.node_edge != after.node_edge
+            || before.edge_edge != after.edge_edge)
+    }
 }
 
 /// Partial update of the front matter metadata (`None` keeps the field, an
@@ -816,6 +956,22 @@ pub struct UpdateDocumentRequest {
     #[schemars(description = "Draw the title block at the bottom right in SVG/PNG exports")]
     pub title_block: Option<bool>,
     #[schemars(
+        description = "Document layout spacing: minimum distance between nodes (default 24). Stored in the file and used by every layout, routing and check of this document"
+    )]
+    pub node_spacing: Option<f64>,
+    #[schemars(
+        description = "Document layout spacing: minimum clearance between a route and an unrelated node (default 24)"
+    )]
+    pub node_clearance: Option<f64>,
+    #[schemars(
+        description = "Document layout spacing: minimum distance between parallel routes (default 16)"
+    )]
+    pub edge_clearance: Option<f64>,
+    #[schemars(
+        description = "true removes the document's layout spacing (back to the defaults). Applied before the three spacing fields"
+    )]
+    pub reset_spacing: Option<bool>,
+    #[schemars(
         description = "Markdown description body of the document (free text below the front matter). Replaces the current one; empty string clears it"
     )]
     pub description: Option<String>,
@@ -874,6 +1030,26 @@ pub struct LayoutRequest {
     pub diagram: Option<Value>,
     #[schemars(
         description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten); pass true to force"
+    )]
+    pub sync: Option<bool>,
+    #[schemars(
+        description = "Return the full document (markdown, diagram and full validation report) instead of the compact summary (default false; get_document always returns it)"
+    )]
+    #[serde(default)]
+    pub include_document: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRequest {
+    #[schemars(
+        description = "Relationship ids to re-route (default: all). Locked routes are always kept"
+    )]
+    pub ids: Option<Vec<String>>,
+    #[schemars(with = "Option<serde_json::Map<String, Value>>")]
+    pub diagram: Option<Value>,
+    #[schemars(
+        description = "Mirror the result in the live editor. Default true, but false when `diagram` is supplied (the supplied diagram is a scratch copy and the canvas is not overwritten). Pass true to force"
     )]
     pub sync: Option<bool>,
     #[schemars(
@@ -1054,7 +1230,7 @@ fn add_element_on(
         }
     }
     let override_guardrails = request.r#override.unwrap_or(false);
-    let options = LayoutOptions::default();
+    let options = LayoutOptions::for_diagram(diagram);
     let explicit_position = matches!((request.x, request.y), (Some(_), Some(_)));
     let (x, y) = if let (Some(x), Some(y)) = (request.x, request.y) {
         if !x.is_finite() || !y.is_finite() {
@@ -1091,7 +1267,7 @@ fn add_element_on(
     let auto_placed = !explicit_position && parent.is_none();
     let mut props = request.props.unwrap_or_default();
     let legacy_abstract = take_legacy_abstract(&mut props);
-    let element = element_from_fields(ElementFields {
+    let mut element = element_from_fields(ElementFields {
         id: id.clone(),
         kind: kind.clone(),
         name,
@@ -1109,6 +1285,11 @@ fn add_element_on(
         locked: request.locked.unwrap_or(false),
         props,
     });
+    // Without an explicit height, a box grows to show every member.
+    if request.height.is_none() {
+        let fitted = flexuml_domain::text::content_height(&element, element.width).ceil();
+        element.height = element.height.max(fitted);
+    }
     let mut trial = diagram.clone();
     trial.elements.push(element);
     if auto_placed && !deferred {
@@ -1124,7 +1305,7 @@ fn add_element_on(
     let issues = if deferred {
         Vec::new()
     } else {
-        geometry_issues_for(&trial, Some(&id), None, &options)
+        geometry_issues_for(diagram, &trial, Some(&id), None, &options)
     };
     if !issues.is_empty() && !override_guardrails {
         return Err(format_geometry_issues(&issues));
@@ -1157,6 +1338,13 @@ fn update_element_on(
         || request.width.is_some()
         || request.height.is_some();
     let changes_parent = request.parent.is_some();
+    let fit_to_content = request.fit_to_content.unwrap_or(false);
+    if fit_to_content && current.locked && !override_flag {
+        return Err(format!(
+            "element `{}` is locked. Pass override:true to fit it to its content",
+            request.id
+        ));
+    }
     if current.locked && !override_flag && (changes_geometry || changes_parent) {
         return Err(format!(
             "element `{}` is locked; pass override:true to move, resize or reparent it",
@@ -1246,20 +1434,34 @@ fn update_element_on(
     }
     let mut trial = diagram.clone();
     trial.elements[index] = next;
+    if fit_to_content {
+        let options = LayoutOptions::for_diagram(&trial);
+        let relock = trial.elements[index].locked;
+        trial.elements[index].locked = false;
+        let fitted = flexuml_domain::fit_container(&trial, &request.id, &options);
+        trial.elements[index].locked = relock;
+        let mut fitted = fitted.ok_or_else(|| {
+            format!(
+                "element `{}` is not a container with children, so it cannot be fitted to its content",
+                request.id
+            )
+        })?;
+        fitted.elements[index].locked = relock;
+        trial = fitted;
+    }
     if !deferred {
         check_semantics(&trial)?;
     }
     // Rerouting is not a guardrail: `override` only waives the rejection below.
     if (changes_geometry || changes_parent || refitted) && !deferred {
-        reroute_attached(
-            &mut trial,
-            std::slice::from_ref(&request.id),
-            &LayoutOptions::default(),
-        );
+        let options = LayoutOptions::for_diagram(&trial);
+        reattach_locked_routes(diagram, &mut trial);
+        let moved = std::slice::from_ref(&request.id);
+        reroute_after_move(diagram, &mut trial, moved, &options);
     }
     if (changes_geometry || changes_parent) && !override_flag && !deferred {
-        let options = LayoutOptions::default();
-        let issues = geometry_issues_for(&trial, Some(&request.id), None, &options);
+        let options = LayoutOptions::for_diagram(&trial);
+        let issues = geometry_issues_for(diagram, &trial, Some(&request.id), None, &options);
         if !issues.is_empty() {
             return Err(format_geometry_issues(&issues));
         }
@@ -1352,15 +1554,22 @@ fn add_relationship_on(
         waypoints,
         color: checked_color(request.color)?,
         line_weight: checked_line_weight(request.line_weight)?,
+        locked: false,
+        source_side: checked_side("sourceSide", request.source_side)?,
+        target_side: checked_side("targetSide", request.target_side)?,
         props: request.props.unwrap_or_default(),
     });
     let auto_route = relationship.waypoints.is_empty();
+    let lock = request.locked.unwrap_or(false);
+    if lock && auto_route && deferred {
+        return Err(lock_needs_waypoints(&id));
+    }
     let mut trial = diagram.clone();
     trial.relationships.push(relationship);
     if !deferred {
         check_semantics(&trial)?;
     }
-    let options = LayoutOptions::default();
+    let options = LayoutOptions::for_diagram(diagram);
     // Relationships without waypoints are routed by FlexUML before the check,
     // so the guardrail judges the routed path. Batches route at the end instead.
     if auto_route && !deferred {
@@ -1370,10 +1579,22 @@ fn add_relationship_on(
             }
         }
     }
+    if lock {
+        if trial
+            .relationships
+            .iter()
+            .any(|rel| rel.id == id && rel.waypoints.is_empty())
+        {
+            return Err(lock_needs_waypoints(&id));
+        }
+        if let Some(rel) = trial.relationships.iter_mut().find(|rel| rel.id == id) {
+            rel.locked = true;
+        }
+    }
     let issues = if deferred {
         Vec::new()
     } else {
-        geometry_issues_for(&trial, None, Some(&id), &options)
+        geometry_issues_for(diagram, &trial, None, Some(&id), &options)
     };
     if !issues.is_empty() && !request.r#override.unwrap_or(false) {
         return Err(format_geometry_issues(&issues));
@@ -1397,6 +1618,24 @@ fn update_relationship_on(
     let spec = find_relationship(current.kind.as_str())
         .ok_or_else(|| format!("unknown relationship kind `{}`", current.kind))?;
     let mut next = current.clone();
+    let override_flag = request.r#override.unwrap_or(false);
+    let changes_route = request.from.is_some()
+        || request.to.is_some()
+        || request.waypoints.is_some()
+        || request.source_side.is_some()
+        || request.target_side.is_some();
+    if current.locked && changes_route && !override_flag {
+        return Err(format!(
+            "relationship `{}` is locked. Pass override:true to change its endpoints, waypoints or sides (or unlock it first)",
+            request.id
+        ));
+    }
+    if request.source_side.is_some() {
+        next.source_side = checked_side("sourceSide", request.source_side.clone())?;
+    }
+    if request.target_side.is_some() {
+        next.target_side = checked_side("targetSide", request.target_side.clone())?;
+    }
     if let Some(label) = request.label {
         next.label = non_empty(Some(label));
     }
@@ -1444,10 +1683,41 @@ fn update_relationship_on(
     if let Some(waypoints) = request.waypoints {
         next.waypoints = waypoints.into_iter().map(point_input_to_point).collect();
     }
+    let sides_changed =
+        next.source_side != current.source_side || next.target_side != current.target_side;
     let mut trial = diagram.clone();
     trial.relationships[index] = next;
     if !deferred {
         check_semantics(&trial)?;
+    }
+    // A new side without explicit waypoints is routed again with it. Locking
+    // an unrouted relationship routes it first (the lock keeps that route).
+    let lock = request.locked;
+    let unlocking = lock == Some(false);
+    let wants_lock = lock == Some(true);
+    if unlocking {
+        trial.relationships[index].locked = false;
+    }
+    let was_unrouted = trial.relationships[index].waypoints.is_empty();
+    if (sides_changed && !waypoints_changed && !trial.relationships[index].locked)
+        || (wants_lock && was_unrouted)
+    {
+        if wants_lock && was_unrouted && deferred {
+            return Err(lock_needs_waypoints(&request.id));
+        }
+        if !deferred {
+            let options = LayoutOptions::for_diagram(&trial);
+            trial.relationships[index].locked = false;
+            if let Some(points) = route_relationship(&trial, &request.id, None, &options) {
+                trial.relationships[index].waypoints = points;
+            }
+        }
+    }
+    if wants_lock {
+        if trial.relationships[index].waypoints.is_empty() {
+            return Err(lock_needs_waypoints(&request.id));
+        }
+        trial.relationships[index].locked = true;
     }
     let routed_explicitly = !trial.relationships[index].waypoints.is_empty()
         || trial.relationships[index].from == trial.relationships[index].to;
@@ -1456,14 +1726,20 @@ fn update_relationship_on(
         && !deferred
         && !request.r#override.unwrap_or(false)
     {
-        let options = LayoutOptions::default();
-        let issues = geometry_issues_for(&trial, None, Some(&request.id), &options);
+        let options = LayoutOptions::for_diagram(&trial);
+        let issues = geometry_issues_for(diagram, &trial, None, Some(&request.id), &options);
         if !issues.is_empty() {
             return Err(format_geometry_issues(&issues));
         }
     }
     *diagram = trial;
     Ok(request.id)
+}
+
+fn lock_needs_waypoints(id: &str) -> String {
+    format!(
+        "relationship `{id}` has no route to lock: add or update it without `locked`, let FlexUML route it (or give waypoints), then lock it"
+    )
 }
 
 /// Removes a relationship from `diagram` and returns its id.
@@ -1519,7 +1795,8 @@ fn apply_batch_operation(
                 || request.y.is_some()
                 || request.width.is_some()
                 || request.height.is_some()
-                || request.parent.is_some();
+                || request.parent.is_some()
+                || request.fit_to_content.is_some();
             let target = request.id.clone();
             let size_before = diagram.element(&target).map(|el| (el.width, el.height));
             let id = update_element_on(diagram, request, deferred)?;
@@ -1553,7 +1830,16 @@ fn apply_batch_operation(
                 .waypoints
                 .as_ref()
                 .is_some_and(|points| !points.is_empty());
+            let sides_before = diagram
+                .relationship(&request.id)
+                .map(|rel| (rel.source_side, rel.target_side));
             let id = update_relationship_on(diagram, request, deferred)?;
+            let sides_after = diagram
+                .relationship(&id)
+                .map(|rel| (rel.source_side, rel.target_side));
+            if sides_before != sides_after {
+                outcome.sides_changed.push(id.clone());
+            }
             if pinned {
                 outcome.relationships_pinned.push(id.clone());
             }
@@ -1589,6 +1875,9 @@ struct BatchOutcome {
     elements_moved: Vec<String>,
     /// Relationships given explicit waypoints by the batch; never re-routed.
     relationships_pinned: Vec<String>,
+    /// Relationships whose source or target side the batch changed. They are
+    /// routed once after the batch unless they are pinned or locked.
+    sides_changed: Vec<String>,
     elements_removed: Vec<String>,
     relationships_added: Vec<String>,
     relationships_updated: Vec<String>,
@@ -1625,10 +1914,27 @@ impl BatchOutcome {
     }
 }
 
+/// Runs CPU-heavy work off the async executor so other MCP requests and the
+/// window keep running.
+pub(super) async fn blocking<T, F>(work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("background task failed: {error}"))
+}
+
 /// Re-routes, once, the relationships attached to elements the batch moved or
 /// resized (also under `override`, which only waives guardrail rejections).
 /// Relationships the batch gave explicit waypoints keep them.
-fn reroute_moved(diagram: &mut Diagram, outcome: &BatchOutcome, options: &LayoutOptions) {
+fn reroute_moved(
+    original: &Diagram,
+    diagram: &mut Diagram,
+    outcome: &BatchOutcome,
+    options: &LayoutOptions,
+) {
     if outcome.elements_moved.is_empty() {
         return;
     }
@@ -1638,12 +1944,28 @@ fn reroute_moved(diagram: &mut Diagram, outcome: &BatchOutcome, options: &Layout
         .filter_map(|id| diagram.relationship(id))
         .map(|rel| (rel.id.clone(), rel.waypoints.clone()))
         .collect();
-    reroute_attached(diagram, &outcome.elements_moved, options);
+    reroute_after_move(original, diagram, &outcome.elements_moved, options);
     for (id, waypoints) in pinned {
         if let Some(rel) = diagram.relationships.iter_mut().find(|rel| rel.id == id) {
             rel.waypoints = waypoints;
         }
     }
+}
+
+/// Routes, once, the relationships whose sides the batch changed, as the
+/// single update does. Pinned relationships keep their explicit waypoints and
+/// locked ones are never re-routed (`reroute_relationships` skips them).
+fn reroute_side_changed(diagram: &mut Diagram, outcome: &BatchOutcome, options: &LayoutOptions) {
+    let ids: Vec<String> = outcome
+        .sides_changed
+        .iter()
+        .filter(|id| !outcome.relationships_pinned.contains(id))
+        .cloned()
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    reroute_relationships(diagram, &ids, options);
 }
 
 /// A batch applied to a copy of the diagram, ready to be committed or only
@@ -1662,7 +1984,11 @@ impl BatchPlan {
     /// `applied`, `createdIds`, `updatedIds` and `removedIds` fields of the
     /// batch result, plus the validation report of the resulting diagram.
     pub(super) fn result_parts(&self) -> (serde_json::Map<String, Value>, ValidationReportDto) {
-        let report = validation_report_from(&self.diagram, &LayoutOptions::default(), &self.issues);
+        let report = validation_report_from(
+            &self.diagram,
+            &LayoutOptions::for_diagram(&self.diagram),
+            &self.issues,
+        );
         let mut fields = serde_json::Map::new();
         fields.insert(
             "applied".to_owned(),
@@ -1721,7 +2047,13 @@ pub(super) fn plan_batch(
         return Err("operations must contain at least one entry".to_owned());
     }
     let operation_count = operations.len();
+    let original = diagram.clone();
     let mut outcome = BatchOutcome::default();
+    // Issues the document already had: a batch is judged only on what it adds.
+    let baseline = issue_keys(&check_layout(
+        &diagram,
+        &LayoutOptions::for_diagram(&diagram),
+    ));
     for (index, operation) in operations.into_iter().enumerate() {
         let label = operation.op.trim().to_owned();
         apply_batch_operation(&mut diagram, operation, batch_override, true, &mut outcome)
@@ -1730,7 +2062,7 @@ pub(super) fn plan_batch(
             })?;
     }
     check_semantics(&diagram).map_err(|error| format!("batch not applied; {error}"))?;
-    let options = LayoutOptions::default();
+    let options = LayoutOptions::for_diagram(&diagram);
     let touched_elements = outcome.touched_elements();
     let touched_relationships = outcome.touched_relationships();
     // Placement, sizing and routing are FlexUML's job: place the new elements
@@ -1750,24 +2082,35 @@ pub(super) fn plan_batch(
         })
         .cloned()
         .collect();
+    reattach_locked_routes(&original, &mut diagram);
     reroute_relationships(&mut diagram, &remaining_routes, &options);
-    reroute_moved(&mut diagram, &outcome, &options);
+    reroute_moved(&original, &mut diagram, &outcome, &options);
+    reroute_side_changed(&mut diagram, &outcome, &options);
     let mut issues = check_layout(&diagram, &options);
     let scope = BatchScope::of(&outcome);
-    let mut relevant =
-        place_and_route(&issues, &touched_elements, &touched_relationships, &options);
+    let introduced = |list: Vec<LayoutIssue>| -> Vec<LayoutIssue> {
+        list.into_iter()
+            .filter(|issue| !baseline.contains(&issue_key(issue)))
+            .collect()
+    };
+    let mut relevant = introduced(place_and_route(
+        &issues,
+        &touched_elements,
+        &touched_relationships,
+        &options,
+    ));
     if !relevant.is_empty() && !batch_override {
         // Automatic routing is FlexUML's job: re-run the auto-layout (locked
         // elements stay put). Only issues on explicit geometry can still fail
         // the batch; the rest is reported as a warning.
         let (laid_out, _, _) = run_auto_layout(&diagram, LayoutDirection::LeftToRight, &options);
         let laid_out_issues = check_layout(&laid_out, &options);
-        let laid_out_relevant = place_and_route(
+        let laid_out_relevant = introduced(place_and_route(
             &laid_out_issues,
             &touched_elements,
             &touched_relationships,
             &options,
-        );
+        ));
         let explicit = |list: &[LayoutIssue]| -> Vec<LayoutIssue> {
             list.iter()
                 .filter(|issue| !scope.defers(issue))
@@ -1853,7 +2196,7 @@ impl FlexUmlServer {
 #[tool_router]
 impl FlexUmlServer {
     #[tool(
-        description = "Return the FlexUML catalog: 21 diagram kinds with allowed element and relationship kinds",
+        description = "Return the FlexUML catalog: 22 diagram kinds with allowed element and relationship kinds",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_catalog(&self) -> CallToolResult {
@@ -2186,6 +2529,19 @@ impl FlexUmlServer {
     }
 
     #[tool(
+        description = "Re-route the relationships without moving any element: every arrow is routed again around the current element positions (optionally only the relationships in `ids`). Locked routes are kept. Use it after moving elements by hand or when arrows overlap or hug elements, instead of layout_diagram, which also moves elements. Recorded in the undo history and mirrored in the live editor",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn route_diagram(&self, Parameters(request): Parameters<RouteRequest>) -> CallToolResult {
+        into_result(self.route_diagram_impl(request).await)
+    }
+
+    #[tool(
         description = "Assign the colors of a named palette (see get_catalog `palettes`) to the top-level containers (or, without containers, the top-level elements) in document order. Contained elements and relationships inherit the color at render time (element from its container, relationship from its source). Colors already set are kept unless overwrite is true",
         annotations(
             read_only_hint = false,
@@ -2202,7 +2558,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Update the document metadata without re-sending the diagram: title, subtitle, project, author, organization, version, status, date (title block), the export switches frame/showTitle/titleBlock, and the Markdown description body. Partial: only the fields you pass change; an empty string clears a text field. Recorded in the undo history and mirrored in the live editor",
+        description = "Update the document metadata without re-sending the diagram: title, subtitle, project, author, organization, version, status, date (title block), the export switches frame/showTitle/titleBlock, the document layout spacing nodeSpacing/nodeClearance/edgeClearance (stored in the file, changing it re-routes every relationship, resetSpacing clears it), and the Markdown description body. Partial: only the fields you pass change. An empty string clears a text field. Recorded in the undo history and mirrored in the live editor",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2282,6 +2638,13 @@ impl FlexUmlServer {
             title_block: request.title_block,
         }
         .apply(&mut diagram.meta);
+        LayoutPatch {
+            reset: false,
+            node_spacing: request.node_spacing,
+            node_clearance: request.node_clearance,
+            edge_clearance: request.edge_clearance,
+        }
+        .apply(&mut diagram)?;
         check_semantics(&diagram)?;
         let markdown = self
             .manager
@@ -2611,11 +2974,10 @@ impl FlexUmlServer {
         let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
         let edit = EditContext::new("apply_batch", &document, sync, include);
-        let plan = plan_batch(
-            document.domain()?,
-            request.operations,
-            request.r#override.unwrap_or(false),
-        )?;
+        let base = document.domain()?;
+        let operations = request.operations;
+        let batch_override = request.r#override.unwrap_or(false);
+        let plan = blocking(move || plan_batch(base, operations, batch_override)).await??;
         document.diagram = DiagramDto::from(&plan.diagram);
         let (extra, report) = plan.result_parts();
         self.commit_and_reply(edit, &mut document, Some(report), extra)
@@ -2631,8 +2993,9 @@ impl FlexUmlServer {
         let diagram = document.domain()?;
         let options = request
             .options
-            .map(|options| options.resolve())
-            .unwrap_or_default();
+            .map(|options| options.resolve(&diagram))
+            .transpose()?
+            .unwrap_or_else(|| LayoutOptions::for_diagram(&diagram));
         let report: ValidationReportDto = validation_report(&diagram, &options);
         Ok(validation_value(&report))
     }
@@ -2644,18 +3007,22 @@ impl FlexUmlServer {
             Some(value) => LayoutDirection::from_id(value)
                 .ok_or_else(|| format!("unknown layout direction `{value}`"))?,
         };
-        let options = request
-            .options
-            .map(|options| options.resolve())
-            .unwrap_or_default();
         let provided = parse_diagram(&request.diagram)?;
         let sync = effective_sync(request.sync, provided.is_some());
         let include = request.include_document.unwrap_or(false);
         let mut document = self.manager.load_document(provided).await?;
         let edit = EditContext::new("layout_diagram", &document, sync, include);
         let diagram = document.domain()?;
+        let options = request
+            .options
+            .map(|options| options.resolve(&diagram))
+            .transpose()?
+            .unwrap_or_else(|| LayoutOptions::for_diagram(&diagram));
         check_semantics(&diagram)?;
-        let (laid_out, report, changed) = run_auto_layout(&diagram, direction, &options);
+        let (laid_out, report, changed) = {
+            let diagram = diagram.clone();
+            blocking(move || run_auto_layout(&diagram, direction, &options)).await?
+        };
         document.diagram = DiagramDto::from(&laid_out);
         let mut extra = serde_json::Map::new();
         extra.insert(
@@ -2675,6 +3042,51 @@ impl FlexUmlServer {
                 serde_json::to_value(report).map_err(|error| error.to_string())?,
             );
         }
+        self.commit_and_reply(edit, &mut document, None, extra)
+            .await
+    }
+
+    async fn route_diagram_impl(&self, request: RouteRequest) -> Result<Value, String> {
+        let _edit = self.manager.lock_edit().await;
+        let provided = parse_diagram(&request.diagram)?;
+        let sync = effective_sync(request.sync, provided.is_some());
+        let include = request.include_document.unwrap_or(false);
+        let mut document = self.manager.load_document(provided).await?;
+        let edit = EditContext::new("route_diagram", &document, sync, include);
+        let mut diagram = document.domain()?;
+        let ids: Vec<String> = match request.ids {
+            Some(ids) => {
+                for id in &ids {
+                    if !diagram.relationships.iter().any(|rel| rel.id == *id) {
+                        return Err(format!("relationship `{id}` does not exist"));
+                    }
+                }
+                ids
+            }
+            None => diagram.relationships.iter().map(|r| r.id.clone()).collect(),
+        };
+        let kept = ids
+            .iter()
+            .filter(|id| {
+                diagram
+                    .relationships
+                    .iter()
+                    .any(|r| &r.id == *id && r.locked)
+            })
+            .count();
+        let options = LayoutOptions::for_diagram(&diagram);
+        let diagram = {
+            let ids = ids.clone();
+            blocking(move || {
+                reroute_relationships(&mut diagram, &ids, &options);
+                diagram
+            })
+            .await?
+        };
+        document.diagram = DiagramDto::from(&diagram);
+        let mut extra = serde_json::Map::new();
+        extra.insert("requested".to_owned(), Value::from(ids.len()));
+        extra.insert("lockedKept".to_owned(), Value::from(kept));
         self.commit_and_reply(edit, &mut document, None, extra)
             .await
     }
@@ -2706,6 +3118,19 @@ impl FlexUmlServer {
             title_block: request.title_block,
         }
         .apply(&mut diagram.meta);
+        let spacing_changed = LayoutPatch {
+            reset: request.reset_spacing.unwrap_or(false),
+            node_spacing: request.node_spacing,
+            node_clearance: request.node_clearance,
+            edge_clearance: request.edge_clearance,
+        }
+        .apply(&mut diagram)?;
+        if spacing_changed {
+            // New margins invalidate the old routes: route everything again.
+            let ids: Vec<String> = diagram.relationships.iter().map(|r| r.id.clone()).collect();
+            let options = LayoutOptions::for_diagram(&diagram);
+            reroute_relationships(&mut diagram, &ids, &options);
+        }
         document.diagram = DiagramDto::from(&diagram);
         self.commit_and_reply(edit, &mut document, None, serde_json::Map::new())
             .await
@@ -2753,9 +3178,13 @@ impl FlexUmlServer {
         );
         let service = self.manager.service();
         let bytes = match format {
-            ExportFormat::Png | ExportFormat::Svg => service
-                .export_bytes_with(&diagram, format, &options)
-                .map_err(|error| error.to_string())?,
+            ExportFormat::Png | ExportFormat::Svg => {
+                let (service, diagram, options) =
+                    (service.clone(), diagram.clone(), options.clone());
+                blocking(move || service.export_bytes_with(&diagram, format, &options))
+                    .await?
+                    .map_err(|error| error.to_string())?
+            }
             ExportFormat::Mermaid | ExportFormat::PlantUml => service
                 .export(&diagram, format)
                 .map_err(|error| error.to_string())?
@@ -2806,7 +3235,7 @@ impl FlexUmlServer {
         Ok(Value::Object(value))
     }
 
-    fn resource_list(&self) -> Vec<Resource> {
+    fn resource_list() -> Vec<Resource> {
         let mut resources = vec![
             Resource::new("flexuml://guide", "guide")
                 .with_title("FlexUML MCP guide")
@@ -2818,7 +3247,7 @@ impl FlexUmlServer {
                 .with_mime_type("text/markdown"),
             Resource::new("flexuml://uml-support", "uml-support")
                 .with_title("Supported diagram kinds")
-                .with_description("All 21 diagram kinds with allowed elements and relationships.")
+                .with_description("All 22 diagram kinds with allowed elements and relationships.")
                 .with_mime_type("text/markdown"),
             Resource::new("flexuml://document", "document")
                 .with_title("Current document")
@@ -2839,9 +3268,9 @@ impl FlexUmlServer {
         resources
     }
 
-    fn support_markdown(&self) -> String {
+    fn support_markdown() -> String {
         let mut out = String::from("# FlexUML supported diagram kinds\n\n");
-        out.push_str("FlexUML supports 21 diagram kinds: 14 UML 2.5 diagrams plus C4, DAG, DFD and Generic Graph.\n\n");
+        out.push_str("FlexUML supports 22 diagram kinds: 14 UML 2.5 diagrams plus C4, DAG, DFD, Generic Graph and AI architecture.\n\n");
         for spec in DIAGRAM_SPECS {
             out.push_str(&format!(
                 "## {} (`{}`)\n\n{}\n\n- Default relationship: `{}`\n- Elements: {}\n- Relationships: {}\n\n",
@@ -2903,7 +3332,7 @@ impl ServerHandler for FlexUmlServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, rmcp::ErrorData> {
-        Ok(ListResourcesResult::with_all_items(self.resource_list()))
+        Ok(ListResourcesResult::with_all_items(Self::resource_list()))
     }
 
     async fn list_resource_templates(
@@ -2914,7 +3343,7 @@ impl ServerHandler for FlexUmlServer {
         Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new("flexuml://examples/{kind}", "example")
                 .with_title("FlexUML example by kind")
-                .with_description("Complete example diagram for one of the 21 diagram kinds.")
+                .with_description("Complete example diagram for one of the 22 diagram kinds.")
                 .with_mime_type("text/markdown"),
         ]))
     }
@@ -2928,7 +3357,7 @@ impl ServerHandler for FlexUmlServer {
         let text = match uri.as_str() {
             "flexuml://guide" => Ok(GUIDE.to_owned()),
             "flexuml://markdown-format" => Ok(MARKDOWN_FORMAT.to_owned()),
-            "flexuml://uml-support" => Ok(self.support_markdown()),
+            "flexuml://uml-support" => Ok(Self::support_markdown()),
             "flexuml://document" => self.current_markdown().await,
             other => {
                 if let Some(kind_id) = other.strip_prefix("flexuml://examples/") {

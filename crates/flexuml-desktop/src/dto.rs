@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use flexuml_domain::{
     find_element, find_relationship, Diagram, DiagramKind, DiagramMeta, Element, LayoutIssue,
-    LayoutOptions, Point, Relationship, DIAGRAM_SPECS,
+    LayoutOptions, Point, Relationship, Side, DIAGRAM_SPECS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,14 @@ pub struct RelationshipDto {
     /// `thin`, `normal` or `bold`; absent means automatic (thin inside one container).
     #[serde(default)]
     pub line_weight: Option<String>,
+    /// A locked route is never re-routed automatically.
+    #[serde(default)]
+    pub locked: bool,
+    /// `top`, `right`, `bottom` or `left`. Absent means automatic.
+    #[serde(default)]
+    pub source_side: Option<String>,
+    #[serde(default)]
+    pub target_side: Option<String>,
     #[serde(default)]
     pub props: BTreeMap<String, String>,
 }
@@ -87,10 +95,51 @@ pub struct DiagramDto {
     pub description: String,
     #[serde(default)]
     pub meta: MetaDto,
+    /// Layout spacing stored in the document. Absent means the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutMarginsDto>,
     #[serde(default)]
     pub elements: Vec<ElementDto>,
     #[serde(default)]
     pub relationships: Vec<RelationshipDto>,
+}
+
+/// Per-document layout spacing (`nodeNode`, `nodeEdge`, `edgeEdge`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutMarginsDto {
+    pub node_node: f64,
+    pub node_edge: f64,
+    pub edge_edge: f64,
+}
+
+impl From<flexuml_domain::LayoutMargins> for LayoutMarginsDto {
+    fn from(margins: flexuml_domain::LayoutMargins) -> Self {
+        Self {
+            node_node: margins.node_node,
+            node_edge: margins.node_edge,
+            edge_edge: margins.edge_edge,
+        }
+    }
+}
+
+impl From<LayoutMarginsDto> for flexuml_domain::LayoutMargins {
+    fn from(margins: LayoutMarginsDto) -> Self {
+        Self {
+            node_node: flexuml_domain::clamp_margin(
+                margins.node_node,
+                flexuml_domain::layout::DEFAULT_NODE_NODE,
+            ),
+            node_edge: flexuml_domain::clamp_margin(
+                margins.node_edge,
+                flexuml_domain::layout::DEFAULT_NODE_EDGE,
+            ),
+            edge_edge: flexuml_domain::clamp_margin(
+                margins.edge_edge,
+                flexuml_domain::layout::DEFAULT_EDGE_EDGE,
+            ),
+        }
+    }
 }
 
 /// Front matter metadata and export decoration switches.
@@ -159,6 +208,10 @@ impl DiagramDto {
             kind,
             description: self.description,
             meta: self.meta.into(),
+            layout: self
+                .layout
+                .map(flexuml_domain::LayoutMargins::from)
+                .and_then(flexuml_domain::LayoutMargins::normalized),
             elements: self
                 .elements
                 .into_iter()
@@ -196,6 +249,17 @@ impl DiagramDto {
                             },
                         )?),
                     };
+                    let side = |text: &Option<String>, field: &str| match text.as_deref() {
+                        None | Some("") => Ok(None),
+                        Some(text) => Side::parse(text).map(Some).ok_or_else(|| {
+                            format!(
+                                "unknown {field} `{text}` on relationship `{}` (use top, right, bottom or left)",
+                                relationship.id
+                            )
+                        }),
+                    };
+                    let source_side = side(&relationship.source_side, "sourceSide")?;
+                    let target_side = side(&relationship.target_side, "targetSide")?;
                     Ok(Relationship {
                     id: relationship.id,
                     kind: relationship.kind.as_str().into(),
@@ -213,6 +277,9 @@ impl DiagramDto {
                         .collect(),
                     color: relationship.color,
                     line_weight,
+                    locked: relationship.locked,
+                    source_side,
+                    target_side,
                     props: relationship.props,
                     })
                 })
@@ -229,6 +296,7 @@ impl From<&Diagram> for DiagramDto {
             kind: diagram.kind.id().to_owned(),
             description: diagram.description.clone(),
             meta: diagram.meta.clone().into(),
+            layout: diagram.layout.map(Into::into),
             elements: diagram
                 .elements
                 .iter()
@@ -274,6 +342,9 @@ impl From<&Diagram> for DiagramDto {
                         .collect(),
                     color: relationship.color.clone(),
                     line_weight: relationship.line_weight.map(|w| w.as_str().to_owned()),
+                    locked: relationship.locked,
+                    source_side: relationship.source_side.map(|s| s.as_str().to_owned()),
+                    target_side: relationship.target_side.map(|s| s.as_str().to_owned()),
                     props: relationship.props.clone(),
                 })
                 .collect(),
@@ -418,13 +489,13 @@ pub struct LayoutOptionsDto {
 }
 
 fn default_node_node() -> f64 {
-    24.0
+    flexuml_domain::layout::DEFAULT_NODE_NODE
 }
 fn default_node_edge() -> f64 {
-    16.0
+    flexuml_domain::layout::DEFAULT_NODE_EDGE
 }
 fn default_edge_edge() -> f64 {
-    12.0
+    flexuml_domain::layout::DEFAULT_EDGE_EDGE
 }
 fn default_true() -> bool {
     true
@@ -516,6 +587,9 @@ pub struct SavedDocumentDto {
 pub struct ValidationReportDto {
     pub semantic_valid: bool,
     pub errors: Vec<String>,
+    /// Non-blocking design advice (see `Diagram::warnings`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub design_warnings: Vec<String>,
     pub warnings: Vec<LayoutIssueDto>,
     pub layout_issues: Vec<LayoutIssueDto>,
     pub isolated: Vec<String>,

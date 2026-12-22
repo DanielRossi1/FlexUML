@@ -2,7 +2,7 @@
 //! document that returns compact rows, so an agent does not have to read the
 //! whole document to find ids.
 
-use flexuml_domain::{Diagram, Element, Relationship};
+use flexuml_domain::{relationship_points, Diagram, Element, Relationship};
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -27,6 +27,10 @@ pub struct ListElementsRequest {
     pub stereotype: Option<String>,
     #[schemars(description = "Most rows to return (default 200, maximum 1000)")]
     pub limit: Option<usize>,
+    #[schemars(
+        description = "Add geometry to each row: x, y, width, height and locked (default false keeps rows small)"
+    )]
+    pub geometry: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -44,6 +48,10 @@ pub struct ListRelationshipsRequest {
     pub to: Option<String>,
     #[schemars(description = "Most rows to return (default 200, maximum 1000)")]
     pub limit: Option<usize>,
+    #[schemars(
+        description = "Add geometry to each row: `points` (the full routed polyline, anchors included), locked, sourceSide and targetSide (default false keeps rows small)"
+    )]
+    pub geometry: Option<bool>,
 }
 
 fn contains_ci(haystack: &str, needle: &str) -> bool {
@@ -92,7 +100,7 @@ fn relationship_matches(rel: &Relationship, request: &ListRelationshipsRequest) 
         && request.to.as_deref().is_none_or(|to| rel.to == to.trim())
 }
 
-fn element_row(element: &Element) -> Value {
+fn element_row(element: &Element, geometry: bool) -> Value {
     let mut row = json!({
         "id": element.id,
         "kind": element.kind.as_str(),
@@ -104,10 +112,17 @@ fn element_row(element: &Element) -> Value {
     if let Some(stereotype) = &element.stereotype {
         row["stereotype"] = json!(stereotype);
     }
+    if geometry {
+        row["x"] = json!(element.x);
+        row["y"] = json!(element.y);
+        row["width"] = json!(element.width);
+        row["height"] = json!(element.height);
+        row["locked"] = json!(element.locked);
+    }
     row
 }
 
-fn relationship_row(rel: &Relationship) -> Value {
+fn relationship_row(diagram: &Diagram, rel: &Relationship, geometry: bool) -> Value {
     let mut row = json!({
         "id": rel.id,
         "kind": rel.kind.as_str(),
@@ -119,6 +134,22 @@ fn relationship_row(rel: &Relationship) -> Value {
     }
     if let Some(stereotype) = &rel.stereotype {
         row["stereotype"] = json!(stereotype);
+    }
+    if geometry {
+        row["locked"] = json!(rel.locked);
+        let points: Vec<Value> = relationship_points(diagram, rel)
+            .iter()
+            .map(|point| json!({"x": point.x, "y": point.y}))
+            .collect();
+        row["points"] = Value::Array(points);
+    } else if rel.locked {
+        row["locked"] = json!(true);
+    }
+    if let Some(side) = rel.source_side {
+        row["sourceSide"] = json!(side.as_str());
+    }
+    if let Some(side) = rel.target_side {
+        row["targetSide"] = json!(side.as_str());
     }
     row
 }
@@ -140,7 +171,7 @@ pub(super) fn list_elements(diagram: &Diagram, request: &ListElementsRequest) ->
         .elements
         .iter()
         .filter(|element| element_matches(element, request))
-        .map(element_row)
+        .map(|element| element_row(element, request.geometry.unwrap_or(false)))
         .collect();
     listing("elements", rows, limit_of(request.limit))
 }
@@ -150,7 +181,7 @@ pub(super) fn list_relationships(diagram: &Diagram, request: &ListRelationshipsR
         .relationships
         .iter()
         .filter(|rel| relationship_matches(rel, request))
-        .map(relationship_row)
+        .map(|rel| relationship_row(diagram, rel, request.geometry.unwrap_or(false)))
         .collect();
     listing("relationships", rows, limit_of(request.limit))
 }
