@@ -1,7 +1,7 @@
 // Loads js/main.js: a syntax or import error fails the check; the missing DOM
 // of a headless runtime (ReferenceError/TypeError at start-up) is expected.
 // Also checks the browser mock keeps the front matter metadata.
-// Run: gjs -m tests/main-loads.mjs
+// Run: gjs -m tests/main-loads.mjs (CI runs it with node)
 
 import { mockInvoke } from "../js/mock.js";
 import { livePathFor } from "../js/live-document.js";
@@ -10,7 +10,6 @@ import {
   canContain, innerWaypoints, containerChoices, containerAtPoint, parentAfterMove, innerArea, insideArea, freeSpot, dropOutcome, spotIn,
 } from "../js/arrange.js";
 import { relationshipPoints } from "../js/geometry.js";
-import Gio from "gi://Gio";
 
 let failed = 0;
 const say = (text) => (typeof print === "function" ? print(text) : console.log(text));
@@ -152,12 +151,17 @@ check("inner bends stay when nothing moved", innerWaypoints(held, bent, new Set(
 
 
 // Route ends on the drawn outlines: the same cases as the Rust tests.
-const casesPath = Gio.File.new_for_uri(import.meta.url).get_parent()
-  .resolve_relative_path("../../../flexuml-domain/src/layout/outline_cases.txt");
-const [, casesBytes] = casesPath.load_contents(null);
+const casesPath = import.meta.url.replace(/^file:\/\//, "").replace(/flexuml-desktop\/ui\/tests\/[^/]*$/, "flexuml-domain/src/layout/outline_cases.txt");
+let casesText;
+if (typeof process !== "undefined" && process.versions?.node) {
+  casesText = (await import("node:fs")).readFileSync(casesPath, "utf8");
+} else {
+  const { default: Gio } = await import("gi://Gio");
+  casesText = new TextDecoder().decode(Gio.File.new_for_path(casesPath).load_contents(null)[1]);
+}
 const outlineFailures = [];
 let outlineCount = 0;
-for (const line of new TextDecoder().decode(casesBytes).split("\n")) {
+for (const line of casesText.split("\n")) {
   if (!line.trim() || line.startsWith("#") || line.startsWith("bent ") || line.startsWith("inside ")) continue;
   const [, kind, shape, name, width, height, side, latText, endText] = line.trim().split(/\s+/);
   const lat = Number(latText);
@@ -177,7 +181,7 @@ check(`route ends meet the outline like Rust (${outlineCount} cases)`, outlineCo
 // Lines between a container and its content match Rust.
 const insideFailures = [];
 let insideCount = 0;
-for (const line of new TextDecoder().decode(casesBytes).split("\n")) {
+for (const line of casesText.split("\n")) {
   if (!line.startsWith("inside ")) continue;
   const [, kind, width, height, innerKind, x, y, w, h, waypoint, ...pairs] = line.trim().split(/\s+/);
   const point = (text) => {
@@ -198,7 +202,7 @@ check(`container lines match Rust (${insideCount} cases)`, insideCount > 0 && in
 // Ends whose leg passes beside the figure are bent like in Rust.
 const bentFailures = [];
 let bentCount = 0;
-for (const line of new TextDecoder().decode(casesBytes).split("\n")) {
+for (const line of casesText.split("\n")) {
   if (!line.startsWith("bent ")) continue;
   const [, kind, , name, width, height, side, latText, ...pairs] = line.trim().split(/\s+/);
   const lat = Number(latText);
