@@ -8,7 +8,8 @@ FlexUML follows **Hexagonal Architecture (Ports & Adapters)**: the domain and us
    │ Desktop GUI (Tauri + JS)       │               │ FlexMarkdownCodec              │
    │ Embedded MCP server (desktop)  │               │ FileDocumentStore              │
    │ CLI (flexuml-cli)              │               │ CompositeExporter              │
-   └───────────────┬────────────────┘               │ (Mermaid, PlantUML, SVG, PNG)  │
+   └───────────────┬────────────────┘               │ (Mermaid, PlantUML, SVG, PNG,  │
+                   │                                │ PDF)                           │
                    │ DiagramUseCases                └───────────────▲────────────────┘
                    │                                                │ driven ports:
    ┌───────────────▼────────────────────────────────────────────────┴────────────────┐
@@ -19,7 +20,7 @@ FlexUML follows **Hexagonal Architecture (Ports & Adapters)**: the domain and us
    ┌───────────────▼────────────────┐
    │ DOMAIN — flexuml-domain        │
    │ Diagram, Element, Relationship │
-   │ catalog (22 diagram kinds),    │
+   │ catalog (23 diagram kinds),    │
    │ validation, layout guardrails  │
    │ (zero dependencies)            │
    └────────────────────────────────┘
@@ -31,13 +32,13 @@ The dependency rule is strict: **compile-time arrows always point inward** (doma
 
 | Crate | Role | Dependencies | Contents |
 | --- | --- | --- | --- |
-| `flexuml-domain` | **Core** | none | `DiagramKind` (22 kinds), catalog (`ELEMENT_SPECS` 79 elements, `RELATIONSHIP_SPECS` 42 relationships, `DIAGRAM_SPECS`), `Diagram`/`Element`/`Relationship` model with builders, `validate()`, and `layout.rs` (layout guardrails, obstacle-aware orthogonal routing, deterministic `auto_layout`, `find_free_position`). |
-| `flexuml-application` | **Application** | `flexuml-domain` | Ports (`DiagramUseCases`, `MarkdownCodec`, `DocumentStore`, `DiagramExporter`), errors (`AppError`), `ExportFormat` (`Mermaid`, `PlantUml`, `Svg`, `Png`), `DiagramService`. |
-| `flexuml-markdown` | Driven adapter | `flexuml-application`, `flexuml-domain`, `serde`, `serde_yaml` | Canonical FlexUML Markdown codec (`FlexMarkdownCodec`), tolerant decoder, lossless round-trip of `locked`, `waypoints` and `props`. |
+| `flexuml-domain` | **Core** | none | `DiagramKind` (23 kinds), catalog (`ELEMENT_SPECS` 98 elements, `RELATIONSHIP_SPECS` 48 relationships, `DIAGRAM_SPECS`), `Diagram`/`Element`/`Relationship` model with builders, `validate()`, and `layout.rs` (layout guardrails, obstacle-aware orthogonal routing, deterministic `auto_layout`, `find_free_position`). `style.rs` reads the style keys in `props` (colours, shadow, radius, shape library, arrow heads) and their warnings. `neural.rs` holds the geometry of the neural architecture kinds (layers, tensors, tokens, neuron layers, operators, groups and the operator warning). `blocks.rs` is the block library (ready neural fragments, 108 blocks, and the check for own blocks). `images.rs` checks the embedded pictures (data URIs, accepted types, size limits, the `image` and `fit`/`opacity` props). `layout/neural.rs` lays out neural architectures: one main line, skips as brackets. `text/rich.rs` encodes math text (`_{...}`, `^{...}`, Greek and symbols) into runs that the renderers and the measuring code share. |
+| `flexuml-application` | **Application** | `flexuml-domain` | Ports (`DiagramUseCases`, `MarkdownCodec`, `DocumentStore`, `DiagramExporter`), errors (`AppError`), `ExportFormat` (`Mermaid`, `PlantUml`, `Svg`, `Png`, `Pdf`), `DiagramService`. |
+| `flexuml-markdown` | Driven adapter | `flexuml-application`, `flexuml-domain`, `serde`, `serde_yaml` | Canonical FlexUML Markdown codec (`FlexMarkdownCodec`), tolerant decoder, lossless round-trip of `locked`, `waypoints` and `props`, and of the embedded `images` block (only the pictures in use are written). |
 | `flexuml-storage` | Driven adapter | `flexuml-application` | `FileDocumentStore`: filesystem read/write (text and binary) and parent directory creation. |
-| `flexuml-export` | Driven adapter | `flexuml-application`, `flexuml-domain`, `resvg` | `CompositeExporter` with `mermaid.rs`, `plantuml.rs` and `svg.rs` modules (SVG and PNG rendering) for all 22 diagram kinds. |
+| `flexuml-export` | Driven adapter | `flexuml-application`, `flexuml-domain`, `resvg`, `krilla`, `krilla-svg` | `CompositeExporter` with `mermaid.rs`, `plantuml.rs`, `svg.rs` (SVG and PNG rendering) and `pdf.rs` (vector PDF with embedded fonts and selectable text, built with `krilla`) modules, for all 23 diagram kinds. `decor.rs` draws the frame and title block shared by SVG, PNG and PDF. |
 | `flexuml-import` | Driven adapter | `flexuml-application`, `flexuml-domain` | `MermaidImporter` with one parser per Mermaid family (`flowchart.rs`, `sequence.rs`, `class.rs`, `state.rs`, `c4.rs`), Markdown block extraction and container packing. See [mermaid-import.md](mermaid-import.md). |
-| `flexuml-samples` | Support library | `flexuml-domain` | The 22 rich example diagrams used by the GUI and CLI. |
+| `flexuml-samples` | Support library | `flexuml-domain` | The 23 rich example diagrams used by the GUI and CLI. |
 | `flexuml-cli` | **Driving adapter** + composition root | all core crates, `serde_json` | Commands `catalog`, `new`, `validate`, `check`, `check-all`, `layout`, `export`, `examples`. |
 | `flexuml-desktop` | Tauri **driving adapter** + composition root | core, `tauri`, `rmcp`, `axum`, `tokio`, `serde`, `serde_json` | Tauri commands (`commands.rs`), DTOs (`dto.rs`), the embedded MCP server (`mcp/`), window and static frontend (`ui/`). |
 
@@ -48,7 +49,7 @@ The dependency rule is strict: **compile-time arrows always point inward** (doma
 | Use cases | **Driving** | `DiagramUseCases` | `new_diagram`, `validate`, `encode_markdown`, `parse_markdown`, `open`, `save`, `export`, `export_bytes`, `save_export`, `save_export_with` | `DiagramService` |
 | Markdown codec | Driven | `MarkdownCodec` | `encode(&Diagram)`, `decode(&str)` | `FlexMarkdownCodec` (and the JS codec in the browser mock) |
 | Persistence | Driven | `DocumentStore` | `read(location)`, `write(location, contents)`, `write_bytes(location, bytes)` | `FileDocumentStore` (and `localStorage` in the mock) |
-| Export | Driven | `DiagramExporter` | `export(&Diagram, ExportFormat)`, `export_bytes(&Diagram, ExportFormat)` | `CompositeExporter` (Mermaid, PlantUML, SVG, PNG) |
+| Export | Driven | `DiagramExporter` | `export(&Diagram, ExportFormat)`, `export_bytes(&Diagram, ExportFormat)` | `CompositeExporter` (Mermaid, PlantUML, SVG, PNG, PDF) |
 | Import | Driven | `DiagramImporter` | `import(source, ImportFormat, default_title) -> ImportReport` | `MermaidImporter` (Mermaid sources and Markdown Mermaid blocks) |
 
 Design notes:
@@ -56,7 +57,7 @@ Design notes:
 - **`location` is opaque** to the application: it can be a path, a key, or a URL. Only the store knows what it means.
 - **`AppError`** is a stable vocabulary (`Validation`, `Codec`, `Storage`, `Export`, `InvalidInput`): adapters translate their technology-specific errors into these cases, and the presentation layer displays them as-is.
 - **Validation lives in the domain** (`Diagram::validate`); the application calls it before every encode, save, or export and after every decode.
-- The **export format** is an application type (`ExportFormat::Mermaid | PlantUml | Svg | Png`), not a magic string. Text formats use `export`/`save_export`. PNG is binary and uses `export_bytes`. `save_export_with` writes both kinds.
+- The **export format** is an application type (`ExportFormat::Mermaid | PlantUml | Svg | Png | Pdf`), not a magic string. Text formats use `export`/`save_export`. PNG and PDF are binary and use `export_bytes`. `save_export_with` writes both kinds.
 - **Layout** (guardrails, routing, free placement, label anchors, auto-layout) is pure domain code in `flexuml-domain/src/layout.rs` and runs **only in the domain**: there is no second implementation. The adapters call it directly: the CLI `layout`/`validate`/`check` commands, the Tauri layout commands and the MCP tools. The GUI draws routes from the stored waypoints (`js/geometry.js`, render geometry only) and asks the backend for everything else.
 
 ## Composition Root
@@ -96,7 +97,7 @@ The contract between frontend and core is a set of **camelCase** DTOs (defined i
 | `open_document(path)` | `DiagramUseCases::open` | Reads and decodes a `.md` file, returning `{path, markdown, diagram}`. |
 | `save_document(path, diagram)` | `DiagramUseCases::save` | Validates, encodes, and writes the file. |
 | `export_diagram(diagram, format)` | `DiagramUseCases::export` | Mermaid/PlantUML preview. |
-| `export_diagram_bytes(diagram, format)` | `DiagramUseCases::export_bytes` | Binary export (SVG/PNG) as base64 for the preview. |
+| `export_diagram_bytes(diagram, format)` | `DiagramUseCases::export_bytes` | Binary export (SVG/PNG/PDF) as base64 for the preview. |
 | `save_export_file(path, diagram, format)` | `DiagramUseCases::save_export_with` | Exports and saves to a file (text or binary). |
 | `layout_diagram(diagram, direction, options)` | domain `auto_layout` | Deterministic auto-layout (left-to-right or top-to-bottom) that respects locked elements. |
 | `analyze_layout(diagram, options)` | domain `check_layout`, `Diagram::validate`, `relationship_label_anchors` | Layout issues (with their blocking flag), model errors and label anchors in one call; the GUI runs it after a short debounce following each edit. |
@@ -113,8 +114,14 @@ The contract between frontend and core is a set of **camelCase** DTOs (defined i
 ### Frontend State and Rendering
 
 - `js/main.js`: application state (`S`), panel rendering, canvas interactions (selection, dragging, resizing, port or click-click connections, pan/zoom, keyboard nudging), dynamic inspector, two-way Markdown tab, export modal, unsaved changes confirmation, recent files, theme, snapshot undo/redo, and shortcuts.
-- `js/shapes.js`: pure SVG renderer. Shapes are drawn in world coordinates inside a `viewBox` that represents the viewport, with separate layers for background elements, relationships, nodes, relationship labels, and the selection overlay. It renders all 22 diagram kinds and the relationship waypoints.
-- `js/thumbs.js`: SVG thumbnails for the 22 diagram types on the welcome screen.
+- `js/shapes.js`: pure SVG renderer. Shapes are drawn in world coordinates inside a `viewBox` that represents the viewport, with separate layers for background elements, relationships, nodes, relationship labels, and the selection overlay. It renders all 23 diagram kinds and the relationship waypoints.
+- `js/thumbs.js`: SVG thumbnails for the 23 diagram types on the welcome screen.
+- `js/style.js`: reads the style keys of an element or relationship and turns them into SVG values (fill, stroke, shadow layers, radius, shape outlines). Pure functions, shared with the renderer.
+- `js/style-panel.js`: the Style section of the inspector, with the colour, shadow, radius, shape and arrow controls.
+- `js/blocks.js`: block validation, insertion with fresh ids, and the block file format (`flexuml-blocks`) for own blocks.
+- `js/block-palette.js`: the Library and My blocks sections of the palette, with the search box.
+- `js/images.js`: picture checks (type from the first bytes, size limits), reading picture files (large raster pictures are scaled down), and the pictures of a document.
+- `js/nn.js`: geometry and drawing of the neural architecture kinds (layers, tensor volumes and sheets, token rows, neuron capsules, operators and groups), used by `shapes.js`.
 - `js/icons.js`: inline SVG icon set.
 - `styles.css`: design system with CSS variables (light/dark theme).
 
@@ -126,6 +133,7 @@ The MCP server is a **driving adapter** that lives inside the desktop crate (`cr
 
 - `mod.rs`: `McpSettings` (`enabled`, `port`, `token`, persisted in `mcp.json` in the app config directory), `McpManager` (start, stop, restart on setting changes, status), and `LiveBridge` (request/response exchange with the frontend).
 - `ops.rs`: guardrail-aware helpers shared by the tools (automatic placement with `find_clear_position`, validation and layout reports, ID generation).
+- `mcp/pictures.rs`: shortens picture data in replies and restores the stored pictures when a document comes back.
 - `server.rs`: the rmcp handler with the 28 tools, 3 prompts and 5 resources (4 fixed plus the `flexuml://examples/{kind}` template), the built-in `GUIDE` and `MARKDOWN_FORMAT` texts, and the axum router with bearer authentication and Host/Origin checks.
 
 Read and write tools use the live document of the editor through the bridge: the server emits a `flexuml-mcp-request` event to the frontend and waits for `mcp_respond`. When no editor is attached, it falls back to its own cached copy of the last document. Mutating tools commit their changes through the same domain and codec as the GUI (`commit_document`), so the Markdown written by an agent is identical to the one written by the editor.
@@ -173,7 +181,7 @@ When leaving the document or opening another one, the GUI asks *Cancel / Don't s
 
 1. Add a variant to `ExportFormat` in `flexuml-application/src/ports.rs` (id, label, extension) and the matching branch in `DiagramExporter`/`CompositeExporter`.
 2. Extend the frontend: button/tab in the export modal and dialog filter in `bridge.js`. Binary formats (like PNG) go through `export_diagram_bytes` and `save_export_file`.
-3. Add tests in `flexuml-export` for all 22 diagram types, and expose the format through the MCP `export_diagram` tool.
+3. Add tests in `flexuml-export` for all 23 diagram types, and expose the format through the MCP `export_diagram` tool.
 
 ### Adding or Changing a Diagram Type, Element, or Relationship
 
@@ -202,9 +210,9 @@ When leaving the document or opening another one, the GUI asks *Cancel / Don't s
 | Domain | `flexuml-domain` | coherent catalog (unique specs, valid references), builders, validation rules, layout guardrails and auto-layout. |
 | Application | `flexuml-application` | use cases with **in-memory fakes** for codec, store, and exporter (no filesystem). |
 | Codec | `flexuml-markdown` | lossless round-trip, encoding stability, CRLF/BOM, hand-written YAML, diagnostic errors. |
-| Export | `flexuml-export` | Mermaid/PlantUML syntax for all 22 types, message ordering, fragments, transitions, timing. SVG output. |
+| Export | `flexuml-export` | Mermaid/PlantUML syntax for all 23 types, message ordering, fragments, transitions, timing. SVG, PNG and PDF output. |
 | Storage | `flexuml-storage` | file read/write and directory creation. |
-| Examples | `flexuml-samples` | all 22 examples are valid, have no layout issues after auto-layout, and cover representative elements/relationships. |
+| Examples | `flexuml-samples` | all 23 examples are valid, have no layout issues after auto-layout, and cover representative elements/relationships. |
 | MCP | `flexuml-desktop` (`mcp::tests`) | tool and resource registration, bearer authentication, and HTTP integration with the endpoint. |
-| End-to-end | CLI | `validate` and `export` on the 22 files in `examples/`. |
-| UI | headless Firefox + mock bridge | boot, rendering of all 22 examples, palette, drag/resize, connections, inspector, two-way Markdown, export, theme, shortcuts, recent files. |
+| End-to-end | CLI | `validate` and `export` on the 23 files in `examples/`. |
+| UI | headless Firefox + mock bridge | boot, rendering of all 23 examples, palette, drag/resize, connections, inspector, two-way Markdown, export, theme, shortcuts, recent files. |

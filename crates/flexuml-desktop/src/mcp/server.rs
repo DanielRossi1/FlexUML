@@ -43,6 +43,7 @@ use super::ops::{
     run_auto_layout, take_legacy_abstract, validation_report, validation_report_from,
     ElementFields, RelationshipFields,
 };
+use super::pictures;
 use super::prompts;
 use super::schema::sanitize_tool;
 use super::{LiveDocument, McpManager};
@@ -126,7 +127,7 @@ open in the editor live through the frontend bridge.
    `fitToContent: true` resizes a container around its children. Pass
    `geometry: true` to `list_elements` / `list_relationships` to read
    positions, sizes, locks and routed points.
-6. Use `export_diagram` to generate Mermaid, PlantUML, SVG or PNG output. Pass
+6. Use `export_diagram` to generate Mermaid, PlantUML, SVG, PNG or PDF output. Pass
    `path` to write a file: the reply is then compact (path, size, width/height);
    without `path` the content is inline and capped at 32 KB. Use
    `update_document` to change title, subtitle, project, author, version,
@@ -189,11 +190,11 @@ open in the editor live through the frontend bridge.
   placement, catalog sizes and automatic arrow routing.
 
 ## Diagram kinds
-The catalog supports 22 diagram kinds: 14 UML 2.5 diagrams (class, object,
+The catalog supports 23 diagram kinds: 14 UML 2.5 diagrams (class, object,
 component, composite, package, deployment, profile, usecase, activity, state,
 sequence, communication, interaction-overview, timing) plus C4 (C4Context,
-C4Container, C4Component, C4Code), DAG, DFD, Generic Graph and AI architecture
-(`ai-architecture`). Use
+C4Container, C4Component, C4Code), DAG, DFD, Generic Graph, AI architecture
+(`ai-architecture`) and neural architecture (`neural-architecture`). Use
 `get_catalog` for allowed element and relationship kinds per diagram, and read
 `flexuml://uml-support` for a compact reference.
 
@@ -210,7 +211,9 @@ C4Container, C4Component, C4Code), DAG, DFD, Generic Graph and AI architecture
   width/height the note is sized from the text (max width 280).
 - `props` carry adapter metadata such as sequence fragment `operator`, branch
   labels, guard conditions, C4 `technology`, activity `orientation`, styles
-  (`shape`, `style`, `color`) and message `activate`/`deactivate`.
+  (see Style keys below) and message `activate`/`deactivate`. `props` is a
+  string map: `add_element` and `add_relationship` take it, and `update_element`
+  or `update_relationship` replace the whole map, so send every key you keep.
 - Tool results are structured JSON. Errors are returned as tool errors with an
   explanation and a suggested fix.
 
@@ -224,7 +227,9 @@ C4Container, C4Component, C4Code), DAG, DFD, Generic Graph and AI architecture
 - Keep relationship labels short verbs (`creates`, `reads`, `notifies`).
 
 ## Export decorations
-- SVG/PNG exports draw a UML frame with its name tag (`cmp Name`), a centred
+- PDF is a vector file with embedded fonts and selectable text, for all
+  diagrams. Its page has the size of the drawing and one page.
+- SVG/PNG/PDF exports draw a UML frame with its name tag (`cmp Name`), a centred
   title and a title block. They follow the diagram front matter (`frame`,
   `showTitle`, `titleBlock`, `subtitle`, `project`, `author`, `organization`,
   `version`, `status`, `date`); `export_diagram` and `render_diagram` accept
@@ -276,7 +281,93 @@ C4Container, C4Component, C4Code), DAG, DFD, Generic Graph and AI architecture
   data; `ai_guards` checks or evaluates its target.
 - Vendors and products go in `props` (`provider`, `model`, `protocol`, `role`,
   `sensitivity`), never in the kind. Agents can hold tools and memory through
-  `parent`. Validation may return `designWarnings`; they never block.
+  `parent`. Validation may return `designWarnings`. They never block. They cover
+  invalid style keys, `shape` on a kind that cannot take it, and the design
+  rules of AI architecture and neural architecture diagrams.
+
+## Neural architecture diagrams (`neural-architecture`)
+- Use it for the model itself, as drawn in a paper. Use `ai-architecture` for
+  software that uses AI.
+- Layers: `nn_conv`, `nn_pool`, `nn_upsample`, `nn_linear`, `nn_attention`,
+  `nn_recurrent`, `nn_norm`, `nn_activation`, `nn_embedding`, `nn_module`. Put
+  the text under the name in `props`: `params` (for example `3×3, s=2`) and
+  `dims` (for example `64×112×112`). `text_orientation: vertical` turns a layer.
+- Data and tensors: `nn_data` (input or output), `nn_tensor` (feature map with
+  `look` set to `volume`, `sheets` or `flat`, and `count` for sheets, 2 to 8),
+  `nn_tokens` (token row with `cells` as a comma list, or `count`, and
+  `orientation`), `nn_neurons` (a fully connected layer with `count` shown and
+  `units` as the real size).
+- Operators: `nn_op` is a circle. Its symbol comes from `op`: `add` (default),
+  `subtract`, `multiply`, `concat`, `dot`, `mean`, `sample`, `wave`, `split`,
+  `hadamard`, `sigmoid`, `softmax`, `max` or any text of up to 3 characters.
+  `nn_loss` is a hexagon with `\mathcal{L}` by default.
+- `nn_matrix` is an attention map with `rows`, `cols` (1 to 24) and `pattern`
+  (`none`, `causal`, `diagonal`, `banded`, `random`, `full`).
+- `state` (`frozen` or `trainable`) marks a layer, group, tensor or token row.
+  `params` may hold up to 4 lines separated by ` | `. The `stereotype` of a
+  layer names your own category above the name.
+- Skips of a repeated or standalone block start and end inside it. Start them
+  from an `nn_op` with `op: split` at the block input.
+- Repeated blocks: `nn_group` is a background container. Put layers inside it
+  with `parent`, and set `repeat` (for example `6`) to draw `×6`.
+- Relationships: `nn_flow` (data flow, the default), `nn_skip` (skip or
+  residual, dashed), `nn_condition` (conditioning), `nn_dense` (drawn between
+  two `nn_neurons` as all-to-all lines), `nn_shared` (shared weights, dotted),
+  `nn_gradient` (gradient, dashed, and `stop: true` in `props` adds a stop bar).
+- `shape` applies to the layer kinds, `nn_data` and `nn_loss`. Layer names are
+  short: put the detail in `params` and `dims`.
+- Design warning: an `op` of `add` whose direct inputs have numeric `dims` that
+  are neither equal nor broadcastable is reported in `designWarnings`.
+
+Example: a residual block. Add the input, the convolution and the operator
+with `add_element`, then connect them with `add_relationship`. Use
+`nn_skip` from the input to the operator for the skip path.
+
+## Style keys
+- Set style keys in `props` of an element or a relationship. Values are
+  strings. They work on all 23 diagram kinds.
+- Elements: `fill` (hex or `none`), `fill_opacity` (0 to 1), `stroke` (hex or
+  `none`), `stroke_width` (0 to 12), `stroke_style` (`solid`, `dashed`,
+  `dotted`), `shadow` (`none`, `soft`, `strong`), `radius` (0 to 80, for boxes
+  with corners), `text_color` (hex), `shape` (shapeable kinds only),
+  `depth`, `taper` and `direction` (cuboid and trapezoid).
+- Shapes: `box`, `rounded`, `pill`, `ellipse`, `circle`, `diamond`, `hexagon`,
+  `parallelogram`, `trapezoid`, `cylinder`, `octagon`, `cuboid`, `polygon`
+  (with `points`, 3 to 24 pairs `x,y` from 0 to 1 of the box). Shapeable
+  kinds: `graph_node`, `dag_node`, `dag_input`, `dag_output`, `object_node`,
+  `action`, the `nn_` layer kinds, `nn_data` and `nn_loss`. UML notation
+  shapes stay fixed.
+- Relationships: `stroke_style`, `stroke_width` (0.5 to 8), `text_color`,
+  `arrow_start` and `arrow_end` (`none`, `open`, `filled`, `triangle`,
+  `diamond`, `diamond_filled`, `circle`, `bar`), `radius` (bend radius, 0 to 60,
+  default 9). `color` stays the accent colour.
+- `fill` replaces the body and `stroke` replaces the border. `color` keeps the
+  header tint and the border accent. Children do not inherit style keys.
+- `stroke_style` wins over the legacy `style: dashed`. An invalid value is
+  ignored when drawing and reported in `designWarnings`.
+
+## Pictures
+- Every diagram kind has the `image` element. To add a picture, put its data
+  URI (PNG, JPEG, WebP, GIF or SVG, base64, at most 4 MB) in `props.image`.
+  FlexUML stores it in the document and keeps its id in the prop. Paths and
+  URLs are never read.
+- Props: `fit` (`contain`, `cover`, `stretch`), `opacity` (0 to 1) and `alt`.
+  An `nn_tensor` with an `image` shows the picture on its front face.
+- Replies show picture data shortened, such as
+  `data:image/png;base64,... (123 KB)`. Send it back unchanged to keep the
+  stored picture.
+- The block library (groups of layers, such as a residual block) is not an
+  MCP tool. Build the same fragment with `add_element`, `add_relationship` or
+  `apply_batch`.
+
+## Math text
+- Every name, label and `params` or `dims` text can use math markup.
+  `_{...}` is a subscript and `^{...}` a superscript. The braces are required,
+  so `user_id` stays as it is.
+- Greek letters and symbols use their LaTeX names, for example `\alpha`,
+  `\times`, `\rightarrow`, `\sum`, `\mathbb{R}` and `\mathcal{L}`.
+- Example: `h_{t} = \sigma(W^{(t)} x_{t})`. An unclosed brace is literal text.
+  Mermaid writes the text as plain Unicode, and PlantUML uses `<sub>` and `<sup>`.
 "#;
 
 pub const MARKDOWN_FORMAT: &str = r#"# FlexUML Markdown format
@@ -331,7 +422,7 @@ relationships:
 ```
 
 ## Notes
-- Front matter keys: `flexuml` (must be `1`), `type` (one of the 22 diagram
+- Front matter keys: `flexuml` (must be `1`), `type` (one of the 23 diagram
   kinds), `title`.
 - The body heading and paragraphs are the diagram description.
 - `elements` and `relationships` are YAML lists. Optional fields are omitted
@@ -446,11 +537,11 @@ pub struct CreateDiagramRequest {
     pub status: Option<String>,
     #[schemars(description = "Optional date, normally YYYY-MM-DD (title block)")]
     pub date: Option<String>,
-    #[schemars(description = "Draw the UML frame in SVG/PNG exports (default true)")]
+    #[schemars(description = "Draw the UML frame in SVG/PNG/PDF exports (default true)")]
     pub frame: Option<bool>,
-    #[schemars(description = "Draw the centred title in SVG/PNG exports (default true)")]
+    #[schemars(description = "Draw the centred title in SVG/PNG/PDF exports (default true)")]
     pub show_title: Option<bool>,
-    #[schemars(description = "Draw the title block in SVG/PNG exports (default true)")]
+    #[schemars(description = "Draw the title block in SVG/PNG/PDF exports (default true)")]
     pub title_block: Option<bool>,
     #[schemars(
         description = "Document layout spacing: minimum distance between nodes (default 24, range 4-200). Stored in the file and used by every layout, routing and check of this document"
@@ -949,11 +1040,11 @@ pub struct UpdateDocumentRequest {
         description = "Date, free text, normally YYYY-MM-DD (title block). Empty string clears it"
     )]
     pub date: Option<String>,
-    #[schemars(description = "Draw the UML frame with its name tag in SVG/PNG exports")]
+    #[schemars(description = "Draw the UML frame with its name tag in SVG/PNG/PDF exports")]
     pub frame: Option<bool>,
-    #[schemars(description = "Draw the centred title above the diagram in SVG/PNG exports")]
+    #[schemars(description = "Draw the centred title above the diagram in SVG/PNG/PDF exports")]
     pub show_title: Option<bool>,
-    #[schemars(description = "Draw the title block at the bottom right in SVG/PNG exports")]
+    #[schemars(description = "Draw the title block at the bottom right in SVG/PNG/PDF exports")]
     pub title_block: Option<bool>,
     #[schemars(
         description = "Document layout spacing: minimum distance between nodes (default 24). Stored in the file and used by every layout, routing and check of this document"
@@ -1062,22 +1153,22 @@ pub struct RouteRequest {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
-    #[schemars(description = "mermaid, plantuml, svg or png")]
+    #[schemars(description = "mermaid, plantuml, svg, png or pdf (vector, selectable text)")]
     pub format: String,
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(description = "Optional file path where the export is saved")]
     pub path: Option<String>,
     #[schemars(
-        description = "SVG/PNG only: false hides the UML frame with its name tag (default: follows the diagram, normally true)"
+        description = "SVG/PNG/PDF only: false hides the UML frame with its name tag (default: follows the diagram, normally true)"
     )]
     pub frame: Option<bool>,
     #[schemars(
-        description = "SVG/PNG only: false hides the centred title above the diagram (default: follows the diagram, normally true)"
+        description = "SVG/PNG/PDF only: false hides the centred title above the diagram (default: follows the diagram, normally true)"
     )]
     pub show_title: Option<bool>,
     #[schemars(
-        description = "SVG/PNG only: false hides the title block at the bottom right (default: follows the diagram, normally true)"
+        description = "SVG/PNG/PDF only: false hides the title block at the bottom right (default: follows the diagram, normally true)"
     )]
     pub title_block: Option<bool>,
 }
@@ -1085,13 +1176,22 @@ pub struct ExportRequest {
 /// Largest export returned inline; bigger ones must go to a file (`path`).
 const EXPORT_INLINE_LIMIT: usize = 32 * 1024;
 
-/// Pixel size of a PNG (IHDR) or the root `width`/`height` of an SVG.
+/// Size of a PNG (IHDR), of a PDF page or of the root of an SVG.
 fn export_dimensions(format: ExportFormat, bytes: &[u8]) -> Option<(u32, u32)> {
     match format {
         ExportFormat::Png if bytes.len() >= 24 => Some((
             u32::from_be_bytes(bytes[16..20].try_into().ok()?),
             u32::from_be_bytes(bytes[20..24].try_into().ok()?),
         )),
+        ExportFormat::Pdf => {
+            let key = b"/MediaBox[";
+            let start = bytes.windows(key.len()).position(|w| w == key)? + key.len();
+            let rest = &bytes[start..];
+            let rest = std::str::from_utf8(&rest[..rest.iter().position(|b| *b == b']')?]).ok()?;
+            let mut values = rest.split_whitespace().skip(2);
+            let mut next = || values.next()?.parse::<f64>().ok();
+            Some((next()?.round() as u32, next()?.round() as u32))
+        }
         ExportFormat::Svg => {
             let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).into_owned();
             let root = &head[head.find("<svg")?..];
@@ -1119,7 +1219,10 @@ fn parse_diagram(value: &Option<Value>) -> Result<Option<DiagramDto>, String> {
 
 fn into_result(result: Result<Value, String>) -> CallToolResult {
     match result {
-        Ok(value) => CallToolResult::structured(value),
+        Ok(mut value) => {
+            pictures::shorten_value(&mut value);
+            CallToolResult::structured(value)
+        }
         Err(error) => CallToolResult::error(vec![ContentBlock::text(error)]),
     }
 }
@@ -2196,7 +2299,7 @@ impl FlexUmlServer {
 #[tool_router]
 impl FlexUmlServer {
     #[tool(
-        description = "Return the FlexUML catalog: 22 diagram kinds with allowed element and relationship kinds",
+        description = "Return the FlexUML catalog: 23 diagram kinds with allowed element and relationship kinds",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_catalog(&self) -> CallToolResult {
@@ -2574,7 +2677,7 @@ impl FlexUmlServer {
     }
 
     #[tool(
-        description = "Export the diagram to Mermaid, PlantUML, SVG or PNG. With `path` the file is written and the reply is compact (path, format, byte length, width/height); without `path` the content is returned inline, up to 32 KB (larger exports are refused: pass `path`)",
+        description = "Export the diagram to Mermaid, PlantUML, SVG, PNG or PDF. With `path` the file is written and the reply is compact (path, format, byte length, width/height); without `path` the content is returned inline, up to 32 KB (larger exports are refused: pass `path`)",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -2804,17 +2907,24 @@ impl FlexUmlServer {
 
     async fn apply_markdown_impl(&self, request: ApplyMarkdownRequest) -> Result<Value, String> {
         let _edit = self.manager.lock_edit().await;
+        let current = self.manager.load_document(None).await.ok();
+        let markdown = match &current {
+            Some(current) => pictures::restore_markdown(&request.markdown, &current.diagram.images),
+            None => request.markdown,
+        };
         let diagram = self
             .manager
             .service()
-            .parse_markdown(&request.markdown)
+            .parse_markdown(&markdown)
             .map_err(|error| error.to_string())?;
-        let current = self.manager.load_document(None).await.ok();
         let mut document = LiveDocument {
             path: current.as_ref().and_then(|current| current.path.clone()),
-            markdown: request.markdown,
+            markdown,
             diagram: DiagramDto::from(&diagram),
         };
+        if let Some(current) = &current {
+            pictures::restore(&mut document.diagram, &current.diagram.images);
+        }
         let sync = request.sync.unwrap_or(true);
         let outcome = match &current {
             Some(before) => {
@@ -3178,7 +3288,7 @@ impl FlexUmlServer {
         );
         let service = self.manager.service();
         let bytes = match format {
-            ExportFormat::Png | ExportFormat::Svg => {
+            ExportFormat::Png | ExportFormat::Pdf | ExportFormat::Svg => {
                 let (service, diagram, options) =
                     (service.clone(), diagram.clone(), options.clone());
                 blocking(move || service.export_bytes_with(&diagram, format, &options))
@@ -3192,6 +3302,7 @@ impl FlexUmlServer {
         };
         let mime = match format {
             ExportFormat::Png => "image/png",
+            ExportFormat::Pdf => "application/pdf",
             ExportFormat::Svg => "image/svg+xml",
             ExportFormat::Mermaid | ExportFormat::PlantUml => "text/plain",
         };
@@ -3219,7 +3330,7 @@ impl FlexUmlServer {
                 EXPORT_INLINE_LIMIT
             ));
         }
-        if format == ExportFormat::Png {
+        if format.is_binary() {
             value.insert("encoding".to_owned(), json!("base64"));
             value.insert(
                 "base64".to_owned(),
@@ -3247,7 +3358,7 @@ impl FlexUmlServer {
                 .with_mime_type("text/markdown"),
             Resource::new("flexuml://uml-support", "uml-support")
                 .with_title("Supported diagram kinds")
-                .with_description("All 22 diagram kinds with allowed elements and relationships.")
+                .with_description("All 23 diagram kinds with allowed elements and relationships.")
                 .with_mime_type("text/markdown"),
             Resource::new("flexuml://document", "document")
                 .with_title("Current document")
@@ -3270,7 +3381,7 @@ impl FlexUmlServer {
 
     fn support_markdown() -> String {
         let mut out = String::from("# FlexUML supported diagram kinds\n\n");
-        out.push_str("FlexUML supports 22 diagram kinds: 14 UML 2.5 diagrams plus C4, DAG, DFD, Generic Graph and AI architecture.\n\n");
+        out.push_str("FlexUML supports 23 diagram kinds: 14 UML 2.5 diagrams plus C4, DAG, DFD, Generic Graph, AI architecture and neural architecture.\n\n");
         for spec in DIAGRAM_SPECS {
             out.push_str(&format!(
                 "## {} (`{}`)\n\n{}\n\n- Default relationship: `{}`\n- Elements: {}\n- Relationships: {}\n\n",
@@ -3343,7 +3454,7 @@ impl ServerHandler for FlexUmlServer {
         Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new("flexuml://examples/{kind}", "example")
                 .with_title("FlexUML example by kind")
-                .with_description("Complete example diagram for one of the 22 diagram kinds.")
+                .with_description("Complete example diagram for one of the 23 diagram kinds.")
                 .with_mime_type("text/markdown"),
         ]))
     }
@@ -3377,9 +3488,11 @@ impl ServerHandler for FlexUmlServer {
             }
         };
         match text {
-            Ok(text) => Ok(ReadResourceResult::new(vec![
-                ResourceContents::text(text, uri).with_mime_type("text/markdown")
-            ])
+            Ok(text) => Ok(ReadResourceResult::new(vec![ResourceContents::text(
+                pictures::shorten(&text).into_owned(),
+                uri,
+            )
+            .with_mime_type("text/markdown")])
             .into()),
             Err(message) => Err(rmcp::ErrorData::resource_not_found(
                 message,
@@ -3424,7 +3537,8 @@ pub fn build_router(manager: Arc<McpManager>, port: u16, token: String) -> Route
         .with_allowed_hosts(allowed_hosts)
         .with_allowed_origins(allowed_origins)
         .enforce_origin_validation()
-        .with_max_request_body_bytes(4 * 1024 * 1024)
+        // Room for one picture of the largest size in a tool call.
+        .with_max_request_body_bytes(8 * 1024 * 1024)
         .with_cancellation_token(CancellationToken::new());
     let manager_for_factory = manager.clone();
     let service = StreamableHttpService::new(

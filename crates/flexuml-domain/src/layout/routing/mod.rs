@@ -141,11 +141,34 @@ fn route_batch_attempts(
     retry: Option<usize>,
     attempts: &'static [(bool, bool)],
 ) -> Vec<(usize, Vec<Point>)> {
-    budget::scoped(|| {
+    // A neural architecture draws its skips and straight flow itself, the
+    // others are then routed around them.
+    let hinted = hint.map(|(slot, _)| slot);
+    let own: Vec<usize> = batch
+        .iter()
+        .copied()
+        .filter(|slot| Some(*slot) != hinted)
+        .collect();
+    let fixed = super::neural::routes(diagram, &own, options);
+    let mut drawn;
+    let mut rest = batch.to_vec();
+    let diagram = if fixed.is_empty() {
+        diagram
+    } else {
+        drawn = diagram.clone();
+        for (slot, points) in &fixed {
+            drawn.relationships[*slot].waypoints = points.clone();
+        }
+        rest.retain(|slot| !fixed.iter().any(|(done, _)| done == slot));
+        &drawn
+    };
+    let mut routes = budget::scoped(|| {
         route_batch_budgeted(
-            diagram, batch, hint, options, negotiate, bend, sharing, limit, retry, attempts,
+            diagram, &rest, hint, options, negotiate, bend, sharing, limit, retry, attempts,
         )
-    })
+    });
+    routes.extend(fixed);
+    routes
 }
 
 #[allow(clippy::too_many_arguments)]

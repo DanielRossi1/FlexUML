@@ -259,6 +259,7 @@ pub fn export_diagram_bytes(
         .map_err(|error| error.to_string())?;
     let mime_type = match format {
         ExportFormat::Png => "image/png",
+        ExportFormat::Pdf => "application/pdf",
         ExportFormat::Svg => "image/svg+xml",
         ExportFormat::Mermaid | ExportFormat::PlantUml => "text/plain; charset=utf-8",
     };

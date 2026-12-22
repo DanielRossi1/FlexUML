@@ -1,12 +1,13 @@
 //! FlexUML diagram catalogue: the 14 UML 2.5 diagram kinds, four C4 levels,
-//! DAG, data flow, generic graph and AI architecture kinds, and for each kind which element and
+//! DAG, data flow, generic graph, AI and neural architecture kinds, and for each kind which element and
 //! relationship kinds are valid. This is pure domain knowledge: it does not
 //! know anything about SVG, Markdown or Tauri.
 
 use std::fmt;
 
 /// The diagram kinds supported by FlexUML: 14 UML 2.5 kinds, the four C4
-/// levels, DAG, data flow, generic graph and AI architecture diagrams.
+/// levels, DAG, data flow, generic graph, AI and neural architecture
+/// diagrams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DiagramKind {
     Class,
@@ -31,10 +32,11 @@ pub enum DiagramKind {
     Dfd,
     Graph,
     AiArchitecture,
+    NeuralArchitecture,
 }
 
 impl DiagramKind {
-    pub const ALL: [DiagramKind; 22] = [
+    pub const ALL: [DiagramKind; 23] = [
         DiagramKind::Class,
         DiagramKind::Object,
         DiagramKind::Component,
@@ -57,6 +59,7 @@ impl DiagramKind {
         DiagramKind::Dfd,
         DiagramKind::Graph,
         DiagramKind::AiArchitecture,
+        DiagramKind::NeuralArchitecture,
     ];
 
     pub fn id(self) -> &'static str {
@@ -83,6 +86,7 @@ impl DiagramKind {
             DiagramKind::Dfd => "dfd",
             DiagramKind::Graph => "graph",
             DiagramKind::AiArchitecture => "ai-architecture",
+            DiagramKind::NeuralArchitecture => "neural-architecture",
         }
     }
 
@@ -426,8 +430,40 @@ pub static ELEMENT_SPECS: &[ElementSpec] = &[
     el("ai_data_source", "Data source", "Data source", 200.0, 90.0),
     el("ai_memory", "Memory", "Memory", 200.0, 96.0),
     el("ai_guardrail", "Guardrail", "Guardrail", 200.0, 90.0),
+    // Neural architecture (model structure as drawn in papers)
+    el("nn_data", "Input / output", "Input", 130.0, 56.0),
+    el("nn_tensor", "Feature map", "Feature map", 120.0, 150.0),
+    el("nn_tokens", "Token sequence", "Tokens", 180.0, 74.0),
+    el("nn_neurons", "Neuron layer", "Layer", 90.0, 220.0),
+    el(
+        "nn_matrix",
+        "Matrix / attention map",
+        "Attention map",
+        120.0,
+        140.0,
+    ),
+    el("nn_conv", "Convolution", "Conv", 150.0, 64.0),
+    el("nn_pool", "Pooling / downsample", "Pool", 110.0, 90.0),
+    el("nn_upsample", "Upsample", "Upsample", 110.0, 90.0),
+    el("nn_linear", "Linear", "Linear", 150.0, 64.0),
+    el("nn_attention", "Attention", "Attention", 150.0, 64.0),
+    el("nn_recurrent", "Recurrent cell", "LSTM", 150.0, 64.0),
+    el("nn_norm", "Normalization", "LayerNorm", 150.0, 50.0),
+    el("nn_activation", "Activation", "ReLU", 130.0, 50.0),
+    el("nn_embedding", "Embedding", "Embedding", 150.0, 64.0),
+    el("nn_module", "Module", "Module", 170.0, 70.0),
+    el("nn_op", "Operator", "", 44.0, 44.0),
+    el("nn_loss", "Loss", "\\mathcal{L}", 130.0, 64.0),
+    back(el(
+        "nn_group",
+        "Stage / repeated block",
+        "Block",
+        420.0,
+        260.0,
+    )),
     // Generic
     texty(el("note", "Note", "Note", 200.0, 100.0)),
+    el("image", "Image", "", 200.0, 150.0),
 ];
 
 pub static RELATIONSHIP_SPECS: &[RelationshipSpec] = &[
@@ -473,6 +509,12 @@ pub static RELATIONSHIP_SPECS: &[RelationshipSpec] = &[
     rel("ai_retrieves", "Retrieves", "«retrieve»", false),
     rel("ai_delegates", "Delegates", "«delegate»", false),
     rel("ai_guards", "Guards / evaluates", "«guard»", false),
+    rel("nn_flow", "Data flow", "", false),
+    rel("nn_skip", "Skip / residual", "", false),
+    rel("nn_condition", "Conditioning", "", false),
+    rel("nn_dense", "Fully connected", "", false),
+    rel("nn_shared", "Shared weights", "", false),
+    rel("nn_gradient", "Gradient", "", false),
 ];
 
 pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
@@ -486,8 +528,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "abstract_class",
             "enum",
             "package",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "association",
             "directed_association",
@@ -507,7 +548,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::Object,
         label: "Object diagram",
         description: "Instances and links at a specific point in time.",
-        elements: &["object", "note"],
+        elements: &["object", "note", "image"],
         relationships: &["link", "dependency"],
         default_relationship: "link",
     },
@@ -525,8 +566,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "package",
             "architecture_boundary",
             "system_boundary",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "association",
             "composition",
@@ -544,7 +584,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::CompositeStructure,
         label: "Composite structure",
         description: "Structured classifiers, parts, ports and connectors.",
-        elements: &["structured_classifier", "part", "port", "note"],
+        elements: &["structured_classifier", "part", "port", "note", "image"],
         relationships: &["connector", "association", "dependency", "usage"],
         default_relationship: "connector",
     },
@@ -558,8 +598,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "interface",
             "abstract_class",
             "enum",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "dependency",
             "import",
@@ -588,8 +627,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "artifact",
             "component",
             "architecture_boundary",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "association",
             "communication_path",
@@ -609,8 +647,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "metaclass",
             "class",
             "package",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "extension",
             "generalization",
@@ -624,7 +661,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::UseCase,
         label: "Use case diagram",
         description: "Actors, use cases and system boundary.",
-        elements: &["actor", "use_case", "system_boundary", "note"],
+        elements: &["actor", "use_case", "system_boundary", "note", "image"],
         relationships: &[
             "association",
             "include",
@@ -651,8 +688,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "partition",
             "send_signal",
             "accept_event",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["flow", "object_flow", "exception_handler"],
         default_relationship: "flow",
     },
@@ -670,8 +706,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "join_bar",
             "history_pseudo",
             "state_region",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["transition", "dependency", "exception_handler"],
         default_relationship: "transition",
     },
@@ -687,8 +722,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "entity_lifeline",
             "fragment",
             "activation",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "message_sync",
             "message_async",
@@ -702,7 +736,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::Communication,
         label: "Communication diagram",
         description: "Connected objects with numbered messages.",
-        elements: &["object", "actor", "note"],
+        elements: &["object", "actor", "note", "image"],
         relationships: &["link"],
         default_relationship: "link",
     },
@@ -718,8 +752,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "fork_node",
             "join_node",
             "action",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["control_flow"],
         default_relationship: "control_flow",
     },
@@ -727,7 +760,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::Timing,
         label: "Timing diagram",
         description: "Timing lifelines and states over time.",
-        elements: &["timing_lifeline", "timing_state", "note"],
+        elements: &["timing_lifeline", "timing_state", "note", "image"],
         relationships: &["timing_transition"],
         default_relationship: "timing_transition",
     },
@@ -740,8 +773,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "c4_system",
             "c4_external_system",
             "system_boundary",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["c4_uses", "c4_contains", "dependency"],
         default_relationship: "c4_uses",
     },
@@ -756,8 +788,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "c4_external_system",
             "c4_system",
             "system_boundary",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["c4_uses", "c4_contains", "dependency"],
         default_relationship: "c4_uses",
     },
@@ -772,8 +803,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "c4_database",
             "c4_external_system",
             "system_boundary",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["c4_uses", "c4_contains", "dependency"],
         default_relationship: "c4_uses",
     },
@@ -787,8 +817,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "class",
             "interface",
             "enum",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "c4_uses",
             "association",
@@ -805,7 +834,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         kind: DiagramKind::Dag,
         label: "DAG / pipeline diagram",
         description: "Directed acyclic graph of tasks, inputs, outputs and dependencies.",
-        elements: &["dag_input", "dag_node", "dag_output", "note"],
+        elements: &["dag_input", "dag_node", "dag_output", "note", "image"],
         relationships: &["dag_dependency"],
         default_relationship: "dag_dependency",
     },
@@ -817,8 +846,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "dfd_process",
             "dfd_data_store",
             "dfd_external_entity",
-            "note",
-        ],
+            "note", "image"],
         relationships: &["data_flow"],
         default_relationship: "data_flow",
     },
@@ -827,7 +855,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
         label: "Generic graph",
         description:
             "Customizable nodes, groups and relationships with configurable shapes and styles.",
-        elements: &["graph_node", "graph_group", "note"],
+        elements: &["graph_node", "graph_group", "note", "image"],
         relationships: &["graph_edge", "graph_link", "dependency"],
         default_relationship: "graph_edge",
     },
@@ -847,8 +875,7 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "ai_memory",
             "ai_guardrail",
             "architecture_boundary",
-            "note",
-        ],
+            "note", "image"],
         relationships: &[
             "ai_invokes",
             "ai_retrieves",
@@ -857,5 +884,39 @@ pub static DIAGRAM_SPECS: &[DiagramSpec] = &[
             "ai_guards",
         ],
         default_relationship: "ai_invokes",
+    },
+    DiagramSpec {
+        kind: DiagramKind::NeuralArchitecture,
+        label: "Neural architecture",
+        description: "Model architectures as drawn in papers: layers, tensors, repeated blocks and skip connections.",
+        elements: &[
+            "nn_data",
+            "nn_tensor",
+            "nn_tokens",
+            "nn_neurons",
+            "nn_matrix",
+            "nn_conv",
+            "nn_pool",
+            "nn_upsample",
+            "nn_linear",
+            "nn_attention",
+            "nn_recurrent",
+            "nn_norm",
+            "nn_activation",
+            "nn_embedding",
+            "nn_module",
+            "nn_op",
+            "nn_loss",
+            "nn_group",
+            "note", "image"],
+        relationships: &[
+            "nn_flow",
+            "nn_skip",
+            "nn_condition",
+            "nn_dense",
+            "nn_shared",
+            "nn_gradient",
+        ],
+        default_relationship: "nn_flow",
     },
 ];

@@ -5,7 +5,7 @@ FlexUML includes a **Model Context Protocol (MCP) server** so that AI agents can
 - **Transport**: Streamable HTTP (JSON responses), bound to the loopback interface only.
 - **Endpoint**: `http://127.0.0.1:3927/mcp`
 - **Authentication**: bearer token, generated on first run and regeneratable from the app.
-- **Scope**: the 28 tools, the 3 prompts and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 22 example resources, 26 entries in total), plus the built-in guide sent to clients at initialization.
+- **Scope**: the 28 tools, the 3 prompts and the resources listed below (4 fixed resources plus the `flexuml://examples/{kind}` template, which `resources/list` expands to 23 example resources, 27 entries in total), plus the built-in guide sent to clients at initialization.
 
 The implementation lives in `crates/flexuml-desktop/src/mcp/`: `mod.rs` (settings, manager, live bridge), `ops.rs` (guardrail-aware helpers), and `server.rs` (tools, resources, HTTP router).
 
@@ -150,7 +150,7 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 
 | Tool | Description |
 | --- | --- |
-| `get_catalog` | Return the FlexUML catalog: 22 diagram kinds with allowed element and relationship kinds |
+| `get_catalog` | Return the FlexUML catalog: 23 diagram kinds with allowed element and relationship kinds |
 | `get_example` | Return a complete example diagram of the requested kind as Markdown and JSON |
 | `get_document` | Read the document currently open in the live FlexUML editor, with validation and layout report |
 | `list_elements` | Search the elements of the open document. Read-only. Optional filters: `kind`, `name` (case-insensitive substring), `parent` (container id), `stereotype`. `limit` (default 200, maximum 1000). `geometry: true` adds `x`, `y`, `width`, `height` and `locked` to every row. Returns compact rows `{id, kind, name, parent, stereotype}` with `count`, `returned` and `truncated` |
@@ -170,7 +170,7 @@ Input schemas use a conservative subset of JSON Schema draft-07 so that strict c
 | `validate_diagram` | Validate semantic rules and layout guardrails; returns errors, layout issues (each listed once) with aggregate counts, and isolated elements |
 | `layout_diagram` | Run the deterministic auto-layout (respects locked elements) and mirror the result in the live editor |
 | `route_diagram` | Re-route the arrows without moving any element: all of them, or only the relationship `ids`. Locked routes are kept. Returns `requested` and `lockedKept`. Undoable |
-| `export_diagram` | Export the diagram to Mermaid, PlantUML, SVG or PNG. With `path` the file is written and the reply is compact; without it the content is returned inline (max 32 KB) |
+| `export_diagram` | Export the diagram to Mermaid, PlantUML, SVG, PNG or PDF. With `path` the file is written and the reply is compact; without it the content is returned inline (max 32 KB) |
 | `update_document` | Set title, subtitle, project, author, organization, version, status, date, the `frame`/`showTitle`/`titleBlock` switches, the layout spacing (`nodeSpacing`/`nodeClearance`/`edgeClearance`) and the Markdown description without re-sending the diagram. Partial update. An empty string clears a field |
 | `render_diagram` | Render the open (or supplied) diagram to a PNG image (default) or SVG text, bounded in size. Read-only |
 | `preview_batch` | Dry run of `apply_batch`: same input, applied to a copy and not committed. Read-only |
@@ -189,7 +189,7 @@ Common parameters:
 - `apply_palette`: `palette` (required: `default`, `pastel`, `vivid` or `colorblind`), `overwrite` (default `false`), `diagram`, `sync`, `includeDocument`. Returns `assignments` as `{elementId: color}`.
 - `layout_diagram`: `direction` (`left-to-right`, the default, or `top-to-bottom`) and optional `options` with `nodeNode`, `nodeEdge`, `edgeEdge` and `includeIsolated`. Margins not given in `options` come from the document.
 - `validate_diagram`: optional `options` with the same margin fields.
-- `export_diagram`: `format` (`mermaid`, `plantuml`, `svg` or `png`) and optional `path`. With `path` the reply is compact: `savedTo`, `format`, `mimeType`, `byteLength` and, for SVG/PNG, `width` and `height` (no content). Without `path` the content is inline (`text`, or `base64` for PNG); an export over 32 KB is refused with a hint to pass `path`.
+- `export_diagram`: `format` (`mermaid`, `plantuml`, `svg`, `png` or `pdf`) and optional `path`. PDF is a vector file with embedded fonts and selectable text. With `path` the reply is compact: `savedTo`, `format`, `mimeType`, `byteLength` and, for SVG/PNG, `width` and `height` (no content). Without `path` the content is inline (`text`, or `base64` for PNG); an export over 32 KB is refused with a hint to pass `path`.
 - `create_diagram`: `kind` (required), `title`, `description`, `subtitle`, `project`, `author`, `organization`, `version`, `status`, `date`, `frame`, `showTitle`, `titleBlock`, `nodeSpacing`, `nodeClearance`, `edgeClearance`, `sync`.
   A new diagram never inherits the file path of the previous document: it has no path until you pass one to `save_document` or save it from the editor.
 - Generated ids are one above the highest number already used with the same prefix (`class-1`, `class-2`, `class-4` makes the next `class-5`), so gaps left by removed elements are not refilled (removing the highest-numbered element does free its number).
@@ -266,9 +266,18 @@ Note that the JSON uses the camelCase field names the tools expect.
   one box. Relate them with generalization, realization or dependency.
 - Keep relationship labels short verbs.
 
+## Pictures
+
+Every diagram kind has the `image` element. A picture is stored in the document, and only in the document: FlexUML never reads a path or a URL.
+
+- To add a picture, set `props.image` of an `image` element (or of an `nn_tensor`) to a base64 data URI, for example `data:image/png;base64,...`. Use `add_element`, `update_element` or a batch. FlexUML moves the data into the document's pictures and keeps an id such as `img1` in the prop.
+- Accepted: PNG, JPEG, WebP, GIF and SVG, at most 4 MB each and 24 MB for all pictures of a document. Other props: `fit` (`contain`, `cover`, `stretch`), `opacity` (0 to 1) and `alt`.
+- Replies never carry the picture data. Every data URI is shortened, for example `data:image/png;base64,... (123 KB)`. Send the document back with the shortened text unchanged: FlexUML keeps the stored picture of that id.
+- The block library is not an MCP tool. Build the same fragment with `add_element`, `add_relationship` or `apply_batch`.
+
 ## Export decorations
 
-`export_diagram` and `render_diagram` (SVG and PNG) draw a UML 2.5 frame with
+`export_diagram` and `render_diagram` (SVG, PNG and PDF) draw a UML 2.5 frame with
 its name tag, a centred title and a title block. They follow the diagram front
 matter (see `markdown-format.md`); each call can hide them with the optional
 booleans `frame`, `showTitle` and `titleBlock` (set to `false`). The title
@@ -303,11 +312,11 @@ Each issue in `layoutIssues` and `byKind` has one of these kinds. The distances 
 | --- | --- |
 | `flexuml://guide` | Workflow, layout guardrails, diagram kinds and conventions for AI agents |
 | `flexuml://markdown-format` | The FlexUML Markdown format with a complete example |
-| `flexuml://uml-support` | Compact reference of the 22 diagram kinds and their elements and relationships |
+| `flexuml://uml-support` | Compact reference of the 23 diagram kinds and their elements and relationships |
 | `flexuml://document` | The Markdown of the document currently open in the editor |
 | `flexuml://examples/{kind}` | Built-in example for a diagram kind (template, `kind` is a diagram id such as `class` or `c4-context`) |
 
-The fixed resources are the first four rows. `resources/list` returns them together with one entry per diagram kind (22), so 26 resources in total. `flexuml://examples/{kind}` is the template that resolves each of those examples.
+The fixed resources are the first four rows. `resources/list` returns them together with one entry per diagram kind (23), so 27 resources in total. `flexuml://examples/{kind}` is the template that resolves each of those examples.
 
 The guide is also sent to the client at initialization as the server instructions.
 
@@ -332,6 +341,8 @@ Each list is capped at 100 entries (`truncated` tells); the `summary` counts are
 
 **`diff_document`** returns the same change list between a baseline and the open document. Changes to the title block fields, the export switches and the layout spacing are listed under `diagram`. The baseline is the last saved version on disk (the document needs a path) or, with `snapshotId`, the document as it was before an MCP edit. The result also has `baseline` and `availableSnapshots` (`{id, label}`, newest first).
 
+**Style keys.** Elements and relationships take style keys in `props` (`fill`, `stroke`, `stroke_style`, `shadow`, `radius`, `text_color`, `shape`, and for relationships `arrow_start`, `arrow_end`, `stroke_width`). Values are strings. An invalid value is ignored when drawing and reported in `designWarnings`. The full list is in [uml-support.md](uml-support.md#styles). A provided `props` replaces the whole map, so send every key that should stay.
+
 **Colours and abstraction.** `color` is a hex string on elements and relationships (invalid values are rejected; an empty string clears it on update). Inheritance is applied at render time and never written to the file: an element without a colour uses the colour of its nearest container (`parent`) that has one, and a relationship without a colour uses the colour of its source element. `apply_palette` colours the top-level containers (or the top-level elements when there are no containers) in document order and skips colours the user set unless `overwrite` is true. Abstraction follows UML 2.5: interfaces are rectangles with the keyword «interface» (element kind `interface`, available in class, component, package and C4 code diagrams), abstract classifiers have an italic name (kind `abstract_class`, stereotype `abstract`, or the boolean `isAbstract` on `add_element`, `update_element` and batch operations; the older props `abstract` / `isAbstract` = "true" are still accepted and converted to the field); realization is a dashed line with a hollow triangle, dependency and usage a dashed line with an open arrow.
 
 **`undo` / `redo`** use a server-side history:
@@ -355,5 +366,5 @@ The server advertises the `prompts` capability. Prompts are instruction template
 ## Related Documentation
 
 - [Markdown format](markdown-format.md): the file format read and written by the tools.
-- [UML support](uml-support.md): the 22 diagram types, their elements and relationships, and export notes.
+- [UML support](uml-support.md): the 23 diagram types, their elements and relationships, and export notes.
 - [Architecture](architecture.md): where the MCP adapter sits in the hexagonal design.

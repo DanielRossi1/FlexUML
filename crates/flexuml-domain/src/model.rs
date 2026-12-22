@@ -7,6 +7,9 @@ use crate::catalog::{
     element_allowed, find_element, find_relationship, relationship_allowed, DiagramKind,
     ElementSpec, RelationshipSpec,
 };
+use crate::images::{self, Images};
+use crate::style;
+use crate::text::rich;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ElementKind(String);
@@ -487,6 +490,9 @@ pub struct Diagram {
     pub layout: Option<LayoutMargins>,
     pub elements: Vec<Element>,
     pub relationships: Vec<Relationship>,
+    /// Embedded pictures, id to data URI. An element names one with the
+    /// `image` prop.
+    pub images: Images,
 }
 
 /// Layout spacing carried by the document, in world units, so every tool
@@ -550,6 +556,7 @@ impl Diagram {
             layout: None,
             elements: Vec::new(),
             relationships: Vec::new(),
+            images: Images::default(),
         }
     }
 
@@ -859,6 +866,10 @@ impl Diagram {
             }
         }
 
+        for (id, message) in images::store_errors(&self.images) {
+            issues.push(ValidationIssue::new(format!("images.{id}"), message));
+        }
+
         if issues.is_empty() {
             Ok(())
         } else {
@@ -874,7 +885,19 @@ impl Diagram {
     ///   retrieves or delegates) but that reaches no model, directly or through
     ///   services and guardrails. A black-box agent is not reported.
     pub fn warnings(&self) -> Vec<ValidationIssue> {
-        let mut warnings = Vec::new();
+        let mut warnings = self.style_warnings();
+        for (index, el) in self.elements.iter().enumerate() {
+            let path = format!("elements[{index}] ({})", el.id);
+            for problem in images::element_problems(self, el)
+                .into_iter()
+                .chain(crate::neural::element_problems(el))
+            {
+                warnings.push(ValidationIssue::new(&path, problem));
+            }
+        }
+        if self.kind == DiagramKind::NeuralArchitecture {
+            self.add_warnings(&mut warnings);
+        }
         if self.kind != DiagramKind::AiArchitecture {
             return warnings;
         }
@@ -918,6 +941,69 @@ impl Diagram {
         warnings
     }
 
+    /// Style keys that are ignored when drawing.
+    fn style_warnings(&self) -> Vec<ValidationIssue> {
+        let elements = self.elements.iter().enumerate().flat_map(|(index, el)| {
+            style::element_problems(el).into_iter().map(move |problem| {
+                ValidationIssue::new(format!("elements[{index}] ({})", el.id), problem)
+            })
+        });
+        let relationships = self
+            .relationships
+            .iter()
+            .enumerate()
+            .flat_map(|(index, rel)| {
+                style::relationship_problems(rel)
+                    .into_iter()
+                    .map(move |problem| {
+                        ValidationIssue::new(
+                            format!("relationships[{index}] ({})", rel.id),
+                            problem,
+                        )
+                    })
+            });
+        elements.chain(relationships).collect()
+    }
+
+    /// Additions whose inputs have shapes that cannot be summed.
+    fn add_warnings(&self, warnings: &mut Vec<ValidationIssue>) {
+        for (index, op) in self.elements.iter().enumerate() {
+            if op.kind.as_str() != "nn_op" {
+                continue;
+            }
+            let adds = match op.props.get("op").map_or("", |value| value.trim()) {
+                "add" => true,
+                "" => op.name.trim().is_empty(),
+                _ => false,
+            };
+            if !adds {
+                continue;
+            }
+            let inputs: Vec<(&str, Vec<u64>)> = self
+                .relationships
+                .iter()
+                .filter(|rel| rel.to == op.id && matches!(rel.kind.as_str(), "nn_flow" | "nn_skip"))
+                .filter_map(|rel| self.element(&rel.from))
+                .filter_map(|source| {
+                    let text = source.props.get("dims")?.trim();
+                    Some((text, numeric_dims(text)?))
+                })
+                .collect();
+            let mismatch = inputs.iter().enumerate().find_map(|(i, a)| {
+                inputs[i + 1..]
+                    .iter()
+                    .find(|b| !broadcastable(&a.1, &b.1))
+                    .map(|b| (a.0, b.0))
+            });
+            if let Some((a, b)) = mismatch {
+                warnings.push(ValidationIssue::new(
+                    format!("elements[{index}] ({})", op.id),
+                    format!("cannot add inputs of dims `{a}` and `{b}`"),
+                ));
+            }
+        }
+    }
+
     /// True when a model is inside the agent (or an enclosing agent) or can be
     /// reached from them by calls that only pass through services and
     /// guardrails.
@@ -958,6 +1044,22 @@ impl Diagram {
         }
         false
     }
+}
+
+/// The sizes of `dims` when all are whole numbers.
+fn numeric_dims(dims: &str) -> Option<Vec<u64>> {
+    rich::plain(dims)
+        .split(['×', 'x', '*', ','])
+        .map(|part| part.trim().parse().ok())
+        .collect()
+}
+
+/// Shapes aligned from the last dimension are equal or 1.
+fn broadcastable(a: &[u64], b: &[u64]) -> bool {
+    a.iter()
+        .rev()
+        .zip(b.iter().rev())
+        .all(|(x, y)| x == y || *x == 1 || *y == 1)
 }
 
 #[cfg(test)]

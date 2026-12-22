@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use flexuml_domain::Diagram;
+
 /// Allocates readable, technology-safe identifiers for elements.
 #[derive(Debug, Default)]
 pub struct IdAllocator {
@@ -227,6 +229,41 @@ pub fn plantuml_multiplicity(optional: &Option<String>) -> String {
         Some(value) => format!("\"{}\"", mermaid_escape(value)),
         None => String::new(),
     }
+}
+
+/// A copy of `diagram` with every user text passed through `convert`, for the
+/// formats that write math markup their own way.
+pub fn map_texts(diagram: &Diagram, convert: impl Fn(&str) -> String) -> Diagram {
+    let mut out = diagram.clone();
+    let apply = |text: &mut String| *text = convert(text);
+    apply(&mut out.title);
+    for element in &mut out.elements {
+        apply(&mut element.name);
+        apply(&mut element.text);
+        element.stereotype.iter_mut().for_each(apply);
+        element.attributes.iter_mut().for_each(apply);
+        element.methods.iter_mut().for_each(apply);
+        element.props.values_mut().for_each(apply);
+    }
+    for relationship in &mut out.relationships {
+        relationship.label.iter_mut().for_each(apply);
+        relationship.source_multiplicity.iter_mut().for_each(apply);
+        relationship.target_multiplicity.iter_mut().for_each(apply);
+        relationship.props.values_mut().for_each(apply);
+    }
+    out
+}
+
+/// A picture element without a name is written under its `alt` text, so the
+/// text formats have something to show in its box.
+pub fn name_pictures(mut diagram: Diagram) -> Diagram {
+    for element in &mut diagram.elements {
+        if element.kind.as_str() == "image" && element.name.trim().is_empty() {
+            let alt = element.props.get("alt").map_or("", |value| value.trim());
+            element.name = if alt.is_empty() { "image" } else { alt }.to_owned();
+        }
+    }
+    diagram
 }
 
 /// Checks whitespace-only strings.

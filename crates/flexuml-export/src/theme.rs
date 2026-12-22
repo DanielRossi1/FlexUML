@@ -2,6 +2,7 @@
 //! and one colour family per element kind. `ui/styles.css` and `ui/js/theme.js`
 //! hold the canvas copy. The tests below keep the two equal.
 
+use flexuml_domain::style::{self, ColorValue, ElementStyle, Shadow};
 use flexuml_domain::Element;
 
 /// Bundled Inter first. The fallbacks are all narrower than Inter, so a
@@ -63,11 +64,22 @@ pub const KIND_FAMILIES: [(Family, &[&str]); 5] = [
             "required_interface",
             "port",
             "ai_tool",
+            "nn_pool",
+            "nn_upsample",
+            "nn_linear",
         ],
     ),
     (
         Family::Violet,
-        &["abstract_class", "stereotype", "metaclass", "ai_model"],
+        &[
+            "abstract_class",
+            "stereotype",
+            "metaclass",
+            "ai_model",
+            "nn_attention",
+            "nn_recurrent",
+            "nn_matrix",
+        ],
     ),
     (
         Family::Amber,
@@ -77,6 +89,9 @@ pub const KIND_FAMILIES: [(Family, &[&str]); 5] = [
             "merge_node",
             "choice_pseudo",
             "ai_guardrail",
+            "nn_norm",
+            "nn_activation",
+            "nn_loss",
         ],
     ),
     (
@@ -90,6 +105,8 @@ pub const KIND_FAMILIES: [(Family, &[&str]); 5] = [
             "object_node",
             "dag_input",
             "dag_output",
+            "nn_tokens",
+            "nn_embedding",
         ],
     ),
     (
@@ -103,6 +120,11 @@ pub const KIND_FAMILIES: [(Family, &[&str]); 5] = [
             "dfd_external_entity",
             "actor",
             "actor_lifeline",
+            "nn_data",
+            "nn_neurons",
+            "nn_op",
+            "nn_group",
+            "image",
         ],
     ),
 ];
@@ -147,6 +169,93 @@ pub struct Paint {
     pub line_opacity: &'static str,
     /// Keyword above a name. Names themselves are always ink.
     pub keyword: String,
+    /// The style keys of the element. The methods below apply them to the
+    /// default look, like the style rules in `ui/styles.css`.
+    pub style: ElementStyle,
+}
+
+impl Paint {
+    /// Fill of a body: `fill`, else `default`.
+    pub fn fill<'a>(&'a self, default: &'a str) -> &'a str {
+        self.style.fill.as_ref().map_or(default, ColorValue::as_str)
+    }
+
+    /// The `fill-opacity` of a body, else `default`. A chosen fill is opaque.
+    pub fn fill_opacity(&self, default: Option<&str>) -> String {
+        match (self.style.fill_opacity, &self.style.fill) {
+            (Some(value), _) => format!(" fill-opacity=\"{value}\""),
+            (None, Some(_)) if default.is_some() => " fill-opacity=\"1\"".to_owned(),
+            (None, Some(_)) => String::new(),
+            (None, None) => {
+                default.map_or_else(String::new, |value| format!(" fill-opacity=\"{value}\""))
+            }
+        }
+    }
+
+    /// Colour of a border or outline: `stroke`, else `default`.
+    pub fn stroke<'a>(&'a self, default: &'a str) -> &'a str {
+        self.style
+            .stroke
+            .as_ref()
+            .map_or(default, ColorValue::as_str)
+    }
+
+    /// Opacity of an outline: a chosen `stroke` is opaque.
+    pub fn stroke_opacity<'a>(&self, default: &'a str) -> &'a str {
+        if self.style.stroke.is_some() {
+            "1"
+        } else {
+            default
+        }
+    }
+
+    pub fn width(&self, default: f64) -> f64 {
+        self.style.stroke_width.unwrap_or(default)
+    }
+
+    /// The `stroke-dasharray` attribute: from `stroke_style`, else the
+    /// `default` pattern of the shape.
+    pub fn dash(&self, default: &str) -> String {
+        let pattern = match self.style.stroke_style {
+            Some(chosen) => chosen.dasharray().unwrap_or(""),
+            None => default,
+        };
+        if pattern.is_empty() {
+            String::new()
+        } else {
+            format!(" stroke-dasharray=\"{pattern}\"")
+        }
+    }
+
+    /// Colour of names and members.
+    pub fn ink(&self) -> &str {
+        self.style.text_color.as_deref().unwrap_or(INK)
+    }
+
+    /// Corner radius of a box: `radius`, else `default`.
+    pub fn radius(&self, el: &Element, default: f64) -> f64 {
+        match self.style.radius {
+            Some(radius) => radius.min(el.width / 2.0).min(el.height / 2.0).max(0.0),
+            None => default,
+        }
+    }
+
+    /// A shadow would show through a body that is not painted.
+    pub fn shadow(&self) -> Shadow {
+        if self.style.fill == Some(ColorValue::None) {
+            Shadow::None
+        } else {
+            self.style.shadow
+        }
+    }
+}
+
+fn element_style(el: &Element) -> ElementStyle {
+    let mut style = ElementStyle::of(el);
+    if !style::has_corner_radius(el.kind.as_str()) {
+        style.radius = None;
+    }
+    style
 }
 
 fn channels(hex: &str) -> Option<[u8; 3]> {
@@ -204,6 +313,7 @@ pub fn paint(el: &Element) -> Paint {
             line: color,
             line_opacity: "1",
             keyword: INK.to_owned(),
+            style: element_style(el),
         };
     }
     let family = family_of(el);
@@ -218,6 +328,7 @@ pub fn paint(el: &Element) -> Paint {
         line: ink.to_owned(),
         line_opacity: LINE_OPACITY,
         keyword: ink.to_owned(),
+        style: element_style(el),
     }
 }
 

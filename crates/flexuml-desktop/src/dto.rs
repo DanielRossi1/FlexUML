@@ -102,6 +102,10 @@ pub struct DiagramDto {
     pub elements: Vec<ElementDto>,
     #[serde(default)]
     pub relationships: Vec<RelationshipDto>,
+    /// Embedded pictures, id to data URI. Layout and analysis calls may leave
+    /// them out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub images: BTreeMap<String, String>,
 }
 
 /// Per-document layout spacing (`nodeNode`, `nodeEdge`, `edgeEdge`).
@@ -284,6 +288,7 @@ impl DiagramDto {
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?,
+            images: self.images.into(),
         })
     }
 }
@@ -348,6 +353,7 @@ impl From<&Diagram> for DiagramDto {
                     props: relationship.props.clone(),
                 })
                 .collect(),
+            images: (*diagram.images).clone(),
         }
     }
 }
@@ -363,6 +369,8 @@ pub struct ElementSpecDto {
     pub compartments: bool,
     pub back_layer: bool,
     pub has_text: bool,
+    pub shapeable: bool,
+    pub rounded: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -393,12 +401,49 @@ pub struct PaletteDto {
     pub colors: Vec<&'static str>,
 }
 
+/// A ready fragment of the block library, positions relative to 0,0.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockDto {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: &'static str,
+    /// Diagram kinds the block fits.
+    pub diagrams: Vec<&'static str>,
+    pub elements: Vec<ElementDto>,
+    pub relationships: Vec<RelationshipDto>,
+}
+
+fn block_dtos() -> Vec<BlockDto> {
+    flexuml_domain::blocks::blocks()
+        .iter()
+        .map(|block| {
+            let diagram = Diagram::new(block.diagrams[0], block.label)
+                .with_elements(block.elements.clone())
+                .with_relationships(block.relationships.clone());
+            let dto = DiagramDto::from(&diagram);
+            BlockDto {
+                id: block.id,
+                label: block.label,
+                group: block.group,
+                diagrams: block.diagrams.iter().map(|kind| kind.id()).collect(),
+                elements: dto.elements,
+                relationships: dto.relationships,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogDto {
     pub format: u32,
     pub diagrams: Vec<DiagramCatalogDto>,
     pub palettes: Vec<PaletteDto>,
+    /// Names the `shape` key of a shapeable element accepts.
+    pub shapes: Vec<&'static str>,
+    /// The block library.
+    pub blocks: Vec<BlockDto>,
     pub element_count: usize,
     pub relationship_count: usize,
 }
@@ -449,6 +494,8 @@ pub fn build_catalog() -> CatalogDto {
                     compartments: element.compartments,
                     back_layer: element.back_layer,
                     has_text: element.has_text,
+                    shapeable: flexuml_domain::style::is_shapeable(element.id),
+                    rounded: flexuml_domain::style::has_corner_radius(element.id),
                 })
                 .collect(),
             relationships: spec
@@ -468,6 +515,11 @@ pub fn build_catalog() -> CatalogDto {
         format: 1,
         diagrams,
         palettes: palette_dtos(),
+        shapes: flexuml_domain::style::Shape::ALL
+            .iter()
+            .map(|shape| shape.as_str())
+            .collect(),
+        blocks: block_dtos(),
         element_count: flexuml_domain::all_elements().len(),
         relationship_count: flexuml_domain::all_relationships().len(),
     }
@@ -645,4 +697,32 @@ pub struct ImportIssueDto {
 pub struct ImportReportDto {
     pub diagrams: Vec<ImportedDiagramDto>,
     pub issues: Vec<ImportIssueDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ui_catalog_file_matches_the_backend() {
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../ui/catalog.json")).unwrap();
+        let built = serde_json::to_value(build_catalog()).unwrap();
+        assert_eq!(file, built);
+    }
+
+    #[test]
+    fn pictures_may_be_left_out_of_a_payload() {
+        let diagram: DiagramDto = serde_json::from_value(serde_json::json!({
+            "id": "d", "title": "d", "kind": "class",
+            "elements": [{"id": "a", "kind": "image", "name": "", "x": 0, "y": 0,
+                          "width": 200, "height": 150, "props": {"image": "p"}}],
+        }))
+        .unwrap();
+        let domain = diagram.clone().into_domain().unwrap();
+        assert!(domain.validate().is_ok());
+        assert!(domain.warnings().is_empty());
+        let back = serde_json::to_value(DiagramDto::from(&domain)).unwrap();
+        assert!(back.get("images").is_none());
+    }
 }

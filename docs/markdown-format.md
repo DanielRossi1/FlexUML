@@ -60,14 +60,14 @@ Delimited by two `---` lines at the beginning of the file (after an optional BOM
 | Field | Required | Description |
 | --- | --- | --- |
 | `flexuml` | yes | Format version. Currently `1`. |
-| `type` | yes | Diagram type: one of the 22 ids listed in [uml-support.md](uml-support.md#summary) (for example `class`, `sequence`, `c4-context`, `dag`, `dfd`, `graph`). |
+| `type` | yes | Diagram type: one of the 23 ids listed in [uml-support.md](uml-support.md#summary) (for example `class`, `sequence`, `c4-context`, `dag`, `dfd`, `graph`). |
 | `title` | yes | Diagram title (string, may be empty in the file; the domain requires it to be non-empty). |
 
 Optional metadata and export switches (all omitted from the file when empty or at their default):
 
 | Field | Description |
 | --- | --- |
-| `subtitle` | Second line under the centred title in SVG/PNG exports. |
+| `subtitle` | Second line under the centred title in SVG/PNG/PDF exports. |
 | `project`, `author`, `organization`, `version`, `status`, `date` | Rows of the title block. Plain scalars need no quotes (`version: 1.2`, `date: 2026-01-31`). Empty rows are not drawn. |
 | `frame` | `false` hides the UML 2.5 frame and its name tag (`cmp Name`, `class Name`, `sd Name`, ...). Default `true`. |
 | `showTitle` | `false` hides the centred title. Default `true`. |
@@ -284,7 +284,8 @@ Passing this file to `flexuml validate file.md` (or opening it in the GUI) loads
 | `direction` | `communication_path`, relationships | `forward`, `bidirectional` | Arrow direction. |
 | `technology` | C4 elements and relationships | free text, e.g. `Rust, Axum` | Technology label of the C4 element. |
 | `shape` | graph and DFD elements | e.g. `hexagon`, `rounded`, `box` | Node shape. |
-| `style` | relationships (graph) | e.g. `dashed` | Line style. |
+| `style` | relationships (graph) | e.g. `dashed` | Line style. Superseded by `stroke_style` when both are set. |
+| `fill`, `stroke`, `shadow`, `radius`, `text_color`, ... | elements and relationships | see [Styles](uml-support.md#styles) | Style keys of every diagram. |
 
 A complete example with the `locked` flag, a relationship with `waypoints` and some `props`:
 
@@ -315,3 +316,64 @@ relationships:
       protocol: HTTPS
       direction: bidirectional
 ```
+
+## Styles
+
+Style keys go in `props` of any element or relationship, in any diagram. Values are strings. An invalid value is ignored and reported as a design warning. The full list is in [uml-support.md](uml-support.md#styles).
+
+```yaml
+elements:
+  - id: conv1
+    kind: nn_conv
+    name: Conv
+    props:
+      params: 3×3, s=2
+      dims: 64×112×112
+      fill: '#dbeafe'
+      shadow: strong
+      shape: pill
+relationships:
+  - id: skip1
+    kind: nn_skip
+    from: input
+    to: conv1
+    props:
+      stroke_style: dotted
+      arrow_end: diamond
+      radius: '20'
+```
+
+## Math text
+
+Names, labels, `params` and `dims` accept subscripts with `_{...}`, superscripts with `^{...}` and Greek or math symbols by their LaTeX name. The braces are required, so `user_id` stays as it is. The full rules are in [uml-support.md](uml-support.md#math-text).
+
+```yaml
+elements:
+  - id: encoder
+    kind: nn_module
+    name: Encoder h_{t} = \sigma(W^{(t)} x_{t})
+    props:
+      params: \mathbb{R}^{d_{model}}
+```
+
+## Images
+
+Pictures are part of the document. The `images` key sits last in the `flexuml` block and maps an id to a base64 data URI. Nothing reads a path or a URL: a picture is always embedded. An `image` element, or a `nn_tensor`, shows the picture named by its `image` prop. Only the pictures that some element uses are written.
+
+```yaml
+elements:
+  - id: photo
+    kind: image
+    name: Sample photo
+    x: 0.0
+    y: 0.0
+    width: 200.0
+    height: 150.0
+    props:
+      image: img1
+      fit: cover
+images:
+  img1: data:image/png;base64,iVBORw0KGgoAAAANSUhEUg...
+```
+
+The data is cut short here. Types, size limits and the other picture props are in [uml-support.md](uml-support.md#image-element).

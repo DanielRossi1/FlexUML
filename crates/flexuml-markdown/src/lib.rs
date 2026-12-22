@@ -73,7 +73,7 @@ impl fmt::Display for MarkdownError {
             ),
             MarkdownError::UnknownDiagramType(kind) => write!(
                 f,
-                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing, c4-context, c4-container, c4-component, c4-code, dag, dfd, graph, ai-architecture)"
+                "unknown diagram type `{kind}` (valid: class, object, component, composite, package, deployment, profile, usecase, activity, state, sequence, communication, interaction-overview, timing, c4-context, c4-container, c4-component, c4-code, dag, dfd, graph, ai-architecture, neural-architecture)"
             ),
             MarkdownError::MissingModelBlock => write!(
                 f,
@@ -225,6 +225,9 @@ struct ModelBlock {
     elements: Vec<ElementBlock>,
     #[serde(default)]
     relationships: Vec<RelationshipBlock>,
+    /// Embedded pictures, id to data URI. Last, so elements stay readable.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    images: BTreeMap<String, String>,
 }
 
 fn default_diagram_id() -> String {
@@ -532,6 +535,10 @@ impl FlexMarkdownCodec {
                     props: relationship.props.clone(),
                 })
                 .collect(),
+            images: flexuml_domain::images::used(diagram)
+                .into_iter()
+                .map(|(id, uri)| (id.to_owned(), uri.to_owned()))
+                .collect(),
         };
         let block_yaml = serde_yaml::to_string(&block)
             .map_err(|error| MarkdownError::InvalidModelBlock(error.to_string()))?;
@@ -710,6 +717,7 @@ impl FlexMarkdownCodec {
                     },
                 )
                 .collect(),
+            images: block.images.into(),
         };
         Ok(diagram)
     }

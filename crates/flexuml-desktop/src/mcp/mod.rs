@@ -9,6 +9,7 @@
 pub mod diff;
 pub mod history;
 pub mod ops;
+pub mod pictures;
 pub mod prompts;
 pub mod schema;
 pub mod server;
@@ -706,7 +707,10 @@ impl McpManager {
         &self,
         provided: Option<DiagramDto>,
     ) -> Result<LiveDocument, String> {
-        if let Some(diagram) = provided {
+        if let Some(mut diagram) = provided {
+            if let Some(cached) = self.cached_document() {
+                pictures::restore(&mut diagram, &cached.diagram.images);
+            }
             let markdown = self
                 .service
                 .encode_markdown(&diagram.clone().into_domain()?)
@@ -771,6 +775,7 @@ impl McpManager {
         dirty: bool,
         open: bool,
     ) -> Result<SyncOutcome, String> {
+        pictures::adopt(&mut document.diagram);
         let domain = document.domain()?;
         self.service
             .validate(&domain)

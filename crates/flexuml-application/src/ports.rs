@@ -48,6 +48,7 @@ pub enum ExportFormat {
     PlantUml,
     Svg,
     Png,
+    Pdf,
 }
 
 impl ExportFormat {
@@ -57,6 +58,7 @@ impl ExportFormat {
             "plantuml" | "puml" => Some(ExportFormat::PlantUml),
             "svg" => Some(ExportFormat::Svg),
             "png" => Some(ExportFormat::Png),
+            "pdf" => Some(ExportFormat::Pdf),
             _ => None,
         }
     }
@@ -67,6 +69,7 @@ impl ExportFormat {
             ExportFormat::PlantUml => "plantuml",
             ExportFormat::Svg => "svg",
             ExportFormat::Png => "png",
+            ExportFormat::Pdf => "pdf",
         }
     }
 
@@ -76,11 +79,12 @@ impl ExportFormat {
             ExportFormat::PlantUml => "PlantUML",
             ExportFormat::Svg => "SVG",
             ExportFormat::Png => "PNG",
+            ExportFormat::Pdf => "PDF",
         }
     }
 
     pub fn is_binary(self) -> bool {
-        matches!(self, ExportFormat::Png)
+        matches!(self, ExportFormat::Png | ExportFormat::Pdf)
     }
 
     pub fn extension(self) -> &'static str {
@@ -89,6 +93,7 @@ impl ExportFormat {
             ExportFormat::PlantUml => "puml",
             ExportFormat::Svg => "svg",
             ExportFormat::Png => "png",
+            ExportFormat::Pdf => "pdf",
         }
     }
 }
@@ -104,7 +109,7 @@ pub trait MarkdownCodec: Send + Sync {
 pub trait DocumentStore: Send + Sync {
     fn read(&self, location: &str) -> Result<String, AppError>;
     fn write(&self, location: &str, contents: &str) -> Result<(), AppError>;
-    /// Write raw bytes (used by binary exports such as PNG).
+    /// Write raw bytes (used by binary exports such as PNG and PDF).
     fn write_bytes(&self, location: &str, contents: &[u8]) -> Result<(), AppError> {
         let text = std::str::from_utf8(contents).map_err(|_| {
             AppError::Storage(format!("cannot write binary content to `{location}`"))
@@ -121,7 +126,7 @@ pub struct ProfileDefaults {
     pub project: String,
 }
 
-/// Per-export choices for the SVG/PNG decorations (UML frame, centred title,
+/// Per-export choices for the SVG/PNG/PDF decorations (UML frame, centred title,
 /// title block). Switches left at `None` follow the diagram front matter;
 /// `Some(false)` hides a decoration, `Some(true)` forces it on.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -152,7 +157,7 @@ pub trait DiagramExporter: Send + Sync {
         self.export_bytes(diagram, format)
     }
     /// Export to raw bytes. Text formats delegate to [`DiagramExporter::export`];
-    /// binary formats such as PNG override this method.
+    /// binary formats such as PNG and PDF override this method.
     fn export_bytes(&self, diagram: &Diagram, format: ExportFormat) -> Result<Vec<u8>, AppError> {
         self.export(diagram, format).map(String::into_bytes)
     }
@@ -321,6 +326,8 @@ mod tests {
         assert_eq!(ExportFormat::from_id("PNG"), Some(ExportFormat::Png));
         assert_eq!(ExportFormat::from_id(" Svg "), Some(ExportFormat::Svg));
         assert_eq!(ExportFormat::from_id("PUML"), Some(ExportFormat::PlantUml));
-        assert_eq!(ExportFormat::from_id("pdf"), None);
+        assert_eq!(ExportFormat::from_id("Pdf"), Some(ExportFormat::Pdf));
+        assert!(ExportFormat::Pdf.is_binary());
+        assert_eq!(ExportFormat::from_id("jpg"), None);
     }
 }

@@ -19,10 +19,16 @@ fn check(family: &str) {
         let (lat, expected) = (number(7), number(8));
         let size = (number(4), number(5));
         let mut tested = element("a", fields[1], fields[3], (100.0, 200.0), size);
-        if fields[2] != "-" {
-            tested
-                .props
-                .insert("shape".to_owned(), fields[2].to_owned());
+        for (index, entry) in fields[2].split(';').enumerate() {
+            match entry.split_once('=') {
+                Some((key, value)) => {
+                    tested.props.insert(key.to_owned(), value.replace('_', " "));
+                }
+                None if index == 0 && entry != "-" => {
+                    tested.props.insert("shape".to_owned(), entry.to_owned());
+                }
+                None => {}
+            }
         }
         let other = element("b", "class", "b", (900.0, 900.0), (100.0, 60.0));
         let waypoint = match fields[6] {
@@ -73,7 +79,7 @@ macro_rules! families {
 
 families!(
     ellipse, circle, interface, actor, port, diamond, bar, cube, fold, signal, rounded, package,
-    store, graph, ai
+    store, graph, ai, shape, trapezoid, cuboid, tensor, tokens, neurons, polygon, matrix, image
 );
 
 #[test]

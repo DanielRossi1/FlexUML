@@ -1,5 +1,6 @@
 // Bridge to the Tauri backend (driving adapter) with a browser mock fallback.
 
+import { usedImages } from "./images.js";
 import { mockInvoke, mockOpenDialog, mockSaveDialog } from "./mock.js";
 
 const tauri = typeof window !== "undefined" ? window.__TAURI__ : null;
@@ -44,38 +45,61 @@ export async function invoke(command, args = {}) {
   }
 }
 
+// A 1x1 picture that stands in for the real ones in layout and analysis calls,
+// which only need to know that an id has a picture.
+const STUB = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+const hasPictures = (diagram) => diagram?.images && Object.keys(diagram.images).length > 0;
+const stubbed = (diagram) => (hasPictures(diagram)
+  ? { ...diagram, images: Object.fromEntries(Object.keys(diagram.images).map((id) => [id, STUB])) }
+  : diagram);
+
+// Runs a layout call without the pictures and puts them back in its diagram.
+async function withoutPictures(diagram, call) {
+  const result = await call(stubbed(diagram));
+  const target = result?.diagram ?? result;
+  if (hasPictures(diagram) && target?.elements) target.images = diagram.images;
+  return result;
+}
+
+// Only the pictures some element uses are written.
+const pruned = (diagram) => (hasPictures(diagram) ? { ...diagram, images: usedImages(diagram) } : diagram);
+
 export const api = {
   getCatalog: () => invoke("get_catalog"),
   newDiagram: (kind, title = null) => invoke("new_diagram", { kind, title }),
-  encodeMarkdown: (diagram) => invoke("encode_markdown", { diagram }),
+  encodeMarkdown: (diagram) => invoke("encode_markdown", { diagram: pruned(diagram) }),
+  // The editor text leaves the picture data out.
+  encodeMarkdownForEditor: (diagram) => invoke("encode_markdown", { diagram: hasPictures(diagram) ? { ...diagram, images: {} } : diagram }),
   parseMarkdown: (markdown) => invoke("parse_markdown", { markdown }),
   openDocument: (path) => invoke("open_document", { path }),
   importMermaid: (source, markdown) => invoke("import_mermaid", { source, markdown }),
   importMermaidFile: (path) => invoke("import_mermaid_file", { path }),
-  saveDocument: (path, diagram) => invoke("save_document", { path, diagram }),
+  saveDocument: (path, diagram) => invoke("save_document", { path, diagram: pruned(diagram) }),
   // `options`: { frame, showTitle, titleBlock, sourcePath, scale } (all optional).
-  exportDiagram: (diagram, format, options = null) => invoke("export_diagram", { diagram, format, options }),
+  exportDiagram: (diagram, format, options = null) => invoke("export_diagram", { diagram: pruned(diagram), format, options }),
   exportDiagramBytes: (diagram, format, options = null) =>
-    invoke("export_diagram_bytes", { diagram, format, options }),
+    invoke("export_diagram_bytes", { diagram: pruned(diagram), format, options }),
   saveExportFile: (path, diagram, format, options = null) =>
-    invoke("save_export_file", { path, diagram, format, options }),
+    invoke("save_export_file", { path, diagram: pruned(diagram), format, options }),
   settingsGet: () => invoke("settings_get"),
   settingsSave: (settings) => invoke("settings_save", { settings }),
+  saveBlocksFile: (path, contents) => invoke("save_blocks_file", { path, contents }),
   getExample: (kind) => invoke("get_example", { kind }),
   layoutDiagram: (diagram, direction = "left-to-right", options = null) =>
-    invoke("layout_diagram", { diagram, direction, options }),
+    withoutPictures(diagram, (d) => invoke("layout_diagram", { diagram: d, direction, options })),
   applyPalette: (diagram, palette, overwrite = false) =>
-    invoke("apply_palette_command", { diagram, palette, overwrite }),
+    withoutPictures(diagram, (d) => invoke("apply_palette_command", { diagram: d, palette, overwrite })),
   // Layout services (all computed by the Rust domain; see layout_commands.rs).
-  analyzeLayout: (diagram, options = null) => invoke("analyze_layout", { diagram, options }),
+  analyzeLayout: (diagram, options = null) => invoke("analyze_layout", { diagram: stubbed(diagram), options }),
   // `previous` is the diagram before the move: locked routes follow their elements.
   settleMove: (diagram, ids, reroute, options = null, previous = null) =>
-    invoke("settle_move", { diagram, ids, reroute, previous, options }),
-  fitContainer: (diagram, id, options = null) => invoke("fit_container_command", { diagram, id, options }),
+    withoutPictures(diagram, (d) => invoke("settle_move", { diagram: d, ids, reroute, previous: stubbed(previous), options })),
+  fitContainer: (diagram, id, options = null) =>
+    withoutPictures(diagram, (d) => invoke("fit_container_command", { diagram: d, id, options })),
   routeRelationship: (diagram, relationshipId, hint = null, options = null) =>
-    invoke("route_relationship_command", { diagram, relationshipId, hint, options }),
+    invoke("route_relationship_command", { diagram: stubbed(diagram), relationshipId, hint, options }),
   findFreePosition: (diagram, kind, width, height, x, y, options = null) =>
-    invoke("find_free_position_command", { diagram, kind, width, height, x, y, options }),
+    invoke("find_free_position_command", { diagram: stubbed(diagram), kind, width, height, x, y, options }),
   pollDocument: (path, sinceMs = null) => invoke("poll_document", { path, sinceMs }),
   mcpStatus: () => invoke("mcp_status"),
   mcpAttach: () => invoke("mcp_attach"),
@@ -145,10 +169,12 @@ export async function chooseSavePath(defaultName, kind = "document") {
   else if (kind === "plantuml") filters = [{ name: "PlantUML", extensions: ["puml", "plantuml", "pu"] }];
   else if (kind === "svg") filters = [{ name: "SVG image", extensions: ["svg"] }];
   else if (kind === "png") filters = [{ name: "PNG image", extensions: ["png"] }];
+  else if (kind === "pdf") filters = [{ name: "PDF document", extensions: ["pdf"] }];
+  else if (kind === "blocks") filters = [{ name: "FlexUML blocks", extensions: ["json"] }];
   else filters = [{ name: "FlexUML Markdown", extensions: ["md"] }];
   if (tauriDialog && tauriDialog.save) {
     const selected = await tauriDialog.save({
-      title: kind === "document" ? "Save FlexUML diagram" : "Export diagram",
+      title: kind === "document" ? "Save FlexUML diagram" : kind === "blocks" ? "Export blocks" : "Export diagram",
       defaultPath: defaultName,
       filters,
     });

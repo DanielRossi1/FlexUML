@@ -6,6 +6,8 @@
 // mirror `text.rs`, so the canvas and the SVG export draw the same shapes.
 
 import { wrapLines } from "./metrics.js";
+import { elementStyle, shapeOf, shapeRadius, shapePolygon, cuboidDepth, cornerRadius } from "./style.js";
+import { NN_FIGURES, figureArea, tensorLook, sheetsOf, neuronsOf, matrixOf } from "./nn.js";
 
 export { wrapLines };
 
@@ -93,8 +95,8 @@ const ACTOR_FEET = 72;
 
 function isEllipse(el) {
   if (el.kind === "use_case" || el.kind === "dfd_process") return true;
-  const shape = el.props && el.props.shape;
-  return el.kind === "graph_node" && (shape === "ellipse" || shape === "circle");
+  const shape = shapeOf(el);
+  return shape === "ellipse" || shape === "circle";
 }
 
 // The text drawn below the figure of an actor, interface or port.
@@ -162,6 +164,107 @@ function belowLabel(el, side, lat, cx, cy, radius, bottom, reach) {
   return side === "top" ? cy - reach(off) - y : y + h - bottom;
 }
 
+// Depth of a cuboid of depth `d` in the box `r`.
+function cuboidOutline(r, d, side, lat) {
+  if (side === "left") return Math.max(0, r.y + d - lat);
+  if (side === "top") return Math.max(0, r.x + d - lat);
+  if (side === "right") return Math.max(0, lat - (r.y + r.h - d));
+  return Math.max(0, lat - (r.x + r.w - d));
+}
+
+// Depth of a trapezoid: where the line at `lat` first crosses its edges.
+function trapezoidOutline(el, side, lat) {
+  return polygonOutline(el, shapePolygon(el, "trapezoid"), side, lat);
+}
+
+// The first crossing of a polygon seen from `side`, null when the line misses.
+function polygonOutline(el, points, side, lat) {
+  const lateral = side === "left" || side === "right";
+  const hits = [];
+  points.forEach(([x1, y1], i) => {
+    const [x2, y2] = points[(i + 1) % points.length];
+    const [a1, b1, a2, b2] = lateral ? [y1, x1, y2, x2] : [x1, y1, x2, y2];
+    if (lat < Math.min(a1, a2) - 1e-9 || lat > Math.max(a1, a2) + 1e-9) return;
+    if (Math.abs(a2 - a1) < 1e-12) hits.push(b1, b2);
+    else hits.push(b1 + ((b2 - b1) * (lat - a1)) / (a2 - a1));
+  });
+  if (!hits.length) return null;
+  const { x, y, w, h } = rectOf(el);
+  if (side === "left") return Math.min(...hits) - x;
+  if (side === "top") return Math.min(...hits) - y;
+  return side === "right" ? x + w - Math.max(...hits) : y + h - Math.max(...hits);
+}
+
+// Outline of an element drawn with a library shape (not an ellipse).
+function shapeDepth(el, shape, side, lat) {
+  const { x, y, w, h } = rectOf(el);
+  const lateral = side === "left" || side === "right";
+  const [lo, hi] = lateral ? [y, y + h] : [x, x + w];
+  const [mid, half, across] = lateral ? [y + h / 2, h / 2, w / 2] : [x + w / 2, w / 2, h / 2];
+  const off = half > 0 ? Math.abs(lat - mid) / half : 0;
+  if (shape === "diamond") return across * off;
+  if (shape === "hexagon") {
+    const inset = Math.max(1e-9, Math.min(h * 0.28, w * 0.22));
+    if (lateral) return inset * off;
+    return (Math.max(0, x + inset - lat, lat - (x + w - inset)) / inset) * across;
+  }
+  if (shape === "parallelogram") {
+    const skew = Math.max(1e-9, Math.min(h * 0.32, w * 0.2));
+    const down = h > 0 ? (lat - y) / h : 0;
+    if (side === "left") return skew * (1 - down);
+    if (side === "right") return skew * down;
+    if (side === "top") return h * Math.max(0, (x + skew - lat) / skew);
+    return h * Math.max(0, (lat - (x + w - skew)) / skew);
+  }
+  if (shape === "trapezoid") return trapezoidOutline(el, side, lat);
+  if (shape === "polygon") return polygonOutline(el, shapePolygon(el, shape), side, lat);
+  if (shape === "cylinder") {
+    return lateral ? 0 : Math.min(12, h / 8) * (1 - Math.sqrt(Math.max(0, 1 - off * off)));
+  }
+  if (shape === "octagon") {
+    const c = Math.min(16, h / 4, w / 4);
+    return Math.max(0, lo + c - lat, lat - (hi - c));
+  }
+  if (shape === "cuboid") return cuboidOutline({ x, y, w, h }, cuboidDepth(el), side, lat);
+  return corner(lat, lo, hi, shapeRadius(el, shape));
+}
+
+// Outline of a tensor, token sequence or neuron layer: the figure in its area,
+// and the box bottom under a caption.
+function figureDepth(el, side, lat) {
+  const { x, y, w, h } = rectOf(el);
+  const area = figureArea(el);
+  const lateral = side === "left" || side === "right";
+  if (lateral ? lat < y - 1e-9 || lat > y + area.h + 1e-9 : lat < x - 1e-9 || lat > x + w + 1e-9) return null;
+  if (side === "bottom" && area.caption.height) return 0;
+  // A figure shorter than its box leaves a gap under it.
+  const gap = side === "bottom" ? h - area.h : 0;
+  // The depth inside the rounded box `frame` of the figure, null beside it.
+  const boxed = (frame, radius) => {
+    const [from, to] = lateral ? [frame.y, frame.y + frame.h] : [frame.x, frame.x + frame.w];
+    if (lat < from - 1e-9 || lat > to + 1e-9) return null;
+    const inset = {
+      left: frame.x - area.x,
+      right: area.x + area.w - (frame.x + frame.w),
+      top: frame.y - area.y,
+      bottom: area.y + area.h - (frame.y + frame.h),
+    }[side];
+    return gap + inset + corner(lat, from, to, radius);
+  };
+  if (el.kind === "nn_neurons") {
+    const { capsule } = neuronsOf(el, area);
+    return boxed(capsule, capsule.rx);
+  }
+  if (el.kind === "nn_tokens") return boxed(area, 0);
+  if (el.kind === "nn_matrix") return boxed(matrixOf(el, area).grid, 0);
+  if (el.kind === "image") return boxed(area, cornerRadius(el, 0));
+  const look = tensorLook(el);
+  if (look === "volume") return gap + cuboidOutline(area, cuboidDepth(el, area.w, area.h), side, lat);
+  if (look === "flat") return boxed(area, 3);
+  const depths = sheetsOf(el, area).sheets.map((sheet) => boxed(sheet, 2)).filter((depth) => depth !== null);
+  return depths.length ? Math.min(...depths) : null;
+}
+
 // How far inside its side of the box the drawn outline lies at `lat`, or null
 // when the line at `lat` misses the shape.
 function outlineDepth(el, side, lat) {
@@ -175,6 +278,7 @@ function outlineDepth(el, side, lat) {
   const [mid, half, across] = lateral ? [cy, h / 2, w / 2] : [cx, w / 2, h / 2];
   const off = half > 0 ? Math.abs(lat - mid) / half : 0;
   const kind = el.kind;
+  if (NN_FIGURES.has(kind)) return figureDepth(el, side, lat);
   if (kind === "actor") {
     if (lateral) return lat >= y + ACTOR_HEAD && lat <= y + ACTOR_FEET ? Math.max(0, w / 2 - ACTOR_HALF) : null;
     if (Math.abs(lat - cx) > ACTOR_HALF) return null;
@@ -201,10 +305,16 @@ function outlineDepth(el, side, lat) {
   if (isEllipse(el)) return round(Math.max(half, 1e-9), across);
   const radius = nodeRadius(el);
   if (radius !== null) return round(radius, radius);
+  const shape = shapeOf(el);
+  if (shape) return shapeDepth(el, shape, side, lat);
   const rounded = (r) => corner(lat, lo, hi, r);
+  // Cards that are not one rounded box keep their own outline.
+  const own = elementStyle(el).radius;
+  if (own !== null && kind !== "ai_memory" && !kind.endsWith("lifeline")) return rounded(Math.min(own, w / 2, h / 2));
   switch (kind) {
     case "system_boundary": case "partition": return rounded(16);
     case "architecture_boundary": case "graph_group": return rounded(18);
+    case "nn_group": return rounded(18);
     case "state_region": return rounded(8);
     case "decision_node": case "merge_node": case "choice_pseudo": {
       const a = half - 2;
@@ -257,24 +367,6 @@ function outlineDepth(el, side, lat) {
       if (side === "top") return lat < x + 8 ? 8 : 0;
       if (side === "right") return lat > bottom - 8 ? 8 : 0;
       return lat > right - 8 ? 8 : 0;
-    case "graph_node": {
-      const shape = el.props && el.props.shape;
-      if (shape === "diamond") return across * off;
-      if (shape === "hexagon") {
-        const inset = Math.max(1e-9, Math.min(h * 0.28, w * 0.22));
-        if (lateral) return inset * off;
-        return (Math.max(0, x + inset - lat, lat - (right - inset)) / inset) * across;
-      }
-      if (shape === "parallelogram") {
-        const skew = Math.max(1e-9, Math.min(h * 0.32, w * 0.2));
-        const down = h > 0 ? (lat - y) / h : 0;
-        if (side === "left") return skew * (1 - down);
-        if (side === "right") return skew * down;
-        if (side === "top") return h * Math.max(0, (x + skew - lat) / skew);
-        return h * Math.max(0, (lat - (right - skew)) / skew);
-      }
-      return rounded(shape === "rounded" || shape === "pill" ? Math.min(30, h / 2) : 10);
-    }
     case "class": case "interface": case "abstract_class": case "enum": case "object": case "stereotype":
     case "metaclass": case "c4_person": case "c4_system": case "c4_external_system": case "c4_container":
     case "c4_component": case "c4_code": case "c4_database": return rounded(Math.min(12, h / 2));
@@ -323,6 +415,7 @@ function outlineAt(el, side, lat) {
 function portCenter(el) {
   const { x, y, w, h } = rectOf(el);
   const mid = { x: x + w / 2, y: y + h / 2 };
+  if (NN_FIGURES.has(el.kind)) return { x: mid.x, y: y + figureArea(el).h / 2 };
   if (el.kind === "actor") return { x: mid.x, y: y + 12 + Math.min(h, 72) / 2 };
   if (el.kind === "port") return { x: mid.x, y: y + 7 + Math.max(8, Math.min(22, w - 8, h - 20)) / 2 };
   if (el.kind === "provided_interface" || el.kind === "required_interface") {
@@ -353,7 +446,7 @@ function reachEnd(points, el, other) {
   const side = sideToward(sign > 0);
   const lat = across(end);
   if (outlineAt(el, side, lat) !== null) return;
-  const figure = smallFigure(el) || rectOf(el);
+  const figure = smallFigure(el) || (NN_FIGURES.has(el.kind) ? { ...rectOf(el), h: figureArea(el).h } : rectOf(el));
   const size = horizontal ? figure.h : figure.w;
   const center = across(portCenter(el));
   // A square looks attached up to its edges, a round figure does not.
@@ -420,7 +513,7 @@ function orthogonalRoute(start, end) {
 // Lines between a container and its own content (mirrors `layout/inner.rs`).
 // ---------------------------------------------------------------------------
 
-const BACK_KINDS = new Set(["architecture_boundary", "system_boundary", "partition", "state_region", "fragment", "timing_lifeline", "graph_group"]);
+const BACK_KINDS = new Set(["architecture_boundary", "system_boundary", "partition", "state_region", "fragment", "timing_lifeline", "graph_group", "nn_group"]);
 const MIN_LENGTH = 16;
 const SPREAD = 0.4;
 const NODE_EDGE = 24;

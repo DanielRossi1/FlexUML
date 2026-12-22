@@ -107,6 +107,162 @@ export const BOLD = [
     1757, 1603, 1603, 1603, 1603,
 ];
 
+// ---------------------------------------------------------------------------
+// Math text. Mirrors `text::rich`. `_{...}` and `^{...}` are sub and
+// superscripts, `\name` is a symbol. Each character inside a script becomes a
+// private code point, so wrapping and measuring work character by character.
+// These code points are never written to a file.
+// ---------------------------------------------------------------------------
+
+const SUB = 0xF0000;
+const SUP = 0x100000;
+const SCRIPT_SCALE = 0.7;
+const SUB_SHIFT = 0.22;
+const SUP_SHIFT = -0.36;
+
+const SYMBOLS = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η",
+  theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο",
+  pi: "π", varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ",
+  phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
+  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Upsilon: "Υ", Phi: "Φ",
+  Psi: "Ψ", Omega: "Ω",
+  times: "×", cdot: "·", pm: "±", leq: "≤", geq: "≥", neq: "≠", approx: "≈", in: "∈", sum: "∑", prod: "∏",
+  infty: "∞", nabla: "∇", partial: "∂", rightarrow: "→", leftarrow: "←", odot: "⊙", oplus: "⊕",
+  otimes: "⊗", ell: "ℓ", sqrt: "√",
+};
+
+// A command counts only at the start or after one of these, so Windows paths
+// stay as they are.
+const OPENS_COMMAND = /^[\s0-9([{,=+\-*/|^_]$/u;
+
+// The [symbol, length] of the command just after a backslash, or null.
+function command(rest) {
+  for (const [source, symbol] of [["mathbb{R}", "ℝ"], ["mathcal{L}", "ℒ"]]) {
+    if (rest.startsWith(source)) return [symbol, source.length];
+  }
+  const name = /^\p{Alphabetic}*/u.exec(rest)[0];
+  return Object.hasOwn(SYMBOLS, name) ? [SYMBOLS[name], name.length] : null;
+}
+
+function replaceCommands(text) {
+  let out = "";
+  let previous = null;
+  let i = 0;
+  while (i < text.length) {
+    const ch = String.fromCodePoint(text.codePointAt(i));
+    i += ch.length;
+    if (ch === "\\" && (previous === null || OPENS_COMMAND.test(previous))) {
+      const found = command(text.slice(i));
+      if (found) {
+        previous = text[i + found[1] - 1];
+        out += found[0];
+        i += found[1];
+        continue;
+      }
+    }
+    out += ch;
+    previous = ch;
+  }
+  return out;
+}
+
+function scripted(text, base) {
+  let out = "";
+  for (const ch of text) {
+    const code = ch.codePointAt(0);
+    out += code < 0xFFFE ? String.fromCodePoint(base + code) : ch;
+  }
+  return out;
+}
+
+// The [text, end] of a script whose text starts at `start`, or null when it is
+// empty or not closed on this line. A script inside it is written at the same
+// height. Mirrors `rich::script_body`.
+function scriptBody(text, start) {
+  let body = "";
+  const open = [true];
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "\n") return null;
+    if (ch === "{") {
+      const script = body.endsWith("_") || body.endsWith("^");
+      body = script ? body.slice(0, -1) : body + ch;
+      open.push(script);
+    } else if (ch === "}") {
+      if (!open.pop()) body += ch;
+      if (!open.length) return body ? [body, i + 1] : null;
+    } else {
+      body += ch;
+    }
+  }
+  return null;
+}
+
+// Commands become symbols and the characters of scripts private code points.
+// A script inside a script keeps the height of the outer one, and an unclosed
+// brace stays as written. Encoding twice changes nothing.
+export function encode(value) {
+  const text = String(value ?? "");
+  if (!text.includes("\\") && !text.includes("_{") && !text.includes("^{")) return text;
+  const source = replaceCommands(text);
+  let out = "";
+  for (let i = 0; i < source.length; i += 1) {
+    const mark = source[i];
+    const found = (mark === "_" || mark === "^") && source[i + 1] === "{" ? scriptBody(source, i + 2) : null;
+    if (found) {
+      out += scripted(found[0], mark === "_" ? SUB : SUP);
+      i = found[1] - 1;
+    } else {
+      out += mark;
+    }
+  }
+  return out;
+}
+
+// { code, script } of one encoded character: -1 sub, 1 super, 0 plain.
+function decodeChar(code) {
+  if (code >= SUP && code < SUP + 0xFFFE) return { code: code - SUP, script: 1 };
+  if (code >= SUB && code < SUB + 0xFFFE) return { code: code - SUB, script: -1 };
+  return { code, script: 0 };
+}
+
+// Runs of equal script level: [{ text, script }].
+export function runs(value) {
+  const out = [];
+  for (const ch of encode(value)) {
+    const { code, script } = decodeChar(ch.codePointAt(0));
+    const last = out[out.length - 1];
+    const plainChar = String.fromCodePoint(code);
+    if (last && last.script === script) last.text += plainChar;
+    else out.push({ text: plainChar, script });
+  }
+  return out;
+}
+
+function escapeXml(text) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+// Escaped content of an SVG <text> of font size `size`, scripts as <tspan>.
+// With `close` the baseline is restored at the end, for text that goes on.
+export function richContent(value, size, close = false) {
+  const parts = runs(value);
+  if (parts.every((part) => part.script === 0)) return escapeXml(parts.map((part) => part.text).join(""));
+  const round = (v) => Math.round(v * 100) / 100;
+  let shift = 0;
+  const spans = parts.map(({ text, script }) => {
+    const next = script < 0 ? SUB_SHIFT * size : script > 0 ? SUP_SHIFT * size : 0;
+    const dy = round(next - shift);
+    shift = next;
+    if (!script && !dy) return escapeXml(text);
+    const font = script ? ` font-size="${round(size * SCRIPT_SCALE)}"` : "";
+    return `<tspan dy="${dy}"${font}>${escapeXml(text)}</tspan>`;
+  }).join("");
+  return close && shift ? `${spans}<tspan dy="${round(-shift)}">\u200b</tspan>` : spans;
+}
+
 // Width in em of a character the tables do not cover (another script, a
 // symbol): wide for CJK and emoji, else a generous average.
 function fallback(code) {
@@ -117,7 +273,9 @@ function fallback(code) {
   return wide ? 1.0 : 0.68;
 }
 
-function advance(code, table) {
+function advance(point, table) {
+  const { code, script } = decodeChar(point);
+  if (script) return SCRIPT_SCALE * advance(code, table);
   let base = 0;
   for (const [lo, hi] of RANGES) {
     if (code >= lo && code <= hi) {
@@ -133,13 +291,13 @@ function advance(code, table) {
 export function textWidth(text, size, bold = false) {
   const table = bold ? BOLD : REGULAR;
   let em = 0;
-  for (const ch of String(text ?? "")) em += advance(ch.codePointAt(0), table);
+  for (const ch of encode(text)) em += advance(ch.codePointAt(0), table);
   return em * size;
 }
 
 // Cuts `text` to `maxWidth`, ending with "…". Mirrors `text::truncate_width`.
 export function truncateWidth(text, maxWidth, size, bold = false) {
-  const value = String(text ?? "");
+  const value = encode(text);
   if (textWidth(value, size, bold) <= maxWidth) return value;
   const chars = [...value];
   let used = textWidth("…", size, bold);
@@ -170,7 +328,7 @@ function breakWord(word, maxWidth, size, bold) {
 // Mirrors `text::wrap_lines` / `wrap_lines_bold`. With `split`, words wider
 // than the line are broken instead of cut (note bodies).
 export function wrapLines(text, maxWidth, size, maxLines, bold = false, split = false) {
-  const raw = String(text ?? "").trim();
+  const raw = encode(text).trim();
   if (!raw) return [];
   const lines = [];
   for (const paragraph of raw.split("\n")) {

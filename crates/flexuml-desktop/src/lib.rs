@@ -92,6 +92,7 @@ pub fn run() {
             commands::get_example,
             commands::settings_get,
             commands::settings_save,
+            settings::save_blocks_file,
             commands::layout_diagram,
             commands::apply_palette_command,
             commands::poll_document,

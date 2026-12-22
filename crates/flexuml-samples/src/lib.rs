@@ -37,6 +37,7 @@ pub fn sample_markdown(kind: DiagramKind) -> &'static str {
         DiagramKind::Dfd => sample!("dfd"),
         DiagramKind::Graph => sample!("graph"),
         DiagramKind::AiArchitecture => sample!("ai-architecture"),
+        DiagramKind::NeuralArchitecture => sample!("neural-architecture"),
     }
 }
 

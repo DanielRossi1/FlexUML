@@ -604,15 +604,22 @@ pub(super) fn text_issues(
                     let h = text::block_height(lines.len(), 13.0);
                     (c.y - h / 2.0, h)
                 });
-                (
-                    el.id.clone(),
-                    Rect {
-                        x: c.x - widest / 2.0,
-                        y,
-                        w: widest,
-                        h,
-                    },
-                )
+                let mut band = Rect {
+                    x: c.x - widest / 2.0,
+                    y,
+                    w: widest,
+                    h,
+                };
+                // A vertical text runs along the height.
+                if crate::neural::is_vertical_text(el) {
+                    band = Rect {
+                        x: c.x - h / 2.0,
+                        y: c.y - widest / 2.0,
+                        w: h,
+                        h: widest,
+                    };
+                }
+                (el.id.clone(), band)
             })
         })
         .collect();

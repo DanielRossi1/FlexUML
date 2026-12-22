@@ -88,6 +88,8 @@ pub struct AppSettings {
     pub panels: BTreeMap<String, bool>,
     /// Recent documents, newest first (objects with a `path`).
     pub recents: Vec<Value>,
+    /// Blocks made by the user, as the UI stores them.
+    pub blocks: Vec<Value>,
 }
 
 impl Default for AppSettings {
@@ -107,6 +109,7 @@ impl Default for AppSettings {
             window: WindowState::default(),
             panels: BTreeMap::new(),
             recents: Vec::new(),
+            blocks: Vec::new(),
         }
     }
 }
@@ -165,6 +168,7 @@ impl AppSettings {
             window: field(&object, "window"),
             panels: field(&object, "panels"),
             recents: field(&object, "recents"),
+            blocks: field(&object, "blocks"),
         };
         settings.sanitized()
     }
@@ -184,6 +188,7 @@ impl AppSettings {
                 .is_some_and(|path| !path.is_empty())
         });
         self.recents.truncate(MAX_RECENTS);
+        self.blocks.retain(Value::is_object);
         self
     }
 }

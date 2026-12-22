@@ -1,4 +1,4 @@
-// Decorative mini previews for the 22 diagram kinds shown on the welcome
+// Decorative mini previews for the 23 diagram kinds shown on the welcome
 // screen. They are small schematic drawings in the colours of the diagram
 // families (see styles.css). They are not renderings of real documents.
 // Every thumbnail uses the same margins, stroke widths and arrowhead size.
@@ -40,6 +40,11 @@ function box(x, y, w, h, o = {}) {
 // A package: a tab above a body.
 function pkg(x, y, w, h) {
   return `<rect x="${x}" y="${y - 8}" width="28" height="10" rx="3" fill="var(--k-soft)" stroke="var(--k-border)" stroke-width="1.4"/>` + box(x, y, w, h, { head: false, bar: true });
+}
+
+// Stacked sheets of a feature map, the back one first.
+function sheetStack(x, y, w, h) {
+  return [2, 1, 0].map((i) => `<rect x="${x + i * 3}" y="${y + (2 - i) * 4}" width="${w}" height="${h}" rx="2" fill="var(--k-soft)" stroke="var(--k-border)" stroke-width="1.4"/>`).join("");
 }
 
 // A UML actor with its hand at (cx + 8, cy - 6).
@@ -292,6 +297,18 @@ const THUMBS = {
     edge([[114, 36], [131, 36], [131, 28], [148, 28]], { head: 'filled' }) +
     edge([[114, 44], [131, 44], [131, 76], [148, 76]], { head: 'filled' }) +
     edge([[88, 52], [88, 68]], { head: 'filled' })
+  ),
+  "neural-architecture": () => svg(
+    fam('green', [0, 1, 2].map((i) => `<rect x="8" y="${33 + i * 15}" width="22" height="12" rx="2" fill="var(--k-soft)" stroke="var(--k-border)" stroke-width="1.4"/>`).join("")) +
+    fam('blue', sheetStack(46, 30, 26, 40)) +
+    fam('teal', `<polygon points="96,34 122,44 122,64 96,74" fill="var(--k-soft)" stroke="var(--k-border)" stroke-width="1.4" stroke-linejoin="round"/>`) +
+    fam('violet', box(138, 40, 36, 28, { rx: 7, head: false, bar: true })) +
+    fam('slate', `<circle cx="198" cy="54" r="10" fill="var(--k-soft)" stroke="var(--k-border)" stroke-width="1.4"/><path d="M198 49V59M193 54H203" ${LINE}/>`) +
+    edge([[30, 54], [46, 54]], { head: 'filled' }) +
+    edge([[78, 54], [96, 54]], { head: 'filled' }) +
+    edge([[122, 54], [138, 54]], { head: 'filled' }) +
+    edge([[174, 54], [188, 54]], { head: 'filled' }) +
+    edge([[87, 54], [87, 14], [198, 14], [198, 44]], { dash: true, head: 'filled' })
   ),
 };
 

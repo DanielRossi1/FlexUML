@@ -37,6 +37,7 @@ const ICONS = {
   circle: `<circle ${STROKE} cx="12" cy="12" r="8"/>`,
   rows: `<rect ${STROKE} x="3" y="4" width="18" height="16" rx="2"/><path ${STROKE} d="M3 10h18M3 15h18"/>`,
   diamond: `<path ${STROKE} d="m12 3 9 9-9 9-9-9z"/>`,
+  network: `<circle ${STROKE} cx="5" cy="6" r="2"/><circle ${STROKE} cx="5" cy="18" r="2"/><circle ${STROKE} cx="19" cy="12" r="2"/><circle ${STROKE} cx="12" cy="12" r="2"/><path ${STROKE} d="M6.7 7.2 10.3 10.8M6.7 16.8l3.6-3.6M14 12h3"/>`,
   arrow: `<path ${STROKE} d="M4 12h16"/><path ${STROKE} d="m14 6 6 6-6 6"/>`,
   hexagon: `<path ${STROKE} d="M12 2.5 20 7v10l-8 4.5L4 17V7z"/>`,
   diagram: `<rect ${STROKE} x="3" y="3" width="6" height="5" rx="1"/><rect ${STROKE} x="15" y="3" width="6" height="5" rx="1"/><rect ${STROKE} x="9" y="16" width="6" height="5" rx="1"/><path ${STROKE} d="M6 8v4h12V8M12 12v4"/>`,

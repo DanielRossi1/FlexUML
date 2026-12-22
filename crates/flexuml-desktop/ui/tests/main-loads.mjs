@@ -93,7 +93,7 @@ check("marquee selects boxes fully inside", boxesInside(boxes, { x: -5, y: -5, w
 
 
 // Containment: who may hold whom, and the parent an element gets after a move.
-const isBack = (kind) => ["architecture_boundary", "system_boundary", "partition", "fragment", "graph_group", "state_region", "timing_lifeline"].includes(kind);
+const isBack = (kind) => ["architecture_boundary", "system_boundary", "partition", "fragment", "graph_group", "state_region", "timing_lifeline", "nn_group"].includes(kind);
 const at = (id, kind, x, y, width, height, parent = null) => ({ id, kind, x, y, width, height, parent, locked: false });
 check("containers accept the right children", canContain("package", "class", isBack) && canContain("ai_agent", "ai_tool", isBack)
   && !canContain("class", "class", isBack) && !canContain("package", "port", isBack) && !canContain("timing_lifeline", "timing_state", isBack)
@@ -159,6 +159,14 @@ if (typeof process !== "undefined" && process.versions?.node) {
   const { default: Gio } = await import("gi://Gio");
   casesText = new TextDecoder().decode(Gio.File.new_for_path(casesPath).load_contents(null)[1]);
 }
+// The shape field of a case: the shape or `-`, then `;key=value` props.
+const caseProps = (field) => {
+  const [shape, ...entries] = field.split(";");
+  // `_` stands for a space, a field has none.
+  const props = Object.fromEntries(entries.map((entry) => entry.split(/=(.*)/s).slice(0, 2))
+    .map(([key, value]) => [key, value.replace(/_/g, " ")]));
+  return shape === "-" ? props : { ...props, shape };
+};
 const outlineFailures = [];
 let outlineCount = 0;
 for (const line of casesText.split("\n")) {
@@ -166,7 +174,7 @@ for (const line of casesText.split("\n")) {
   const [, kind, shape, name, width, height, side, latText, endText] = line.trim().split(/\s+/);
   const lat = Number(latText);
   const waypoint = { left: { x: 0, y: lat }, right: { x: 1000, y: lat }, top: { x: lat, y: 0 }, bottom: { x: lat, y: 1000 } }[side];
-  const element = { id: "a", kind, name, x: 100, y: 200, width: Number(width), height: Number(height), props: shape === "-" ? {} : { shape } };
+  const element = { id: "a", kind, name, x: 100, y: 200, width: Number(width), height: Number(height), props: caseProps(shape) };
   const other = { id: "b", kind: "class", name: "b", x: 900, y: 900, width: 100, height: 60, props: {} };
   const [end] = relationshipPoints({ elements: [element, other] }, { from: "a", to: "b", waypoints: [waypoint] });
   const lateral = side === "left" || side === "right";
@@ -204,7 +212,7 @@ const bentFailures = [];
 let bentCount = 0;
 for (const line of casesText.split("\n")) {
   if (!line.startsWith("bent ")) continue;
-  const [, kind, , name, width, height, side, latText, ...pairs] = line.trim().split(/\s+/);
+  const [, kind, shape, name, width, height, side, latText, ...pairs] = line.trim().split(/\s+/);
   const lat = Number(latText);
   const waypoints = {
     left: [{ x: 0, y: lat }, { x: 0, y: 930 }],
@@ -212,7 +220,7 @@ for (const line of casesText.split("\n")) {
     top: [{ x: lat, y: 0 }, { x: 950, y: 0 }],
     bottom: [{ x: lat, y: 1100 }, { x: 950, y: 1100 }],
   }[side];
-  const element = { id: "a", kind, name, x: 100, y: 200, width: Number(width), height: Number(height), props: {} };
+  const element = { id: "a", kind, name, x: 100, y: 200, width: Number(width), height: Number(height), props: caseProps(shape) };
   const other = { id: "b", kind: "class", name: "b", x: 900, y: 900, width: 100, height: 60, props: {} };
   const points = relationshipPoints({ elements: [element, other] }, { from: "a", to: "b", waypoints });
   const wrong = pairs.some((pair, i) => {

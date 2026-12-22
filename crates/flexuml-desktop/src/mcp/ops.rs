@@ -203,6 +203,10 @@ pub fn next_message_order(diagram: &Diagram) -> u32 {
 }
 
 pub fn element_default_name(kind: &str) -> String {
+    // Pictures and operators are drawn without a name.
+    if matches!(kind, "image" | "nn_op") {
+        return String::new();
+    }
     flexuml_domain::find_element(kind)
         .map(|spec| spec.default_name.to_owned())
         .filter(|name| !name.is_empty())

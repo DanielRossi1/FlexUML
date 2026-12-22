@@ -9,9 +9,11 @@
 @font-face { font-family: "Inter"; font-weight: 700; font-style: normal; font-display: block; src: url("fonts/Inter-Bold.ttf") format("truetype"); }
 @font-face { font-family: "Inter"; font-weight: 600; font-style: italic; font-display: block; src: url("fonts/Inter-SemiBoldItalic.ttf") format("truetype"); }
 @font-face { font-family: "Inter"; font-weight: 700; font-style: italic; font-display: block; src: url("fonts/Inter-BoldItalic.ttf") format("truetype"); }
+/* Math symbols that Inter does not have. One weight stands for all. */
+@font-face { font-family: "FlexUML Math"; font-weight: 100 900; font-style: normal; font-display: block; src: url("fonts/FlexUMLMath-Regular.ttf") format("truetype"); }
 
 :root {
-  --font-sans: "Inter", "Helvetica Neue", Helvetica, Arial, "Liberation Sans", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Inter", "FlexUML Math", "Helvetica Neue", Helvetica, Arial, "Liberation Sans", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", ui-monospace, Menlo, Consolas, monospace;
 
   --bg: #f4f5fb;
@@ -63,6 +65,10 @@
   --c-sh1: rgba(15, 23, 42, 0.05);
   --c-sh2: rgba(15, 23, 42, 0.03);
   --c-sh3: rgba(15, 23, 42, 0.07);
+  --c-sh1-strong: rgba(15, 23, 42, 0.13);
+  --c-sh2-strong: rgba(15, 23, 42, 0.078);
+  --c-sh3-strong: rgba(15, 23, 42, 0.182);
+  --c-cube-top: 0.45;
   --c-note: #fef9c3;
   --c-note-border: #ca8a04;
   --c-note-ink: #0f172a;
@@ -112,6 +118,10 @@ html[data-theme="dark"] {
   --c-sh1: rgba(0, 0, 0, 0.3);
   --c-sh2: rgba(0, 0, 0, 0.18);
   --c-sh3: rgba(0, 0, 0, 0.35);
+  --c-sh1-strong: rgba(0, 0, 0, 0.78);
+  --c-sh2-strong: rgba(0, 0, 0, 0.47);
+  --c-sh3-strong: rgba(0, 0, 0, 0.91);
+  --c-cube-top: 0.1;
   --c-note: #2c2716;
   --c-note-border: #8a7330;
   --c-note-ink: #f0dfa8;
@@ -661,6 +671,23 @@ html[data-theme="dark"] .k-slate {
 .shape-card.shape-head { fill: var(--k-soft); }
 .shape-card.shape-outline { fill: none; }
 .shape-line { stroke: var(--k-border, var(--c-border)); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.cube-top { fill: #fff; fill-opacity: var(--c-cube-top); }
+.cube-side { fill: var(--st-stroke, var(--k-line)); fill-opacity: 0.16; }
+
+/* Style keys of an element (see js/style.js). `st-body` marks what `fill`
+   replaces, `st-line` outlines and `st-detail` inner lines. Warning and lock
+   marks stay on top. */
+.uml-node.has-fill :is(.st-body, .shape-card:not(.shape-outline)) { fill: var(--st-fill) !important; fill-opacity: var(--st-fill-op, 1) !important; }
+.uml-node.has-fill-op :is(.st-body, .shape-card:not(.shape-outline)) { fill-opacity: var(--st-fill-op) !important; }
+.uml-node.has-stroke:not(.is-warning) :is(.st-line, .st-detail, .shape-card, .shape-line) { stroke: var(--st-stroke) !important; stroke-opacity: 1 !important; }
+.uml-node.has-sw:not(.is-warning) :is(.st-line, .shape-card) { stroke-width: var(--st-sw) !important; vector-effect: none !important; }
+.uml-node.has-dash:not(.is-warning):not(.is-locked) :is(.st-line, .shape-card) { stroke-dasharray: var(--st-dash) !important; }
+.uml-node.has-text text { fill: var(--st-text); }
+.uml-node.no-shadow .sh { display: none; }
+.uml-node.strong-shadow .sh { translate: 0 2px; }
+.uml-node.strong-shadow .sh1 { fill: var(--c-sh1-strong); }
+.uml-node.strong-shadow .sh2 { fill: var(--c-sh2-strong); }
+.uml-node.strong-shadow .sh3 { fill: var(--c-sh3-strong); }
 
 .uml-edge { pointer-events: none; }
 .uml-edge .edge-line { fill: none; stroke: var(--c-edge); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
@@ -1054,6 +1081,74 @@ html[data-theme="dark"] .k-slate {
   padding: 8px 12px; border-top: 1px solid var(--border);
   font-size: 11px; color: var(--text-muted); line-height: 1.45;
 }
+
+/* Style and Layer sections */
+.insp-group { border: 1px solid var(--border); border-radius: 10px; margin: 0 0 12px; background: var(--bg-elevated); }
+.insp-group > summary {
+  cursor: pointer; padding: 8px 11px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.07em; color: var(--text-muted); user-select: none;
+}
+.insp-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 9px; }
+.insp-group-body { padding: 4px 11px 11px; }
+.insp-group .field { margin-bottom: 10px; }
+.insp-group .field-row > .field { min-width: 0; }
+.paint-row { display: flex; align-items: center; gap: 6px; }
+.color-swatch.small { width: 30px; height: 30px; }
+.color-swatch.is-unset { opacity: 0.35; }
+.paint-row .paint-value { flex: 1; min-width: 0; }
+.paint-value { font-size: 11.5px; font-weight: 500; color: var(--text-muted); }
+.paint-row .btn { padding: 0 7px; }
+.paint-row .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+.range { width: 100%; accent-color: var(--accent); }
+.shape-picker { display: flex; flex-wrap: wrap; gap: 4px; }
+.shape-choice {
+  width: 33px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--bg-soft); color: var(--text-soft);
+  cursor: pointer; font-size: 10.5px; padding: 0;
+}
+.shape-choice:hover { border-color: var(--accent); }
+.shape-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.shape-choice[aria-checked="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); }
+.style-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.style-actions .btn { flex: 1; padding: 0 6px; font-size: 12px; white-space: nowrap; }
+
+/* Polygon editor */
+.poly-editor { width: 100%; max-width: 224px; display: block; margin-bottom: 6px; touch-action: none; }
+.poly-frame { fill: var(--bg-soft); stroke: var(--border); stroke-dasharray: 3 3; }
+.poly-area { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.poly-point { fill: var(--bg-elevated); stroke: var(--accent); stroke-width: 2; cursor: grab; outline: none; }
+.poly-point.is-current, .poly-point:focus-visible { fill: var(--accent); }
+.poly-point:focus-visible { stroke: var(--text); }
+
+/* Library and own blocks */
+.block-palette { display: grid; gap: 6px; margin-top: 14px; }
+.block-list { display: grid; gap: 4px; }
+.block-list summary {
+  cursor: pointer; display: flex; justify-content: space-between; gap: 6px; padding: 5px 4px;
+  font-size: 12px; font-weight: 600; color: var(--text-soft); user-select: none;
+}
+.block-section > summary { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-muted); }
+.block-group { padding-left: 4px; }
+.block-count { font-weight: 500; color: var(--text-muted); }
+.block-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; text-align: left; cursor: grab;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); color: var(--text-soft);
+  font-size: 12px; margin-bottom: 4px; min-width: 0;
+}
+.block-item:hover { border-color: var(--accent); color: var(--text); }
+.block-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.bi-icon { display: inline-flex; flex: none; color: var(--accent-text); }
+.bi-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.block-row { display: flex; align-items: flex-start; gap: 2px; }
+.block-action {
+  flex: none; width: 24px; height: 34px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text-muted); cursor: pointer; padding: 0;
+}
+.block-action:hover { background: var(--bg-soft); color: var(--text); }
+.block-action:focus-visible { outline: 2px solid var(--accent); }
+.block-empty { margin: 2px 4px 6px; font-size: 11.5px; color: var(--text-muted); }
+.block-foot { display: flex; gap: 6px; }
+.insp-actions.block-save { margin-bottom: 12px; }
 
 /* Offending elements and links on the canvas */
 .uml-node.is-warning .shape-card {

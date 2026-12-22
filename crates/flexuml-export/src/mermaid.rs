@@ -1,15 +1,21 @@
-//! Mermaid exporter covering all 22 diagram kinds (native syntax where
+//! Mermaid exporter covering all 23 diagram kinds (native syntax where
 //! Mermaid has it, faithful flowchart approximations where it does not).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flexuml_domain::neural;
+use flexuml_domain::style::{ColorValue, ElementStyle, RelationshipStyle};
+use flexuml_domain::text::rich;
 use flexuml_domain::{Diagram, DiagramKind, Element, Relationship};
 
 use crate::util::{
-    mermaid_member, mermaid_message, mermaid_multiplicity, mermaid_text, non_empty, IdAllocator,
+    map_texts, mermaid_member, mermaid_message, mermaid_multiplicity, mermaid_text, name_pictures,
+    non_empty, IdAllocator,
 };
 
 pub fn export(diagram: &Diagram) -> String {
+    // Math markup is written as plain text: `_model`, `^(t)`, Unicode symbols.
+    let diagram = &name_pictures(map_texts(diagram, rich::plain));
     match diagram.kind {
         DiagramKind::Class => export_class_family(diagram, Family::Class),
         DiagramKind::Object => export_class_family(diagram, Family::Object),
@@ -1403,6 +1409,11 @@ fn flowchart_shape(kind: &str, label: &str, element: &Element) -> String {
         "ai_knowledge_store" | "ai_memory" => format!("[(\"{label}\")]"),
         "ai_data_source" => format!("[/\"{label}\"/]"),
         "ai_guardrail" => format!("{{\"{label}\"}}"),
+        "nn_data" => format!("([\"{label}\"])"),
+        "nn_tensor" => format!("[/\"{label}\"/]"),
+        "nn_tokens" => format!("[[\"{label}\"]]"),
+        "nn_op" => format!("((\"{label}\"))"),
+        "nn_loss" => format!("{{{{\"{label}\"}}}}"),
         "graph_node" => match element
             .props
             .get("shape")
@@ -1421,7 +1432,81 @@ fn flowchart_shape(kind: &str, label: &str, element: &Element) -> String {
     }
 }
 
+/// Name, then `params` and `dims` on their own lines. An operator shows its
+/// symbol.
+fn neural_label(element: &Element) -> String {
+    let kind = element.kind.as_str();
+    if kind == "nn_op" {
+        let symbol = if element.name.trim().is_empty() {
+            neural::op_symbol(element).as_str().to_owned()
+        } else {
+            element.name.clone()
+        };
+        return label_text(&symbol);
+    }
+    let figure = neural::is_figure_kind(kind);
+    let params = if figure {
+        Vec::new()
+    } else {
+        neural::param_lines(element)
+    };
+    let stereotype = non_empty(&element.stereotype)
+        .filter(|_| !figure)
+        .map(|text| format!("«{}»", label_text(text)));
+    let dims = neural::caption_dims(element);
+    let lines: Vec<String> = stereotype
+        .into_iter()
+        .chain(
+            std::iter::once(element.name.trim())
+                .chain(params)
+                .chain(std::iter::once(dims.as_str()))
+                .filter(|line| !line.is_empty())
+                .map(label_text),
+        )
+        .collect();
+    if lines.is_empty() {
+        " ".to_owned()
+    } else {
+        lines.join("<br/>")
+    }
+}
+
+/// The `style` line of a node or subgraph: its colour, then its style keys.
+fn style_line(element: &Element, alias: &str) -> Option<String> {
+    let style = ElementStyle::of(element);
+    let color = element.color.as_deref().map(str::trim).filter(|text| {
+        text.starts_with('#')
+            && matches!(text.len(), 4 | 5 | 7 | 9)
+            && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+    });
+    let mut parts: Vec<String> = Vec::new();
+    let fill = style.fill.as_ref().map(ColorValue::as_str).or(color);
+    let stroke = style.stroke.as_ref().map(ColorValue::as_str).or(color);
+    if let Some(fill) = fill {
+        parts.push(format!("fill:{fill}"));
+    }
+    if let Some(stroke) = stroke {
+        parts.push(format!("stroke:{stroke}"));
+    }
+    if let Some(width) = style.stroke_width {
+        parts.push(format!("stroke-width:{width}px"));
+    }
+    if let Some(pattern) = style.stroke_style.and_then(|chosen| chosen.dasharray()) {
+        parts.push(format!("stroke-dasharray:{pattern}"));
+    }
+    if let Some(ink) = &style.text_color {
+        parts.push(format!("color:{ink}"));
+    } else if color.is_some() && style.fill.is_none() {
+        // White text on the user colour.
+        parts.push("color:#ffffff".to_owned());
+    }
+    (!parts.is_empty()).then(|| format!("style {alias} {}", parts.join(",")))
+}
+
 fn node_label(element: &Element) -> String {
+    if element.kind.as_str().starts_with("nn_") {
+        return neural_label(element);
+    }
     let name = if element.kind.as_str() == "note" {
         note_text(note_body(element))
     } else {
@@ -1513,6 +1598,8 @@ fn flowchart_arrow(kind: &str) -> (&'static str, bool) {
         "interface_provided" | "graph_link" => ("---", false),
         "association" | "link" | "connector" | "communication_path" => ("---", false),
         "directed_association" => ("-->", false),
+        "nn_skip" | "nn_gradient" => ("-.->", false),
+        "nn_shared" => ("-.-", false),
         // Mermaid flowcharts have no diamond ends. The owner is written on
         // the right of a circle end, see `export_flowchart`.
         "aggregation" | "composition" => ("--o", false),
@@ -1529,6 +1616,7 @@ fn is_container_kind(kind: &str) -> bool {
             | "fragment"
             | "timing_lifeline"
             | "graph_group"
+            | "nn_group"
             | "package"
             | "state_region"
     )
@@ -1630,7 +1718,13 @@ fn emit_flowchart_scope(
         // Any element that holds other elements is drawn around them.
         let holds_children = parents.values().any(|parent| *parent == element.id);
         if is_container_kind(element.kind.as_str()) || holds_children {
-            let label = label_text(&element.name);
+            let mut title = element.name.clone();
+            if element.kind.as_str() == "nn_group" {
+                if let Some(repeat) = neural::repeat_label(element) {
+                    title = format!("{title} {repeat}").trim().to_owned();
+                }
+            }
+            let label = label_text(&title);
             out.push_str(&format!("{indent}subgraph {alias}[\"{label}\"]\n"));
             if element.kind.as_str() == "partition" {
                 let orientation = element
@@ -1647,25 +1741,48 @@ fn emit_flowchart_scope(
             }
             emit_flowchart_scope(out, diagram, ids, parents, Some(&element.id), depth + 1);
             out.push_str(&format!("{indent}end\n"));
+            // Containers take their colour from the classes below.
+            let styled = ElementStyle::of(element);
+            if styled.fill.is_some()
+                || styled.stroke.is_some()
+                || styled.stroke_width.is_some()
+                || styled.stroke_style.is_some()
+            {
+                if let Some(line) = style_line(element, alias) {
+                    out.push_str(&format!("{indent}{line}\n"));
+                }
+            }
         } else {
             let kind = element.kind.as_str();
             let label = node_label(element);
             let shape = flowchart_shape(kind, &label, element);
             out.push_str(&format!("{indent}{alias}{shape}\n"));
-            if let Some(color) = &element.color {
-                let text = color.trim();
-                if text.starts_with('#')
-                    && matches!(text.len(), 4 | 5 | 7 | 9)
-                    && text[1..].chars().all(|ch| ch.is_ascii_hexdigit())
-                {
-                    out.push_str(&format!(
-                        "{}    style {alias} fill:{text},stroke:{text},color:#ffffff\n",
-                        indent
-                    ));
-                }
+            if let Some(line) = style_line(element, alias) {
+                out.push_str(&format!("{indent}    {line}\n"));
             }
         }
     }
+}
+
+/// The `linkStyle` line of a relationship with its own colour, width or dash.
+fn link_style(relationship: &Relationship, index: usize) -> Option<String> {
+    let style = RelationshipStyle::of(relationship);
+    let mut parts: Vec<String> = Vec::new();
+    let color = relationship.color.as_deref();
+    if let Some(color) = color.and_then(flexuml_domain::normalize_color) {
+        parts.push(format!("stroke:{color}"));
+    }
+    if let Some(width) = style.stroke_width {
+        parts.push(format!("stroke-width:{width}px"));
+    }
+    // The legacy `style: dashed` already picks a dashed arrow.
+    if relationship.props.contains_key("stroke_style") {
+        if let Some(chosen) = style.stroke_style {
+            let pattern = chosen.dasharray().unwrap_or("0");
+            parts.push(format!("stroke-dasharray:{pattern}"));
+        }
+    }
+    (!parts.is_empty()).then(|| format!("    linkStyle {index} {}\n", parts.join(",")))
 }
 
 fn export_flowchart(diagram: &Diagram) -> String {
@@ -1680,11 +1797,18 @@ fn export_flowchart(diagram: &Diagram) -> String {
     let parents = effective_parent(diagram);
     emit_flowchart_scope(&mut out, diagram, &ids, &parents, None, 0);
 
+    // `linkStyle` names a link by its place among the links written so far.
+    let mut links = 0;
+    let mut link_styles = String::new();
     for relationship in &diagram.relationships {
         let (Some(from), Some(to)) = (ids.get(&relationship.from), ids.get(&relationship.to))
         else {
             continue;
         };
+        if let Some(line) = link_style(relationship, links) {
+            link_styles.push_str(&line);
+        }
+        links += 1;
         let (mut arrow, _) = flowchart_arrow(relationship.kind.as_str());
         // A whole-part relation is drawn from the part to the whole, so the
         // circle end sits on the owner.
@@ -1761,6 +1885,8 @@ fn export_flowchart(diagram: &Diagram) -> String {
             out.push_str(&format!("    {from} {arrow}|{quoted}| {to}\n"));
         }
     }
+
+    out.push_str(&link_styles);
 
     // Style hints for special nodes.
     out.push_str("    classDef actor fill:#eef2ff,stroke:#6366f1,color:#1e1b4b\n");

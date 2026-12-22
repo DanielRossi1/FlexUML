@@ -8,6 +8,8 @@ use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::mcp::pictures;
+
 use super::reply::{validation_summary, validation_value};
 use super::{check_semantics, parse_diagram, plan_batch, ApplyBatchRequest, FlexUmlServer};
 use crate::dto::DiagramDto;
@@ -39,15 +41,15 @@ pub struct RenderRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub diagram: Option<Value>,
     #[schemars(
-        description = "SVG/PNG only: false hides the UML frame with its name tag (default: follows the diagram, normally true)"
+        description = "SVG/PNG/PDF only: false hides the UML frame with its name tag (default: follows the diagram, normally true)"
     )]
     pub frame: Option<bool>,
     #[schemars(
-        description = "SVG/PNG only: false hides the centred title above the diagram (default: follows the diagram, normally true)"
+        description = "SVG/PNG/PDF only: false hides the centred title above the diagram (default: follows the diagram, normally true)"
     )]
     pub show_title: Option<bool>,
     #[schemars(
-        description = "SVG/PNG only: false hides the title block at the bottom right (default: follows the diagram, normally true)"
+        description = "SVG/PNG/PDF only: false hides the title block at the bottom right (default: follows the diagram, normally true)"
     )]
     pub title_block: Option<bool>,
 }
@@ -119,7 +121,7 @@ impl FlexUmlServer {
             let meta =
                 json!({"format": "svg", "mimeType": "image/svg+xml", "byteLength": svg.len()});
             return Ok(vec![
-                ContentBlock::text(svg),
+                ContentBlock::text(pictures::shorten(&svg).into_owned()),
                 ContentBlock::text(meta.to_string()),
             ]);
         }

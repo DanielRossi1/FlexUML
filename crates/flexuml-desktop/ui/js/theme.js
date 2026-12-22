@@ -3,11 +3,11 @@
 // The family colours themselves are in styles.css.
 
 export const KIND_FAMILIES = {
-  teal: ["interface", "provided_interface", "required_interface", "port", "ai_tool"],
-  violet: ["abstract_class", "stereotype", "metaclass", "ai_model"],
-  amber: ["enum", "decision_node", "merge_node", "choice_pseudo", "ai_guardrail"],
-  green: ["dfd_data_store", "c4_database", "ai_knowledge_store", "ai_data_source", "ai_memory", "object_node", "dag_input", "dag_output"],
-  slate: ["node", "device", "execution_environment", "artifact", "c4_external_system", "dfd_external_entity", "actor", "actor_lifeline"],
+  teal: ["interface", "provided_interface", "required_interface", "port", "ai_tool", "nn_pool", "nn_upsample", "nn_linear"],
+  violet: ["abstract_class", "stereotype", "metaclass", "ai_model", "nn_attention", "nn_recurrent", "nn_matrix"],
+  amber: ["enum", "decision_node", "merge_node", "choice_pseudo", "ai_guardrail", "nn_norm", "nn_activation", "nn_loss"],
+  green: ["dfd_data_store", "c4_database", "ai_knowledge_store", "ai_data_source", "ai_memory", "object_node", "dag_input", "dag_output", "nn_tokens", "nn_embedding"],
+  slate: ["node", "device", "execution_environment", "artifact", "c4_external_system", "dfd_external_entity", "actor", "actor_lifeline", "nn_data", "nn_neurons", "nn_op", "nn_group", "image"],
 };
 
 export function familyOf(el, abstract = false) {

@@ -5,6 +5,7 @@
 //! Widths are the advance widths of the bundled Inter font (kerning ignored,
 //! which only makes text narrower). `ui/js/metrics.js` mirrors them.
 
+pub mod rich;
 mod widths;
 
 /// Line pitch in em used for stacked text blocks.
@@ -13,6 +14,8 @@ pub const LINE_HEIGHT_EM: f64 = 1.2;
 pub const LABEL_FONT_SIZE: f64 = 12.0;
 
 use crate::model::Element;
+use crate::neural;
+use crate::style::{self, Shape};
 
 /// Width in em of a character the tables do not cover (another script, a
 /// symbol): wide for CJK and emoji, else a generous average.
@@ -33,6 +36,12 @@ fn fallback_advance(ch: char) -> f64 {
 /// Advance of `ch` in em, in the medium (`bold` false: regular and medium
 /// text) or bold (`bold` true: semibold and bold text) face.
 pub fn advance(ch: char, bold: bool) -> f64 {
+    if u32::from(ch) >= rich::SUB_BASE {
+        let (base, script) = rich::decode_char(ch);
+        if script != rich::Script::Normal {
+            return rich::SCRIPT_SCALE * advance(base, bold);
+        }
+    }
     let table: &[u16] = if bold {
         &widths::BOLD
     } else {
@@ -58,12 +67,12 @@ fn measure(text: &str, size: f64, bold: bool) -> f64 {
 
 /// Width of a single line of regular or medium text at `size`.
 pub fn text_width(text: &str, size: f64) -> f64 {
-    measure(text, size, false)
+    measure(&rich::encode(text), size, false)
 }
 
 /// Width of a single line of semibold or bold text at `size`.
 pub fn text_width_bold(text: &str, size: f64) -> f64 {
-    measure(text, size, true)
+    measure(&rich::encode(text), size, true)
 }
 
 /// Height of `lines` stacked lines at `size`.
@@ -74,6 +83,7 @@ pub fn block_height(lines: usize, size: f64) -> f64 {
 /// Cuts `text` to `max_width`, ending with "…" when shortened (at least one
 /// character is kept).
 pub fn truncate_width(text: &str, max_width: f64, size: f64, bold: bool) -> String {
+    let text = &*rich::encode(text);
     if measure(text, size, bold) <= max_width {
         return text.to_owned();
     }
@@ -110,7 +120,7 @@ fn break_word(word: &str, max_width: f64, size: f64, bold: bool) -> Vec<String> 
 /// Greedy word wrap. With `split`, words wider than the line are broken.
 fn flow(text: &str, max_width: f64, size: f64, bold: bool, split: bool) -> Vec<String> {
     let mut lines = Vec::new();
-    for paragraph in text.trim().split('\n') {
+    for paragraph in rich::encode(text).trim().split('\n') {
         let mut current = String::new();
         for word in paragraph.split_whitespace() {
             let pieces = if split {
@@ -233,13 +243,16 @@ impl TextBlock {
                 max_lines,
             } => overflows(&self.text, max_width, self.size, max_lines, self.bold),
             Fit::Flow { .. } => false,
-            Fit::Line { max_width } => measure(&self.text, self.size, self.bold) > max_width,
+            Fit::Line { max_width } => {
+                measure(&rich::encode(&self.text), self.size, self.bold) > max_width
+            }
         }
     }
 }
 
 /// Cuts `text` to `max_chars` characters, ending with "…" when shortened.
 pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let text = &*rich::encode(text);
     if max_chars < 4 || text.chars().count() <= max_chars {
         return text.to_owned();
     }
@@ -276,6 +289,16 @@ fn wrap_block(
             max_lines,
         },
     }
+}
+
+/// Lines of a wrapped bold text, for the captions of the neural figures.
+pub(crate) fn wrap_block_lines(
+    text: &str,
+    size: f64,
+    max_width: f64,
+    max_lines: usize,
+) -> Vec<String> {
+    wrap_block("name", text, size, max_width, max_lines).lines()
 }
 
 fn line_block(role: &'static str, text: &str, size: f64, max_width: f64) -> TextBlock {
@@ -329,6 +352,11 @@ fn technology(el: &Element) -> &str {
 /// | component (with attributes)           | name 13.5 / w-24 / 2 at body top. Attributes 11.5 pt, w-26 below a separator |
 /// | provided/required_interface           | 12.5 / w-8 / 3 (label under the circle) |
 /// | port                                  | 11 / w-4 / 2                  |
+/// | nn layers, nn_data, nn_loss           | 13 / by shape / 2, `params` 11 and `dims` 10.5 in one line |
+/// | nn_tensor, nn_tokens, nn_neurons      | 12.5 / w-4 / 2, `dims` 11, token cells 11 / cell-4 |
+/// | nn_op (named)                         | 12 / w-4 / 1                  |
+/// | nn_group                              | 13.5 / min(w-32-pill,420) / 2 |
+/// | shapeable kinds with another `shape`  | name by shape ([`Shape::text_width`]) |
 /// | artifact and any other kind           | 13 / w-22 / 2                 |
 /// | state_region                          | w-20 / 1                      |
 /// | fragment                              | name w-80, branches w-20 |
@@ -342,7 +370,61 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
     let name_block = |size: f64, max_width: f64, max_lines: usize| {
         wrap_block("name", name, size, max_width, max_lines)
     };
+    // A shape chosen by the user sets the text width. `graph_node` keeps its
+    // width for the shapes it always had.
+    let chosen = style::explicit_shape(el).filter(|shape| {
+        if kind == "graph_node" {
+            matches!(
+                shape,
+                Shape::Cylinder | Shape::Octagon | Shape::Cuboid | Shape::Polygon
+            )
+        } else {
+            *shape != style::default_shape(kind)
+        }
+    });
+    if neural::is_box_kind(kind) {
+        neural_box_blocks(el, width, &mut out);
+        return out;
+    }
+    if let Some(shape) = chosen {
+        let front = if shape == Shape::Cuboid {
+            w - style::depth_in(el, w, h)
+        } else {
+            w
+        };
+        let lines = if matches!(kind, "graph_node" | "action") {
+            3
+        } else {
+            2
+        };
+        out.push(name_block(12.5, shape.text_width(front), lines));
+        return out;
+    }
     match kind {
+        "nn_tensor" | "nn_tokens" | "nn_neurons" | "nn_matrix" | "image" => {
+            out.push(name_block(12.5, w - 4.0, 2));
+            let dims = neural::caption_dims(el);
+            if !dims.is_empty() {
+                out.push(line_block("dims", &dims, 11.0, w - 4.0));
+            }
+            if kind == "nn_tokens" {
+                let cell = neural::token_cell_width(el, w);
+                for text in neural::token_texts(el) {
+                    if !text.is_empty() {
+                        out.push(line_block("cell", &text, 11.0, cell - 4.0));
+                    }
+                }
+            }
+        }
+        "nn_op" => {
+            if !name.trim().is_empty() {
+                out.push(name_block(12.0, w - 4.0, 1));
+            }
+        }
+        "nn_group" => {
+            let pill = neural::repeat_pill(el).map_or(0.0, |(pill, _)| pill.w + 8.0);
+            out.push(name_block(13.5, (w - 32.0 - pill).min(420.0), 2));
+        }
         "architecture_boundary" | "graph_group" => {
             out.push(name_block(14.5, (w - 32.0).min(420.0), 2));
         }
@@ -488,6 +570,35 @@ pub fn text_blocks(el: &Element, width: f64) -> Vec<TextBlock> {
         _ => out.push(name_block(13.0, w - 22.0, 2)),
     }
     out
+}
+
+/// Name, `params` and `dims` of a neural layer, input, output or loss. A
+/// vertical text is laid out along the height.
+fn neural_box_blocks(el: &Element, width: f64, out: &mut Vec<TextBlock>) {
+    let shape = style::shape_of(el);
+    let (mut w, mut h) = (width, el.height);
+    if neural::is_vertical_text(el) {
+        (w, h) = (h, w);
+    }
+    let front = if shape == Shape::Cuboid {
+        w - style::depth_in(el, w, h)
+    } else {
+        w
+    };
+    let available = shape.text_width(front);
+    let stereotype = el.stereotype.as_deref().map_or("", str::trim);
+    if !stereotype.is_empty() {
+        let text = format!("«{stereotype}»");
+        out.push(line_block("stereotype", &text, 10.5, available));
+    }
+    out.push(wrap_block("name", &el.name, 13.0, available, 2));
+    for line in neural::param_lines(el) {
+        out.push(line_block("params", line, 11.0, available));
+    }
+    let dims = el.props.get("dims").map_or("", |value| value.trim());
+    if !dims.is_empty() {
+        out.push(line_block("dims", dims, 10.5, available));
+    }
 }
 
 /// Header height of a class-like card without and with a stereotype line.
@@ -645,6 +756,16 @@ pub fn note_size(text: &str) -> (f64, f64) {
 pub fn content_height(el: &Element, width: f64) -> f64 {
     let attrs = cells(&el.attributes).count();
     match el.kind.as_str() {
+        kind if neural::is_box_kind(kind) && !neural::is_vertical_text(el) => {
+            let blocks = text_blocks(el, width);
+            let names: usize = blocks
+                .iter()
+                .filter(|block| block.role == "name")
+                .map(|block| block.lines().len())
+                .sum();
+            let extras = blocks.iter().filter(|block| block.role != "name").count();
+            names as f64 * neural::BOX_NAME_PITCH + extras as f64 * 14.0 + 10.0
+        }
         "note" if has_note_text(el) => note_height(note_lines(el.display_text(), width).len()),
         "component" if attrs > 0 => {
             let names = name_lines_at(el, width).len().max(1) as f64;

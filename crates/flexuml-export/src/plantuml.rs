@@ -1,12 +1,48 @@
-//! PlantUML exporter covering all 22 UML, C4, DAG, DFD, graph and AI architecture kinds.
+//! PlantUML exporter covering all 23 diagram kinds.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flexuml_domain::neural;
+use flexuml_domain::text::rich::{self, Script};
 use flexuml_domain::{Diagram, DiagramKind, Element, Relationship};
 
-use crate::util::{non_empty, plantuml_label, plantuml_multiplicity, plantuml_text, IdAllocator};
+use crate::util::{
+    map_texts, name_pictures, non_empty, plantuml_label, plantuml_multiplicity, plantuml_text,
+    IdAllocator,
+};
+
+/// Stand-ins for `<sub>`, `</sub>`, `<sup>` and `</sup>` while the text is
+/// escaped. They are private use characters that never reach the output.
+const TAGS: [(char, &str); 4] = [
+    ('\u{F8F0}', "<sub>"),
+    ('\u{F8F1}', "</sub>"),
+    ('\u{F8F2}', "<sup>"),
+    ('\u{F8F3}', "</sup>"),
+];
+
+/// Math markup of a text, with the script tags still to be written.
+fn script_marks(text: &str) -> String {
+    rich::runs(text)
+        .into_iter()
+        .map(|run| match run.script {
+            Script::Normal => run.text,
+            Script::Sub => format!("{}{}{}", TAGS[0].0, run.text, TAGS[1].0),
+            Script::Super => format!("{}{}{}", TAGS[2].0, run.text, TAGS[3].0),
+        })
+        .collect()
+}
 
 pub fn export(diagram: &Diagram) -> String {
+    let mut out = export_marked(&name_pictures(map_texts(diagram, script_marks)));
+    for (mark, tag) in TAGS {
+        if out.contains(mark) {
+            out = out.replace(mark, tag);
+        }
+    }
+    out
+}
+
+fn export_marked(diagram: &Diagram) -> String {
     let body = match diagram.kind {
         DiagramKind::Class => class_family(diagram, Family::Class),
         DiagramKind::Object => class_family(diagram, Family::Object),
@@ -16,7 +52,8 @@ pub fn export(diagram: &Diagram) -> String {
         | DiagramKind::CompositeStructure
         | DiagramKind::Package
         | DiagramKind::Deployment
-        | DiagramKind::AiArchitecture => component_like(diagram),
+        | DiagramKind::AiArchitecture
+        | DiagramKind::NeuralArchitecture => component_like(diagram),
         DiagramKind::Activity | DiagramKind::InteractionOverview => activity_like(diagram),
         DiagramKind::StateMachine => state_machine(diagram),
         DiagramKind::Sequence => sequence(diagram),
@@ -134,6 +171,8 @@ fn uml_arrow(kind: &str) -> &'static str {
         "graph_link" => "--",
         "ai_invokes" => "-->",
         "ai_guards" => "-[dotted]->",
+        "nn_flow" | "nn_condition" | "nn_dense" => "-->",
+        "nn_shared" => "..",
         _ => "..>",
     }
 }
@@ -390,6 +429,7 @@ fn is_wrap_container(kind: &str) -> bool {
             | "execution_environment"
             | "container"
             | "graph_group"
+            | "nn_group"
     )
 }
 
@@ -412,8 +452,51 @@ fn valid_hex(color: &Option<String>) -> Option<String> {
     }
 }
 
+/// A layer, figure or operator of a neural architecture. The stereotype names
+/// the kind, `params` and `dims` follow the name on their own lines.
+fn neural_line(element: &Element, alias: &str) -> String {
+    let color = valid_hex(&element.color)
+        .map(|value| format!(" {value}"))
+        .unwrap_or_default();
+    let kind = element.kind.as_str();
+    if kind == "nn_op" {
+        let symbol = if element.name.trim().is_empty() {
+            neural::op_symbol(element).as_str().to_owned()
+        } else {
+            element.name.clone()
+        };
+        return format!("circle \"{}\" as {alias}{color}", puml_text(&symbol));
+    }
+    let params = if neural::is_figure_kind(kind) {
+        Vec::new()
+    } else {
+        neural::param_lines(element)
+    };
+    let dims = neural::caption_dims(element);
+    let display = std::iter::once(element.name.trim())
+        .chain(params)
+        .chain(std::iter::once(dims.as_str()))
+        .filter(|line| !line.is_empty())
+        .map(puml_text)
+        .collect::<Vec<_>>()
+        .join("\\n");
+    let stereo =
+        non_empty(&element.stereotype).unwrap_or_else(|| kind.strip_prefix("nn_").unwrap_or(kind));
+    format!(
+        "rectangle \"{display}\" as {alias} <<{}>>{color}",
+        puml_text(stereo)
+    )
+}
+
 fn container_open(element: &Element, alias: &str) -> String {
-    let display = puml_text(&element.name);
+    let mut display = puml_text(&element.name);
+    if element.kind.as_str() == "nn_group" {
+        if let Some(repeat) = neural::repeat_label(element) {
+            display = format!("{display} {}", puml_text(&repeat))
+                .trim()
+                .to_owned();
+        }
+    }
     let kind = element.kind.as_str();
     let stereo = non_empty(&element.stereotype)
         .map(str::to_owned)
@@ -465,6 +548,9 @@ fn graph_element_line(element: &Element, alias: &str, mode: GraphMode) -> String
     let color = valid_hex(&element.color)
         .map(|value| format!(" {value}"))
         .unwrap_or_default();
+    if kind.starts_with("nn_") && kind != "nn_group" {
+        return neural_line(element, alias);
+    }
     match kind {
         "component" => format!("component \"{display}\" as {alias}{explicit}{color}"),
         "provided_interface" => format!("interface \"{display}\" as {alias}"),

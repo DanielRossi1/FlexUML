@@ -5,6 +5,8 @@
 //! against `outline_cases.txt`.
 
 use crate::model::{Element, Point, Side};
+use crate::neural::{self, Frame, TensorLook};
+use crate::style::{self, Direction, Shape};
 use crate::text;
 
 /// Half width and vertical extent of the stick figure drawn for an actor,
@@ -98,6 +100,15 @@ pub(super) fn name_band(el: &Element, lines: usize) -> Option<(f64, f64)> {
     match el.kind.as_str() {
         "actor" => Some((el.y + 72.0, lines as f64 * 15.6)),
         "port" => Some((el.y + 10.0 + port_square(el), lines as f64 * 13.8)),
+        kind if neural::is_figure_kind(kind) => {
+            let area = neural::figure_area(el);
+            let dims = if neural::caption_dims(el).is_empty() {
+                0.0
+            } else {
+                14.5
+            };
+            Some((area.bottom() + 4.0, lines as f64 * 15.6 + dims))
+        }
         _ => None,
     }
 }
@@ -109,18 +120,21 @@ pub(super) fn port_center(el: &Element) -> Point {
         "actor" => Point::new(mid.x, el.y + 12.0 + el.height.min(72.0) / 2.0),
         "port" => Point::new(mid.x, el.y + 7.0 + port_square(el) / 2.0),
         "provided_interface" | "required_interface" => Point::new(mid.x, interface_circle(el).1),
+        kind if neural::is_figure_kind(kind) => {
+            let area = neural::figure_area(el);
+            Point::new(area.cx(), area.cy())
+        }
         _ => mid,
     }
 }
 
 fn is_ellipse(el: &Element) -> bool {
     match el.kind.as_str() {
-        "use_case" | "dfd_process" => true,
-        "graph_node" => matches!(
-            el.props.get("shape").map(String::as_str),
-            Some("ellipse" | "circle")
+        "use_case" | "dfd_process" | "nn_op" => true,
+        _ => matches!(
+            style::explicit_shape(el),
+            Some(Shape::Ellipse | Shape::Circle)
         ),
-        _ => false,
     }
 }
 
@@ -180,10 +194,29 @@ pub(super) fn port_span(el: &Element, side: Side) -> Option<(f64, f64)> {
         let (mid, half) = (start + len / 2.0, len / 2.0 * ELLIPSE_PORT_PART);
         return Some((mid - half, mid + half));
     }
+    // A polygon may not reach the whole side.
+    if let Some(points) = neural::polygon_points(el) {
+        let along = points.iter().map(|(x, y)| if lateral { *y } else { *x });
+        let low = along.clone().fold(f64::INFINITY, f64::min);
+        let high = along.fold(f64::NEG_INFINITY, f64::max);
+        return Some((low, high));
+    }
     match el.kind.as_str() {
         // Below the hands the name starts.
         "actor" if lateral => Some((el.y + 12.0, el.y + el.height.min(ACTOR_FEET - 2.0))),
         "dfd_data_store" if !lateral => Some((el.x + 26.0, el.x + el.width)),
+        "nn_matrix" => {
+            let grid = neural::matrix(el).grid;
+            Some(if lateral {
+                (grid.y, grid.bottom())
+            } else {
+                (grid.x, grid.right())
+            })
+        }
+        kind if lateral && neural::is_figure_kind(kind) => {
+            let area = neural::figure_area(el);
+            Some((area.y, area.bottom()))
+        }
         _ => None,
     }
 }
@@ -247,6 +280,9 @@ fn depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
     if lat < lo - 1e-9 || lat > hi + 1e-9 {
         return None;
     }
+    if neural::is_figure_kind(kind) {
+        return figure_depth(el, side, lat);
+    }
     // An ellipse or circle of half axes `along` and `deep` centred in the box.
     let round = |along: f64, deep: f64| {
         let k = (lat - mid) / along;
@@ -259,7 +295,18 @@ fn depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
         return round(r, r);
     }
     let rounded = |r: f64| Some(corner(lat, lo, hi, r));
+    let chosen = style::explicit_shape(el).is_some();
+    if style::is_shapeable(kind) && (chosen || kind == "graph_node" || kind.starts_with("nn_")) {
+        return shape_depth(el, side, lat);
+    }
+    // Cards that are not one rounded box keep their own outline.
+    if let Some(radius) = style::radius_of(el) {
+        if style::has_corner_radius(kind) && kind != "ai_memory" && !kind.ends_with("lifeline") {
+            return rounded(radius.min(w.min(h) / 2.0));
+        }
+    }
     match kind {
+        "nn_group" => rounded(18.0),
         "system_boundary" | "partition" => rounded(16.0),
         "architecture_boundary" | "graph_group" => rounded(18.0),
         "state_region" => rounded(8.0),
@@ -323,16 +370,8 @@ fn depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
             Side::Right => Some(0.0),
             _ => (lat >= x + 22.0).then_some(0.0),
         },
-        "ai_agent" => {
-            let c = 16.0_f64.min(h / 4.0).min(w / 4.0);
-            Some((lo + c - lat).max(lat - (hi - c)).max(0.0))
-        }
-        // The curved lids of the cylinder. Its walls are the box sides.
-        "ai_knowledge_store" => Some(if lateral {
-            0.0
-        } else {
-            12.0_f64.min(h / 8.0) * (1.0 - (1.0 - off * off).max(0.0).sqrt())
-        }),
+        "ai_agent" => Some(octagon(el, side, lat)),
+        "ai_knowledge_store" => Some(cylinder(el, side, lat)),
         "ai_data_source" => Some(match side {
             // The wavy lower edge: two quadratic curves 8 above the bottom.
             Side::Bottom => {
@@ -353,29 +392,6 @@ fn depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
             Side::Bottom if lat > right - 8.0 => 8.0,
             _ => 0.0,
         }),
-        "graph_node" => match el.props.get("shape").map(String::as_str) {
-            Some("diamond") => Some(across * off),
-            Some("hexagon") => {
-                let inset = (h * 0.28).min(w * 0.22).max(1e-9);
-                Some(if lateral {
-                    inset * off
-                } else {
-                    ((x + inset - lat).max(lat - (right - inset)).max(0.0) / inset) * across
-                })
-            }
-            Some("parallelogram") => {
-                let skew = (h * 0.32).min(w * 0.2).max(1e-9);
-                let down = if h > 0.0 { (lat - y) / h } else { 0.0 };
-                Some(match side {
-                    Side::Left => skew * (1.0 - down),
-                    Side::Right => skew * down,
-                    Side::Top => h * ((x + skew - lat) / skew).max(0.0),
-                    Side::Bottom => h * ((lat - (right - skew)) / skew).max(0.0),
-                })
-            }
-            Some("rounded" | "pill") => rounded(30.0_f64.min(h / 2.0)),
-            _ => rounded(10.0),
-        },
         "class" | "interface" | "abstract_class" | "enum" | "object" | "stereotype"
         | "metaclass" | "c4_person" | "c4_system" | "c4_external_system" | "c4_container"
         | "c4_component" | "c4_code" | "c4_database" => rounded(12.0_f64.min(h / 2.0)),
@@ -390,6 +406,210 @@ fn depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
         "component" | "structured_classifier" | "part" => rounded(12.0),
         _ => Some(0.0),
     }
+}
+
+/// Depth of the cut corners of an octagon.
+fn octagon(el: &Element, side: Side, lat: f64) -> f64 {
+    let c = neural::octagon_cut(el);
+    let (lo, hi) = match side {
+        Side::Left | Side::Right => (el.y, el.y + el.height),
+        Side::Top | Side::Bottom => (el.x, el.x + el.width),
+    };
+    (lo + c - lat).max(lat - (hi - c)).max(0.0)
+}
+
+/// Depth of the curved lids of a cylinder. Its walls are the box sides.
+fn cylinder(el: &Element, side: Side, lat: f64) -> f64 {
+    let half = el.width / 2.0;
+    match side {
+        Side::Left | Side::Right => 0.0,
+        Side::Top | Side::Bottom => {
+            let off = if half > 0.0 {
+                (lat - el.x - half).abs() / half
+            } else {
+                0.0
+            };
+            neural::cylinder_cap(el) * (1.0 - (1.0 - off * off).max(0.0).sqrt())
+        }
+    }
+}
+
+/// Depth of a cuboid drawn in `front` plus `d` up and to the right, measured
+/// from the sides of the frame.
+fn cuboid(frame: Frame, d: f64, side: Side, lat: f64) -> f64 {
+    match side {
+        Side::Left => frame.y + d - lat,
+        Side::Top => frame.x + d - lat,
+        Side::Right => lat - (frame.bottom() - d),
+        Side::Bottom => lat - (frame.right() - d),
+    }
+    .max(0.0)
+}
+
+/// Depth of a trapezoid whose short side is on `direction`.
+fn trapezoid(el: &Element, side: Side, lat: f64) -> f64 {
+    let (x, y) = (el.x, el.y);
+    let (w, h) = (el.width.max(1e-9), el.height.max(1e-9));
+    let t = style::taper_of(el);
+    let short = match style::direction_of(el) {
+        Direction::Right => Side::Right,
+        Direction::Left => Side::Left,
+        Direction::Up => Side::Top,
+        Direction::Down => Side::Bottom,
+    };
+    let lateral = matches!(short, Side::Left | Side::Right);
+    // Length of the long side and the distance across the shape.
+    let (start, length, across) = if lateral { (y, h, w) } else { (x, w, h) };
+    let cut = length * t;
+    if side == short {
+        let from_end = (lat - start).min(start + length - lat).max(0.0);
+        return if from_end < cut {
+            across * (1.0 - from_end / cut)
+        } else {
+            0.0
+        };
+    }
+    if matches!(side, Side::Left | Side::Right) == lateral {
+        return 0.0;
+    }
+    // A slanted side: it moves inwards towards the short side.
+    let along = if lateral {
+        (lat - x) / w
+    } else {
+        (lat - y) / h
+    };
+    let toward = match short {
+        Side::Right | Side::Bottom => along,
+        _ => 1.0 - along,
+    };
+    cut * toward.clamp(0.0, 1.0)
+}
+
+/// Depth of a polygon: the first edge the line at `lat` meets from `side`.
+/// `None` when it misses the shape.
+fn polygon(el: &Element, side: Side, lat: f64) -> Option<f64> {
+    let points = neural::polygon_points(el)?;
+    // Each point as (along the side, towards the inside of the box).
+    let seen = |(x, y): (f64, f64)| match side {
+        Side::Left => (y, x - el.x),
+        Side::Right => (y, el.x + el.width - x),
+        Side::Top => (x, y - el.y),
+        Side::Bottom => (x, el.y + el.height - y),
+    };
+    let mut found: Option<f64> = None;
+    for (i, point) in points.iter().enumerate() {
+        let (a, b) = (seen(*point), seen(points[(i + 1) % points.len()]));
+        if lat < a.0.min(b.0) - 1e-9 || lat > a.0.max(b.0) + 1e-9 {
+            continue;
+        }
+        let depth = if (b.0 - a.0).abs() < 1e-9 {
+            a.1.min(b.1)
+        } else {
+            a.1 + (b.1 - a.1) * ((lat - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+        };
+        found = Some(found.map_or(depth, |best| best.min(depth)));
+    }
+    found
+}
+
+/// Depth of a shapeable element.
+fn shape_depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
+    let (x, y, w, h) = (el.x, el.y, el.width.max(0.0), el.height.max(0.0));
+    let (right, bottom) = (x + w, y + h);
+    let lateral = matches!(side, Side::Left | Side::Right);
+    let (lo, hi) = if lateral { (y, bottom) } else { (x, right) };
+    let (half, across) = if lateral {
+        (h / 2.0, w / 2.0)
+    } else {
+        (w / 2.0, h / 2.0)
+    };
+    let off = if half > 0.0 {
+        (lat - (lo + half)).abs() / half
+    } else {
+        0.0
+    };
+    Some(match style::shape_of(el) {
+        Shape::Box | Shape::Rounded | Shape::Pill => corner(lat, lo, hi, style::box_radius(el)),
+        // Handled as an ellipse.
+        Shape::Ellipse | Shape::Circle => return None,
+        Shape::Diamond => across * off,
+        Shape::Hexagon => {
+            let inset = (h * 0.28).min(w * 0.22).max(1e-9);
+            if lateral {
+                inset * off
+            } else {
+                ((x + inset - lat).max(lat - (right - inset)).max(0.0) / inset) * across
+            }
+        }
+        Shape::Parallelogram => {
+            let skew = (h * 0.32).min(w * 0.2).max(1e-9);
+            let down = if h > 0.0 { (lat - y) / h } else { 0.0 };
+            match side {
+                Side::Left => skew * (1.0 - down),
+                Side::Right => skew * down,
+                Side::Top => h * ((x + skew - lat) / skew).max(0.0),
+                Side::Bottom => h * ((lat - (right - skew)) / skew).max(0.0),
+            }
+        }
+        Shape::Trapezoid => trapezoid(el, side, lat),
+        Shape::Cylinder => cylinder(el, side, lat),
+        Shape::Octagon => octagon(el, side, lat),
+        Shape::Cuboid => cuboid(Frame::of(el), neural::cuboid_depth(el), side, lat),
+        Shape::Polygon => return polygon(el, side, lat),
+    })
+}
+
+/// Depth of a figure with a caption below it. The sides and the top follow the
+/// figure, the bottom is the box when there is a caption.
+fn figure_depth(el: &Element, side: Side, lat: f64) -> Option<f64> {
+    let area = neural::figure_area(el);
+    if side == Side::Bottom && neural::caption_height(el) > 0.0 {
+        return Some(0.0);
+    }
+    let lateral = matches!(side, Side::Left | Side::Right);
+    // Distance from the figure to the box side the depth is measured from.
+    let gap = match side {
+        Side::Left => area.x - el.x,
+        Side::Top => area.y - el.y,
+        Side::Right => el.x + el.width - area.right(),
+        Side::Bottom => el.y + el.height - area.bottom(),
+    };
+    // The depth inside a rounded box `frame`, `None` beside it.
+    let boxed = |frame: Frame, radius: f64| {
+        let (lo, hi) = if lateral {
+            (frame.y, frame.bottom())
+        } else {
+            (frame.x, frame.right())
+        };
+        let inset = match side {
+            Side::Left => frame.x - area.x,
+            Side::Top => frame.y - area.y,
+            Side::Right => area.right() - frame.right(),
+            Side::Bottom => area.bottom() - frame.bottom(),
+        };
+        (lat >= lo - 1e-9 && lat <= hi + 1e-9).then(|| inset + corner(lat, lo, hi, radius))
+    };
+    let depth = match el.kind.as_str() {
+        "nn_neurons" => {
+            let neurons = neural::neurons(el);
+            boxed(neurons.capsule, neurons.capsule_radius)
+        }
+        "nn_tensor" => match neural::tensor_look(el) {
+            TensorLook::Volume => {
+                let inside = !lateral || lat <= area.bottom() + 1e-9;
+                inside.then(|| cuboid(area, neural::cuboid_depth(el), side, lat))
+            }
+            TensorLook::Sheets => neural::sheets(el)
+                .into_iter()
+                .filter_map(|sheet| boxed(sheet, neural::SHEET_RADIUS))
+                .reduce(f64::min),
+            TensorLook::Flat => boxed(area, neural::FLAT_RADIUS),
+        },
+        "nn_matrix" => boxed(neural::matrix(el).grid, 0.0),
+        "image" => boxed(area, style::corner_radius(el, 0.0)),
+        _ => boxed(area, 0.0),
+    };
+    depth.map(|depth| gap + depth)
 }
 
 /// Depth for a small figure (circle or square of centre and half size) with a

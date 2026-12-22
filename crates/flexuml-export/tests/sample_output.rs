@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use flexuml_domain::text::rich::{self, Script};
 use flexuml_domain::{Diagram, DiagramKind, Element};
 use flexuml_export::CompositeExporter;
 
@@ -186,6 +187,21 @@ fn plantuml_escaped(raw: &str) -> String {
         .replace('"', "'")
 }
 
+/// PlantUML form of a text with math markup: scripts become tags.
+fn plantuml_math(raw: &str, escape: fn(&str) -> String) -> String {
+    rich::runs(raw)
+        .iter()
+        .map(|run| {
+            let text = escape(&run.text);
+            match run.script {
+                Script::Normal => text,
+                Script::Sub => format!("<sub>{text}</sub>"),
+                Script::Super => format!("<sup>{text}</sup>"),
+            }
+        })
+        .collect()
+}
+
 /// PlantUML form of a member line. The visibility sign and the modifiers in
 /// front of it stay raw, so PlantUML reads them. The rest is escaped.
 fn plantuml_member(raw: &str) -> String {
@@ -264,12 +280,13 @@ fn every_sample_writes_its_elements_and_declares_its_aliases() {
 
         for element in named_elements(&diagram) {
             let name = element.name.trim();
+            // Mermaid writes math markup in its plain form.
             assert!(
-                mermaid.contains(&mermaid_label(name)),
+                mermaid.contains(&mermaid_label(&rich::plain(name))),
                 "{kind}: `{name}` is missing from the Mermaid output\n{mermaid}"
             );
             assert!(
-                plantuml.contains(&plantuml_label(name)),
+                plantuml.contains(&plantuml_math(name, plantuml_label)),
                 "{kind}: `{name}` is missing from the PlantUML output\n{plantuml}"
             );
         }
@@ -305,8 +322,8 @@ fn every_sample_writes_its_elements_and_declares_its_aliases() {
             }
         }
         for text in written_texts(&diagram) {
-            let in_mermaid = mermaid.contains(&mermaid_escaped(&text));
-            let in_plantuml = plantuml.contains(&plantuml_escaped(&text));
+            let in_mermaid = mermaid.contains(&mermaid_escaped(&rich::plain(&text)));
+            let in_plantuml = plantuml.contains(&plantuml_math(&text, plantuml_escaped));
             assert!(
                 in_mermaid,
                 "{kind}: `{text}` is not in full in the Mermaid output\n{mermaid}"

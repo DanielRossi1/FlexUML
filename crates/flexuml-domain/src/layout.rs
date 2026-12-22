@@ -28,6 +28,9 @@ mod locked;
 pub mod metrics;
 #[cfg(test)]
 mod nested_tests;
+mod neural;
+#[cfg(test)]
+mod neural_tests;
 mod outline;
 mod placement;
 mod repair;
@@ -573,9 +576,13 @@ fn is_plain_rect(element: &Element) -> bool {
     match element.kind.as_str() {
         "decision_node" | "merge_node" | "choice_pseudo" | "actor" | "initial_node"
         | "initial_pseudo" | "final_node" | "final_state" | "flow_final_node"
-        | "history_pseudo" | "provided_interface" | "required_interface" | "port" => false,
-        "graph_node" => element.props.get("shape").map(String::as_str) != Some("diamond"),
-        _ => true,
+        | "history_pseudo" | "provided_interface" | "required_interface" | "port" | "nn_op" => {
+            false
+        }
+        _ => !matches!(
+            crate::style::explicit_shape(element),
+            Some(crate::style::Shape::Diamond | crate::style::Shape::Polygon)
+        ),
     }
 }
 
@@ -2157,6 +2164,12 @@ pub fn auto_layout(
     match diagram.kind {
         crate::catalog::DiagramKind::Sequence => layout_sequence(&mut next, options),
         crate::catalog::DiagramKind::Timing => layout_timing(&mut next, options),
+        // Locked elements and routes are kept by the general engine.
+        crate::catalog::DiagramKind::NeuralArchitecture
+            if !next.elements.iter().any(|el| el.locked) && locked_route_ends(&next).is_empty() =>
+        {
+            neural::layout(&mut next, options, direction);
+        }
         _ => {
             // A locked route was drawn around where its ends are now, so they
             // stay put like locked elements.
@@ -2470,14 +2483,16 @@ fn stack_sequence_notes(diagram: &mut Diagram, column_x: f64, start_y: f64) {
         .elements
         .iter()
         .enumerate()
-        .filter(|(_, el)| el.kind.as_str() == "note" && el.parent.is_none())
+        .filter(|(_, el)| matches!(el.kind.as_str(), "note" | "image") && el.parent.is_none())
         .map(|(index, el)| (anchor_x(diagram, el), index, el.id.clone()))
         .collect();
     notes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut occupied: Vec<Rect> = diagram
         .elements
         .iter()
-        .filter(|el| el.kind.as_str() == "note" && el.parent.is_none() && el.locked)
+        .filter(|el| {
+            matches!(el.kind.as_str(), "note" | "image") && el.parent.is_none() && el.locked
+        })
         .map(Rect::of)
         .collect();
     let mut y = start_y;
@@ -2846,7 +2861,11 @@ pub fn auto_size(diagram: &mut Diagram, ids: &[String], options: &AutoSizeOption
         let Some(element) = diagram.element(&id) else {
             continue;
         };
-        if !finite(element.width) || element.width <= 0.0 {
+        // A vertical text runs along the height, so a wider box does not help.
+        if !finite(element.width)
+            || element.width <= 0.0
+            || crate::neural::is_vertical_text(element)
+        {
             continue;
         }
         let current = element.width;

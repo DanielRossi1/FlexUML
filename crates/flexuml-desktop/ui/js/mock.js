@@ -241,6 +241,12 @@ function encodeMarkdown(diagram) {
       }
     }
   }
+  const used = new Set((diagram.elements || []).map((el) => el.props?.image).filter(Boolean));
+  const images = Object.keys(diagram.images || {}).filter((id) => used.has(id)).sort();
+  if (images.length) {
+    lines.push("images:");
+    for (const id of images) lines.push(`  ${yamlScalar(id)}: ${yamlScalar(diagram.images[id])}`);
+  }
   const description = String(diagram.description ?? "").trim();
   const body = `# ${title}\n\n${description ? `${description}\n\n` : ""}\`\`\`flexuml\n${lines.join("\n")}\n\`\`\`\n`;
   return `${front}\n\n${body}`;
@@ -322,6 +328,8 @@ function parseMarkdown(markdown) {
     layout,
     elements,
     relationships,
+    images: block.images && typeof block.images === "object"
+      ? Object.fromEntries(Object.entries(block.images).map(([id, uri]) => [id, String(uri)])) : {},
   };
 }
 
@@ -445,11 +453,15 @@ function exportFormatId(format) {
   const id = String(format ?? "").trim().toLowerCase();
   if (id === "mermaid" || id === "mmd") return "mermaid";
   if (id === "plantuml" || id === "puml") return "plantuml";
-  if (id === "svg" || id === "png") return id;
+  if (id === "svg" || id === "png" || id === "pdf") return id;
   throw `unknown export format \`${format}\``;
 }
 
-const PNG_UNSUPPORTED = "PNG export is not available in the browser preview; use the desktop app";
+// Binary formats need the Rust renderer.
+const UNSUPPORTED = {
+  png: "PNG export is not available in the browser preview; use the desktop app",
+  pdf: "PDF export is not available in the browser preview; use the desktop app",
+};
 
 // The browser preview has no embedded MCP server: the panel shows a static,
 // disabled status and every command is accepted without side effects.
@@ -602,12 +614,12 @@ export async function mockInvoke(command, args = {}) {
     }
     case "export_diagram": {
       const format = exportFormatId(args.format);
-      if (format === "png") throw PNG_UNSUPPORTED;
+      if (UNSUPPORTED[format]) throw UNSUPPORTED[format];
       return mockExport(args.diagram, format);
     }
     case "export_diagram_bytes": {
       const format = exportFormatId(args.format);
-      if (format === "png") throw PNG_UNSUPPORTED;
+      if (UNSUPPORTED[format]) throw UNSUPPORTED[format];
       const text = mockExport(args.diagram, format);
       return {
         format,
@@ -618,7 +630,7 @@ export async function mockInvoke(command, args = {}) {
     }
     case "save_export_file": {
       const format = exportFormatId(args.format);
-      if (format === "png") throw PNG_UNSUPPORTED;
+      if (UNSUPPORTED[format]) throw UNSUPPORTED[format];
       const contents = mockExport(args.diagram, format);
       if (args.path && args.path.startsWith("/mock/")) {
         const files = loadFiles();

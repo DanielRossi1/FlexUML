@@ -58,20 +58,22 @@ pub(super) fn title_text_boxes(el: &Element, rect: Rect) -> Vec<Rect> {
     let width = widest.min(rect.w);
     let y = rect.y + 2.0;
     let h = height.min(band);
-    vec![
-        Rect {
-            x: rect.x + 10.0,
-            y,
-            w: width,
-            h,
-        },
-        Rect {
+    let mut boxes = vec![Rect {
+        x: rect.x + 10.0,
+        y,
+        w: width,
+        h,
+    }];
+    // A group of layers only writes its title on the left.
+    if el.kind.as_str() != "nn_group" {
+        boxes.push(Rect {
             x: rect.x + (rect.w - width) / 2.0,
             y,
             w: width,
             h,
-        },
-    ]
+        });
+    }
+    boxes
 }
 
 /// Height of the folder tab drawn above the body of a package.
@@ -339,7 +341,7 @@ pub(super) fn lift_to_node(
 
 /// Extent of the label (and multiplicities) of `rel` along the flow axis: the
 /// gap between two layers must be at least that wide.
-fn label_extent(rel: &Relationship, lr: bool) -> f64 {
+pub(super) fn label_extent(rel: &Relationship, lr: bool) -> f64 {
     let text = relationship_label(rel);
     // The drawn label box is a little wider than the text itself.
     let label = if text.trim().is_empty() {

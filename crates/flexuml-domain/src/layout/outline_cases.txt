@@ -2,6 +2,9 @@
 # ui/tests/main-loads.mjs: the element sits at (100, 200), the end comes from
 # `side` along the line at `lat`; `end` is its x (left, right) or y.
 # family kind shape name width height side lat end
+# The shape field may carry more props after the shape, as `;key=value`, and
+# starts with `-` when there is no shape: `trapezoid;taper=0.3;direction=up`,
+# `-;dims=64`. Every entry is a key of the element `props`.
 ellipse use_case - A 150 80 left 240 100
 ellipse use_case - A 150 80 left 216 115
 ellipse use_case - A 150 80 right 264 235
@@ -58,6 +61,82 @@ ai ai_knowledge_store - A 200 90 top 260 202.25
 ai ai_data_source - A 200 90 bottom 200 282
 ai ai_data_source - A 200 90 bottom 250 276
 ai ai_memory - A 200 96 left 204 108
+shape nn_conv - A 150 64 left 200 108
+shape nn_conv - A 150 64 top 103 201.755
+shape nn_data - A 130 56 right 206 219.3205
+shape nn_data - A 130 56 bottom 110 249.4476
+shape dag_node -;radius=30 A 190 80 left 210 107.6393
+shape class -;radius=24 A 200 120 top 106 208.1255
+shape graph_node rounded;radius=4 A 160 80 right 201 258.6458
+shape action box A 190 70 bottom 103 267.1414
+shape nn_group - A 420 260 left 208 103.0334
+shape nn_op - A 44 44 left 211 102.9474
+shape nn_op - A 44 44 right 222 144
+shape nn_op - A 44 44 top 111 202.9474
+shape nn_op - A 44 44 bottom 133 241.0526
+shape nn_loss - A 130 64 left 216 108.96
+shape nn_loss - A 130 64 top 110 214.1429
+shape graph_node cylinder A 200 90 left 230 100
+shape graph_node octagon A 200 90 left 230 100
+shape graph_node cylinder A 200 90 right 260 300
+shape graph_node octagon A 200 90 right 260 300
+shape graph_node cylinder A 200 90 top 130 203.2159
+shape graph_node octagon A 200 90 top 130 200
+shape graph_node cylinder A 200 90 bottom 260 287.75
+shape graph_node octagon A 200 90 bottom 260 290
+trapezoid nn_pool - A 110 90 left 210 100
+trapezoid nn_pool - A 110 90 right 210 155.5556
+trapezoid nn_pool - A 110 90 right 245 210
+trapezoid nn_pool - A 110 90 top 155 209.9
+trapezoid nn_pool - A 110 90 bottom 127.5 285.05
+trapezoid nn_upsample - A 110 90 left 280 154.4444
+trapezoid nn_upsample - A 110 90 right 280 210
+trapezoid nn_upsample - A 110 90 top 127.5 214.85
+trapezoid nn_upsample - A 110 90 bottom 182.5 285.05
+trapezoid graph_node trapezoid;direction=up;taper=0.3 A 160 80 top 110 263.3333
+trapezoid graph_node trapezoid;direction=down;taper=0.3 A 160 80 top 110 200
+trapezoid graph_node trapezoid;direction=up;taper=0.3 A 160 80 bottom 110 280
+trapezoid graph_node trapezoid;direction=down;taper=0.3 A 160 80 bottom 110 216.6667
+trapezoid graph_node trapezoid;direction=up;taper=0.3 A 160 80 left 220 136
+trapezoid graph_node trapezoid;direction=down;taper=0.3 A 160 80 left 220 112
+trapezoid graph_node trapezoid;direction=up;taper=0.3 A 160 80 right 260 248
+trapezoid graph_node trapezoid;direction=down;taper=0.3 A 160 80 right 260 224
+cuboid nn_conv cuboid A 150 64 left 210 112.4
+cuboid graph_node cuboid;depth=30 A 160 80 left 210 120
+cuboid nn_conv cuboid A 150 64 top 110 212.4
+cuboid graph_node cuboid;depth=30 A 160 80 top 110 220
+cuboid nn_conv cuboid A 150 64 right 255 236.6
+cuboid graph_node cuboid;depth=30 A 160 80 right 255 255
+cuboid nn_conv cuboid A 150 64 bottom 240 251.6
+cuboid graph_node cuboid;depth=30 A 160 80 bottom 240 270
+tensor nn_tensor -;dims=64 A 120 150 left 210 116
+tensor nn_tensor -;dims=64 A 120 150 left 280 100
+tensor nn_tensor -;dims=64 A 120 150 top 110 216
+tensor nn_tensor -;dims=64 A 120 150 right 300 205.9
+tensor nn_tensor -;dims=64 A 120 150 right 220 220
+tensor nn_tensor -;dims=64 A 120 150 bottom 150 350
+tensor nn_tensor -;look=sheets A 120 150 left 205 130
+tensor nn_tensor -;look=sheets A 120 150 left 260 100
+tensor nn_tensor -;look=sheets A 120 150 top 105 230
+tensor nn_tensor -;look=sheets A 120 150 top 215 200
+tensor nn_tensor -;look=sheets A 120 150 right 205 220
+tensor nn_tensor -;look=sheets A 120 150 right 320 190
+tensor nn_tensor -;look=sheets A 120 150 left 231 100.2679
+tensor nn_tensor -;look=flat A 120 150 left 201 100.7639
+tensor nn_tensor -;look=flat A 120 150 top 101 200.7639
+tensor nn_tensor -;look=flat A 120 150 right 260 220
+tokens nn_tokens - A 180 74 left 210 100
+tokens nn_tokens - A 180 74 right 220 280
+tokens nn_tokens - A 180 74 top 110 200
+tokens nn_tokens - A 180 74 bottom 150 274
+neurons nn_neurons -;units=512 A 90 220 left 290 125.1756
+neurons nn_neurons -;units=512 A 90 220 right 204 160.6224
+neurons nn_neurons -;units=512 A 90 220 top 145 200
+neurons nn_neurons -;units=512 A 90 220 top 130 203.4261
+neurons nn_neurons -;units=512 A 90 220 bottom 145 420
+neurons nn_neurons -;orientation=horizontal A 220 90 left 223 100.1739
+neurons nn_neurons -;orientation=horizontal A 220 90 top 210 211.2
+neurons nn_neurons -;orientation=horizontal A 220 90 right 230 320
 # Last legs that pass beside the figure. The route is orthogonal, through
 # (0, lat) (0, 930) from the left, (1100, lat) (1100, 930) from the right,
 # (lat, 0) (950, 0) from the top and (lat, 1100) (950, 1100) from the bottom.
@@ -77,3 +156,20 @@ inside package 400 300 class 180 320 160 80 - 100,360 180,360
 inside ai_agent 400 300 ai_tool 140 300 160 80 900,900 100,340 140,340
 inside ai_agent 400 300 ai_tool 140 300 160 80 400,340 500,340 400,340 300,340
 inside ai_agent 400 300 ai_tool 300 204 160 30 - 500,219 460,219
+# A `_` in a value stands for a space.
+polygon graph_node polygon;points=0,0_0.8,0_1,0.5_0.8,1_0,1 A 100 100 left 250 100
+polygon graph_node polygon;points=0,0_0.8,0_1,0.5_0.8,1_0,1 A 100 100 right 250 200
+polygon graph_node polygon;points=0,0_0.8,0_1,0.5_0.8,1_0,1 A 100 100 right 225 190
+polygon graph_node polygon;points=0,0_0.8,0_1,0.5_0.8,1_0,1 A 100 100 top 190 225
+polygon nn_module polygon;points=0,0_0.4,0_0.4,0.6_1,0.6_1,1_0,1 A 100 100 top 170 260
+polygon nn_module polygon;points=0,0_0.4,0_0.4,0.6_1,0.6_1,1_0,1 A 100 100 right 230 140
+polygon nn_module polygon;points=0,0_0.4,0_0.4,0.6_1,0.6_1,1_0,1 A 100 100 bottom 170 300
+matrix nn_matrix - A 120 140 left 250 101.8
+matrix nn_matrix - A 120 140 right 250 218.2
+matrix nn_matrix - A 120 140 top 160 200
+matrix nn_matrix - A 120 140 bottom 160 340
+matrix nn_matrix -;rows=2;cols=4 A 120 140 top 160 228.2
+image image - A 200 150 left 250 100
+image image - A 200 150 right 250 300
+image image -;radius=20 A 200 150 left 205 106.771
+image image - A 200 150 bottom 200 350

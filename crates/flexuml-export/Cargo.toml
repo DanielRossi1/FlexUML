@@ -8,6 +8,10 @@ license.workspace = true
 flexuml-domain.workspace = true
 flexuml-application.workspace = true
 resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+# PDF output. krilla-svg reads SVG with usvg 0.47, next to the 0.49 of resvg.
+krilla = "0.8.2"
+krilla-svg = "0.8.1"
+usvg047 = { package = "usvg", version = "0.47" }
 
 [dev-dependencies]
 flexuml-samples.workspace = true

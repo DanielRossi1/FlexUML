@@ -414,7 +414,7 @@ async fn tools_create_edit_guardrails_layout_export_and_persist() {
 
     let catalog = client.call_tool("get_catalog", json!({})).await;
     assert!(!catalog.0);
-    assert_eq!(catalog.1["diagrams"].as_array().unwrap().len(), 22);
+    assert_eq!(catalog.1["diagrams"].as_array().unwrap().len(), 23);
 
     let (error, created) = client
         .call_tool(
@@ -615,6 +615,7 @@ async fn tools_bridge_live_frontend_and_fall_back_when_detached() {
         path: None,
         markdown: String::new(),
         diagram: DiagramDto {
+            images: Default::default(),
             id: "diagram-live".to_owned(),
             title: "Live".to_owned(),
             kind: "class".to_owned(),
@@ -727,7 +728,7 @@ async fn get_example_returns_valid_markdown_for_all_kinds() {
         .iter()
         .map(|diagram| diagram["id"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(kinds.len(), 22);
+    assert_eq!(kinds.len(), 23);
     for kind in kinds {
         let (error, example) = client.call_tool("get_example", json!({"kind": kind})).await;
         assert!(!error, "example for {kind}: {example}");
@@ -2342,6 +2343,7 @@ async fn fit_to_content_and_geometry_lists() {
 }
 
 mod items;
+mod pictures;
 
 #[test]
 fn corrupt_mcp_settings_are_moved_aside_and_replaced() {
@@ -2562,6 +2564,113 @@ async fn an_ai_architecture_is_created_edited_and_validated() {
             .contains("no model"),
         "{report}"
     );
+    client.server.stop().await;
+}
+
+#[tokio::test]
+async fn a_neural_architecture_with_style_keys_is_validated_and_exported_to_pdf() {
+    let manager = manager();
+    let mut client = McpClient::connect(manager, "token-neural").await;
+    let (error, created) = client
+        .call_tool(
+            "create_diagram",
+            json!({"kind": "neural-architecture", "title": "Residual block", "sync": false, "includeDocument": true}),
+        )
+        .await;
+    assert!(!error, "{created}");
+    assert_eq!(created["diagram"]["kind"], "neural-architecture");
+
+    let (error, input) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "nn_data", "name": "Input", "props": {"fill": "#e0f2fe", "shadow": "strong"}}),
+        )
+        .await;
+    assert!(!error, "{input}");
+    let input_id = input["elementId"].as_str().unwrap().to_owned();
+
+    let (error, conv) = client
+        .call_tool(
+            "add_element",
+            json!({
+                "kind": "nn_conv",
+                "name": "Conv",
+                "props": {
+                    "params": "3×3, s=2",
+                    "dims": "64×112×112",
+                    "shape": "pill",
+                    "fill": "#dbeafe",
+                    "stroke_width": "2",
+                    "radius": "12",
+                    "text_color": "#1e3a8a"
+                }
+            }),
+        )
+        .await;
+    assert!(!error, "{conv}");
+    let conv_id = conv["elementId"].as_str().unwrap().to_owned();
+
+    let (error, tensor) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "nn_tensor", "name": "Feature map", "props": {"look": "sheets", "count": "3", "dims": "64×56×56"}}),
+        )
+        .await;
+    assert!(!error, "{tensor}");
+
+    let (error, skip) = client
+        .call_tool(
+            "add_relationship",
+            json!({
+                "kind": "nn_skip",
+                "from": input_id,
+                "to": conv_id,
+                "props": {"stroke_style": "dotted", "stroke_width": "1.5", "arrow_end": "diamond", "radius": "20"}
+            }),
+        )
+        .await;
+    assert!(!error, "{skip}");
+
+    let (error, report) = client.call_tool("validate_diagram", json!({})).await;
+    assert!(!error, "{report}");
+    assert_eq!(report["semanticValid"], true, "{report}");
+    assert!(report["designWarnings"].is_null(), "{report}");
+
+    // An invalid style value is a warning, never an error.
+    let (error, broken) = client
+        .call_tool(
+            "add_element",
+            json!({"kind": "nn_activation", "name": "ReLU", "props": {"fill": "red"}}),
+        )
+        .await;
+    assert!(!error, "{broken}");
+    let (error, report) = client.call_tool("validate_diagram", json!({})).await;
+    assert!(!error, "{report}");
+    assert_eq!(report["semanticValid"], true, "{report}");
+    assert!(
+        report["designWarnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("`fill` has an invalid value `red`"),
+        "{report}"
+    );
+
+    let dir = std::env::temp_dir().join(format!("flexuml-mcp-neural-{}", std::process::id()));
+    let path = dir.join("residual.pdf");
+    let (error, saved) = client
+        .call_tool(
+            "export_diagram",
+            json!({"format": "pdf", "path": path.to_string_lossy()}),
+        )
+        .await;
+    assert!(!error, "{saved}");
+    assert_eq!(saved["format"], "pdf");
+    assert_eq!(saved["mimeType"], "application/pdf");
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert!(bytes.windows(5).any(|window| window == b"%%EOF"));
+    assert_eq!(saved["byteLength"].as_u64().unwrap(), bytes.len() as u64);
+    let _ = std::fs::remove_dir_all(&dir);
     client.server.stop().await;
 }
 

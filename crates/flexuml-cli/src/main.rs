@@ -64,9 +64,9 @@ fn usage() -> String {
         "  flexuml route <file.md> [--apply] [--json]   Re-route every relationship around elements",
         "  flexuml palette <file.md> --name <default|pastel|vivid|colorblind> [--overwrite] [--apply]",
         "                                               Assign palette colours to top-level containers (dry run without --apply)",
-        "  flexuml export <file.md> --format <mermaid|plantuml|svg|png> [-o <file>]",
-        "                      [--no-frame] [--no-title] [--no-title-block]   SVG/PNG decorations",
-        "  flexuml examples <directory> [--force]       Create the 22 example diagrams",
+        "  flexuml export <file.md> --format <mermaid|plantuml|svg|png|pdf> [-o <file>]",
+        "                      [--no-frame] [--no-title] [--no-title-block]   SVG/PNG/PDF decorations",
+        "  flexuml examples <directory> [--force]       Create the 23 example diagrams",
         "  flexuml check-all [dir] [--strict] [--format text|json|github] [--fix] [--include-crossings]",
         "                                               Check every FlexUML document under dir",
         "                                               (--format github: Actions annotations; --fix: re-route)",
@@ -320,6 +320,71 @@ fn positional(args: &[String], skip: &[&str]) -> Vec<String> {
     result
 }
 
+/// A block in the camelCase shape of the desktop diagram DTO.
+fn block_json(block: &flexuml_domain::blocks::Block) -> serde_json::Value {
+    let elements: Vec<serde_json::Value> = block
+        .elements
+        .iter()
+        .map(|el| {
+            serde_json::json!({
+                "id": el.id,
+                "kind": el.kind.as_str(),
+                "name": el.name,
+                "text": el.text,
+                "isAbstract": el.is_abstract,
+                "x": el.x,
+                "y": el.y,
+                "width": el.width,
+                "height": el.height,
+                "stereotype": el.stereotype,
+                "attributes": el.attributes,
+                "methods": el.methods,
+                "color": el.color,
+                "parent": el.parent,
+                "locked": el.locked,
+                "props": el.props,
+            })
+        })
+        .collect();
+    let relationships: Vec<serde_json::Value> = block
+        .relationships
+        .iter()
+        .map(|rel| {
+            let waypoints: Vec<serde_json::Value> = rel
+                .waypoints
+                .iter()
+                .map(|point| serde_json::json!({"x": point.x, "y": point.y}))
+                .collect();
+            serde_json::json!({
+                "id": rel.id,
+                "kind": rel.kind.as_str(),
+                "from": rel.from,
+                "to": rel.to,
+                "label": rel.label,
+                "sourceMultiplicity": rel.source_multiplicity,
+                "targetMultiplicity": rel.target_multiplicity,
+                "stereotype": rel.stereotype,
+                "order": rel.order,
+                "waypoints": waypoints,
+                "color": rel.color,
+                "lineWeight": rel.line_weight.map(|weight| weight.as_str()),
+                "locked": rel.locked,
+                "sourceSide": rel.source_side.map(|side| side.as_str()),
+                "targetSide": rel.target_side.map(|side| side.as_str()),
+                "props": rel.props,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "id": block.id,
+        "label": block.label,
+        "group": block.group,
+        "diagrams": block.diagrams.iter().map(|kind| kind.id()).collect::<Vec<_>>(),
+        "elements": elements,
+        "relationships": relationships,
+    })
+}
+
 fn cmd_catalog(args: &[String]) -> Result<(), String> {
     let mut diagrams = Vec::new();
     for spec in DIAGRAM_SPECS {
@@ -337,6 +402,8 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
                     "compartments": element.compartments,
                     "backLayer": element.back_layer,
                     "hasText": element.has_text,
+                    "shapeable": flexuml_domain::style::is_shapeable(element.id),
+                    "rounded": flexuml_domain::style::has_corner_radius(element.id),
                 })
             })
             .collect();
@@ -366,10 +433,19 @@ fn cmd_catalog(args: &[String]) -> Result<(), String> {
         .iter()
         .map(|p| serde_json::json!({"id": p.id, "label": p.label, "colors": p.colors}))
         .collect();
+    let blocks: Vec<serde_json::Value> = flexuml_domain::blocks::blocks()
+        .iter()
+        .map(block_json)
+        .collect();
     let catalog = serde_json::json!({
         "format": 1,
         "diagrams": diagrams,
         "palettes": palettes,
+        "shapes": flexuml_domain::style::Shape::ALL
+            .iter()
+            .map(|shape| shape.as_str())
+            .collect::<Vec<_>>(),
+        "blocks": blocks,
         "elementCount": all_elements().len(),
         "relationshipCount": all_relationships().len(),
     });

@@ -1,7 +1,8 @@
-//! Driven adapter: exports diagrams to Mermaid and PlantUML.
+//! Driven adapter: exports diagrams to Mermaid, PlantUML, SVG, PNG and PDF.
 
 mod decor;
 mod mermaid;
+mod pdf;
 mod plantuml;
 mod svg;
 mod theme;
@@ -51,6 +52,20 @@ impl CompositeExporter {
     ) -> Result<Vec<u8>, String> {
         svg::render_png(diagram, scale, options)
     }
+
+    /// One-page vector PDF with selectable text.
+    pub fn export_pdf(&self, diagram: &Diagram) -> Result<Vec<u8>, String> {
+        pdf::render_pdf(diagram, &ExportOptions::default())
+    }
+
+    /// PDF with the same decorations as [`Self::export_svg_with`].
+    pub fn export_pdf_with(
+        &self,
+        diagram: &Diagram,
+        options: &ExportOptions,
+    ) -> Result<Vec<u8>, String> {
+        pdf::render_pdf(diagram, options)
+    }
 }
 
 impl DiagramExporter for CompositeExporter {
@@ -62,6 +77,11 @@ impl DiagramExporter for CompositeExporter {
             ExportFormat::Png => {
                 return Err(AppError::Export(
                     "PNG is binary: use export_bytes".to_owned(),
+                ))
+            }
+            ExportFormat::Pdf => {
+                return Err(AppError::Export(
+                    "PDF is binary: use export_bytes".to_owned(),
                 ))
             }
         })
@@ -82,6 +102,9 @@ impl DiagramExporter for CompositeExporter {
                     options,
                 )
                 .map_err(|message| AppError::Export(format!("PNG export failed: {message}"))),
+            ExportFormat::Pdf => self
+                .export_pdf_with(diagram, options)
+                .map_err(|message| AppError::Export(format!("PDF export failed: {message}"))),
             other => self.export(diagram, other).map(String::into_bytes),
         }
     }
@@ -91,6 +114,9 @@ impl DiagramExporter for CompositeExporter {
             ExportFormat::Png => self
                 .export_png(diagram, 2.0)
                 .map_err(|message| AppError::Export(format!("PNG export failed: {message}"))),
+            ExportFormat::Pdf => self
+                .export_pdf(diagram)
+                .map_err(|message| AppError::Export(format!("PDF export failed: {message}"))),
             other => self.export(diagram, other).map(String::into_bytes),
         }
     }

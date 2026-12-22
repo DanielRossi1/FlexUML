@@ -40,6 +40,7 @@ pub fn frame_abbreviation(kind: DiagramKind) -> &'static str {
         DiagramKind::Dfd => "dfd",
         DiagramKind::Graph => "graph",
         DiagramKind::AiArchitecture => "ai",
+        DiagramKind::NeuralArchitecture => "nn",
     }
 }
 
@@ -236,7 +237,7 @@ impl Decor {
     /// SVG drawn over the canvas: name tag, title and title block.
     pub fn render_overlay(&self, out: &mut String, size: &Placement) {
         let num = super::svg_num;
-        let esc = super::svg_esc;
+        let rich = crate::svg::rich_content;
         let outer = self.outer();
         let mut y = outer;
         if let Some(tag) = &self.tag {
@@ -249,7 +250,7 @@ impl Decor {
                 num(x0), num(y0 + 8.0), num(x0), num(y0), num(x0 + 8.0), num(y0),
                 num(x0 + w), num(y0 + TAG_H - 7.0),
                 num(x0 + w - 8.0), num(y0 + TAG_H), num(x0),
-                num(x0 + 10.0), num(y0 + 15.0), esc(tag)
+                num(x0 + 10.0), num(y0 + 15.0), rich(tag, 12.0, false)
             );
             y += TAG_H + 8.0;
         }
@@ -258,7 +259,7 @@ impl Decor {
             let _ = writeln!(
                 out,
                 "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"20\" font-weight=\"700\" fill=\"{INK}\">{}</text>",
-                num(centre), num(y + 22.0), esc(title)
+                num(centre), num(y + 22.0), rich(title, 20.0, false)
             );
             y += 34.0;
         }
@@ -266,7 +267,7 @@ impl Decor {
             let _ = writeln!(
                 out,
                 "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-size=\"13\" fill=\"{MUTED}\">{}</text>",
-                num(centre), num(y + 12.0), esc(subtitle)
+                num(centre), num(y + 12.0), rich(subtitle, 13.0, false)
             );
         }
         if self.block_w > 0.0 {
@@ -277,6 +278,7 @@ impl Decor {
     fn render_block(&self, out: &mut String, size: &Placement) {
         let num = super::svg_num;
         let esc = super::svg_esc;
+        let rich = crate::svg::rich_content;
         let h = self.block_height();
         let x = size.width - self.outer() - BLOCK_GAP - self.block_w;
         let y = size.height - self.outer() - BLOCK_GAP - h;
@@ -305,7 +307,7 @@ impl Decor {
                 out,
                 "<text x=\"{}\" y=\"{}\" font-size=\"9.5\" fill=\"{MUTED}\">{}</text><text x=\"{}\" y=\"{}\" font-size=\"11\" fill=\"{INK}\">{}</text>",
                 num(x + 7.0), num(top + 12.0), esc(label),
-                num(split + 7.0), num(top + 12.5), esc(value)
+                num(split + 7.0), num(top + 12.5), rich(value, 11.0, false)
             );
         }
         if let Some(footer) = &self.footer {

@@ -5,8 +5,16 @@
 import { applyIcons, icon, escapeHtml as esc } from "./icons.js";
 import { livePathFor } from "./live-document.js";
 import { welcomeThumb } from "./thumbs.js";
+import { mountStylePanel } from "./style-panel.js";
+import { renderBlockPalette, BLOCK_DRAG_TYPE } from "./block-palette.js";
+import { validateBlock, blockFits, blockBounds, blockFromSelection, placeBlock, blocksFile, parseBlocksFile } from "./blocks.js";
 import {
-  BACK_LAYER_KINDS, isLifeline, elementById, selectionRect,
+  addImage, documentBytes, hidePictures, naturalSize, readPicture, usedImages, pictureOf,
+  MAX_DOCUMENT_BYTES, PICTURE_ACCEPT,
+} from "./images.js";
+import { figureArea } from "./nn.js";
+import {
+  BACK_LAYER_KINDS, isLifeline, elementById, selectionRect, isDense,
   anchorPoint, diagramBounds, elementFrontMarkup, elementBackMarkup,
   relationshipMarkup, relationshipLabelMarkup, sequenceLayout, paletteGlyph,
   effectiveElementColor, effectiveRelationshipColor, effectiveLineWeight,
@@ -15,7 +23,7 @@ import {
 import {
   alignMoves, distributeMoves, topLevelIds, boxesInside,
   mayHaveContainer, containerChoices, containerAtPoint, parentAfterMove, subtreeIds, dropOutcome, spotIn, hasRoom,
-  containerPadding, headerHeight, innerArea, insideArea, freeSpot, innerWaypoints,
+  containerPadding, headerHeight, innerArea, insideArea, freeSpot, innerWaypoints, canContain,
 } from "./arrange.js";
 import {
   api, runtime, chooseOpenPath, chooseImportPath, chooseSavePath, copyToClipboard, fileNameOf,
@@ -65,6 +73,7 @@ const els = {
   dirtyDot: $("#dirty-dot"),
   paletteElements: $("#palette-elements"),
   paletteRelations: $("#palette-relations"),
+  paletteBlocks: $("#palette-blocks"),
   elementCountBadge: $("#element-count-badge"),
   canvasWrap: $("#canvas-wrap"),
   canvas: $("#canvas"),
@@ -187,7 +196,7 @@ function defaultStore() {
     palette: "", theme: "", layoutDirection: "",
     smartLayout: true, countCrossingsAsErrors: false,
     nodeNodeSpacing: SPACING_DEFAULTS.nodeNode, nodeEdgeSpacing: SPACING_DEFAULTS.nodeEdge, edgeEdgeSpacing: SPACING_DEFAULTS.edgeEdge,
-    panels: {}, recents: [],
+    panels: {}, recents: [], blocks: [],
   };
 }
 
@@ -209,7 +218,7 @@ function mergeStore(remote) {
       author: text(r.profile?.author), organization: text(r.profile?.organization), project: text(r.profile?.project),
     },
     export: {
-      format: ["mermaid", "plantuml", "svg", "png"].includes(r.export?.format) ? r.export.format : base.export.format,
+      format: ["mermaid", "plantuml", "svg", "png", "pdf"].includes(r.export?.format) ? r.export.format : base.export.format,
       scale: Number.isFinite(r.export?.scale) && r.export.scale > 0 ? r.export.scale : base.export.scale,
       folder: text(r.export?.folder),
     },
@@ -222,6 +231,7 @@ function mergeStore(remote) {
     nodeEdgeSpacing: spacingValue(r.nodeEdgeSpacing, SPACING_DEFAULTS.nodeEdge),
     edgeEdgeSpacing: spacingValue(r.edgeEdgeSpacing, SPACING_DEFAULTS.edgeEdge),
     panels: r.panels && typeof r.panels === "object" ? { ...r.panels } : {},
+    blocks: Array.isArray(r.blocks) ? r.blocks.filter((block) => block && typeof block === "object") : [],
     recents: Array.isArray(r.recents) ? r.recents.filter((item) => item && item.path).slice(0, MAX_RECENTS) : [],
   };
 }
@@ -357,6 +367,30 @@ function normalizeSide(value) {
   return PORT_SIDES.includes(side) ? side : null;
 }
 
+// Pictures stay out of the undo history: a snapshot holds a short token in
+// place of each data URI.
+const pictureTokens = new Map();
+const tokenPictures = new Map();
+
+function pictureToken(uri) {
+  let token = pictureTokens.get(uri);
+  if (!token) {
+    token = `~${pictureTokens.size + 1}`;
+    pictureTokens.set(uri, token);
+    tokenPictures.set(token, uri);
+  }
+  return token;
+}
+
+function normalizeImages(images) {
+  const out = {};
+  if (!images || typeof images !== "object") return out;
+  for (const [id, value] of Object.entries(images)) {
+    if (typeof value === "string" && id !== "__proto__") out[id] = tokenPictures.get(value) || value;
+  }
+  return out;
+}
+
 function normalizeDiagram(d) {
   const out = d && typeof d === "object" ? d : {};
   return {
@@ -365,6 +399,7 @@ function normalizeDiagram(d) {
     kind: String(out.kind || ""),
     description: String(out.description ?? ""),
     meta: normalizeMeta(out.meta),
+    images: normalizeImages(out.images),
     layout: normalizeLayout(out.layout),
     elements: Array.isArray(out.elements)
       ? out.elements.map((el) => ({
@@ -1405,7 +1440,9 @@ function validateDiagramForSave(diagram) {
 }
 
 function snapshotDiagram() {
-  return JSON.stringify(S.diagram);
+  const images = Object.entries(S.diagram?.images || {});
+  if (!images.length) return JSON.stringify(S.diagram);
+  return JSON.stringify({ ...S.diagram, images: Object.fromEntries(images.map(([id, uri]) => [id, pictureToken(uri)])) });
 }
 
 function pushUndo(snapshot = snapshotDiagram()) {
@@ -1668,7 +1705,7 @@ function welcomeCardIcon(kind) {
     "interaction-overview": "diagram", timing: "waveform",
     "c4-context": "square", "c4-container": "square", "c4-component": "hexagon",
     "c4-code": "rows", dag: "branch", dfd: "arrow", graph: "grid",
-    "ai-architecture": "sparkles",
+    "ai-architecture": "sparkles", "neural-architecture": "network",
   };
   return map[kind] || "diagram";
 }
@@ -1769,6 +1806,7 @@ function renderPalette() {
     </button>`;
   }).join("");
   renderRelationsPalette();
+  renderBlocks();
 }
 
 function renderRelationsPalette() {
@@ -1822,7 +1860,7 @@ function showMdError(message) {
 function loadIntoEditor({ diagram, markdown, path = null, dirty = false, modifiedMs = null }) {
   S.diagram = normalizeDiagram(diagram);
   S.labelAnchors = new Map();
-  S.lastMarkdown = markdown || "";
+  S.lastMarkdown = hidePictures(markdown);
   S.filePath = path;
   S.dirty = dirty;
   S.selection = { type: "diagram", id: null };
@@ -2109,9 +2147,9 @@ async function saveOnce(forceDialog) {
     const saved = await api.saveDocument(path, S.diagram);
     savedSeq = seqBeforeSave;
     S.filePath = saved.path;
-    S.lastMarkdown = saved.markdown;
+    S.lastMarkdown = hidePictures(saved.markdown);
     if (editSeq === seqBeforeSave) S.dirty = false;
-    if (S.activeTab === "markdown" && !S.mdDirty) els.mdEditor.value = saved.markdown;
+    if (S.activeTab === "markdown" && !S.mdDirty) els.mdEditor.value = S.lastMarkdown;
     startWatch(saved.path, saved.modifiedMs ?? null);
     rememberRecent();
     updateDirtyUI();
@@ -2165,7 +2203,7 @@ function openNewModal() {
       <div class="modal-head">
         <div>
           <h2 id="new-title">New diagram</h2>
-          <p>Choose one of the 22 diagram types (UML 2.5, C4, DAG, DFD, graphs and AI architecture): you can add elements from the palette.</p>
+          <p>Choose one of the 23 diagram types (UML 2.5, C4, DAG, DFD, graphs, AI and neural architecture): you can add elements from the palette.</p>
         </div>
         <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
       </div>
@@ -2602,10 +2640,10 @@ function updateInspectorGeometry(el) {
   set("f-h", el.height);
 }
 
-async function addElement(kind, drop = null, { bypassGuard = false } = {}) {
+async function addElement(kind, drop = null, { bypassGuard = false, preset = null } = {}) {
   if (!S.diagram) return null;
   const spec = currentSpec();
-  const es = S.elementSpecs[kind];
+  const es = preset && S.elementSpecs[kind] ? { ...S.elementSpecs[kind], width: preset.width, height: preset.height } : S.elementSpecs[kind];
   if (!spec || !es || !spec.elements.some((e) => e.id === kind)) return null;
   const { w, h } = canvasSize();
   const zoom = S.view.zoom;
@@ -2688,7 +2726,7 @@ async function addElement(kind, drop = null, { bypassGuard = false } = {}) {
     id, kind, name: es.defaultName || "",
     x: Math.round(x), y: Math.round(y),
     width: es.width, height: es.height,
-    stereotype: null, attributes: [], methods: [], color: null, parent, locked: false, props: {},
+    stereotype: null, attributes: [], methods: [], color: null, parent, locked: false, props: { ...(preset?.props || {}) },
   };
   S.diagram.elements.push(el);
   S.selection = { type: "element", id };
@@ -3035,7 +3073,8 @@ function selectedRelationship() {
 
 // Self-connections and sequence/timing messages use fixed renderers and do not accept waypoints.
 function canEditWaypoints(rel) {
-  return isRoutableRelationship(rel) && !rel.locked && rel.from !== rel.to;
+  // Fully connected neuron layers are drawn as a fan, without a route.
+  return isRoutableRelationship(rel) && !rel.locked && rel.from !== rel.to && !isDense(S.diagram, rel);
 }
 
 // Sequence and timing messages are laid out by fixed renderers: no routing, lock or sides.
@@ -3352,6 +3391,15 @@ function onWindowPointerMove(event) {
     if (handle.includes("s")) h = Math.max(minH, orig.h + dy);
     if (handle.includes("w")) { const nw = Math.max(24, orig.w - dx); x = orig.x + (orig.w - nw); w = nw; }
     if (handle.includes("n")) { const nh = Math.max(minH, orig.h - dy); y = orig.y + (orig.h - nh); h = nh; }
+    // Pictures keep their proportions unless Shift is held.
+    if (el.kind === "image" && !event.shiftKey && orig.w > 0 && orig.h > 0) {
+      const sideways = handle === "e" || handle === "w"
+        || (handle.length === 2 && Math.abs(w - orig.w) / orig.w >= Math.abs(h - orig.h) / orig.h);
+      if (sideways) h = (w * orig.h) / orig.w;
+      else w = (h * orig.w) / orig.h;
+      if (handle.includes("w")) x = orig.x + orig.w - w;
+      if (handle.includes("n")) y = orig.y + orig.h - h;
+    }
     el.x = Math.round(x);
     el.y = Math.round(y);
     el.width = Math.max(8, Math.round(w));
@@ -3478,7 +3526,8 @@ function onCanvasWheel(event) {
 function onCanvasDragOver(event) {
   if (!S.diagram) return;
   const types = event.dataTransfer ? Array.from(event.dataTransfer.types || []) : [];
-  if (S.draggingPaletteKind || types.includes("application/x-flexuml-element") || types.includes("text/plain")) {
+  if (S.draggingPaletteKind || types.includes("application/x-flexuml-element") || types.includes("text/plain")
+    || types.includes(BLOCK_DRAG_TYPE) || types.includes("Files")) {
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
     const kind = S.draggingPaletteKind;
@@ -3496,6 +3545,21 @@ function showDropTarget(id) {
 function onCanvasDrop(event) {
   if (!S.diagram) return;
   event.preventDefault();
+  const point = screenToWorld(event.clientX, event.clientY);
+  const block = event.dataTransfer?.getData(BLOCK_DRAG_TYPE);
+  if (block) {
+    S.draggingPaletteKind = null;
+    showDropTarget(null);
+    insertBlock(block, point, { bypassGuard: event.altKey });
+    return;
+  }
+  const file = [...(event.dataTransfer?.files || [])].find((item) => item.type.startsWith("image/"));
+  if (file || event.dataTransfer?.files?.length) {
+    showDropTarget(null);
+    if (file) insertPicture(file, point, { bypassGuard: event.altKey });
+    else toast("Only picture files can be dropped here", "info");
+    return;
+  }
   let kind = S.draggingPaletteKind;
   try {
     kind = event.dataTransfer.getData("application/x-flexuml-element")
@@ -3504,8 +3568,8 @@ function onCanvasDrop(event) {
   S.draggingPaletteKind = null;
   showDropTarget(null);
   if (!kind) return;
-  const world = screenToWorld(event.clientX, event.clientY);
-  addElement(kind, world, { bypassGuard: event.altKey });
+  if (kind === "image") choosePictureAndInsert(point, { bypassGuard: event.altKey });
+  else addElement(kind, point, { bypassGuard: event.altKey });
 }
 
 function onCanvasDoubleClick(event) {
@@ -3663,6 +3727,10 @@ function elementIconName(kind) {
   if (kind === "fragment" || kind === "partition" || kind === "system_boundary") return "frame";
   if (kind === "timing_state") return "waveform";
   if (kind.startsWith("ai_")) return kind === "ai_agent" ? "hexagon" : "square";
+  if (kind === "nn_group") return "frame";
+  if (kind === "nn_op") return "circle";
+  if (kind === "nn_neurons" || kind === "nn_tokens") return "network";
+  if (kind.startsWith("nn_")) return "layers";
   return "square";
 }
 
@@ -3731,6 +3799,347 @@ function sideSelectMarkup(id, label, value, disabled) {
   return `<div class="field"><label for="${id}">${label}</label>
       <select id="${id}" class="select"${disabled ? " disabled" : ""}>${options.map(([v, text]) =>
         `<option value="${v}"${v === (value || "") ? " selected" : ""}>${text}</option>`).join("")}</select></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Pictures
+// ---------------------------------------------------------------------------
+
+function pickFile(accept) {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.addEventListener("change", () => resolve(input.files[0] || null));
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+}
+
+// Reads a picture and checks that the document can still hold it.
+async function loadPicture(file) {
+  try {
+    const picture = await readPicture(file);
+    if (documentBytes(S.diagram, picture.uri) > MAX_DOCUMENT_BYTES) throw new Error("The document can hold 24 MB of pictures at most");
+    if (picture.scaled) toast(`The picture was scaled down to ${picture.width} x ${picture.height}`, "info");
+    return picture;
+  } catch (error) {
+    toast(error.message || String(error), "error");
+    return null;
+  }
+}
+
+async function insertPicture(file, drop = null, { bypassGuard = false } = {}) {
+  if (!S.diagram || !currentSpec()?.elements.some((entry) => entry.id === "image")) return;
+  const diagram = S.diagram;
+  const picture = await loadPicture(file);
+  if (!picture || S.diagram !== diagram) return;
+  // At most 320 units on the long side, with the proportions of the picture.
+  const factor = Math.min(1, 320 / Math.max(picture.width, picture.height));
+  const preset = {
+    width: Math.max(24, Math.round(picture.width * factor)),
+    height: Math.max(24, Math.round(picture.height * factor)),
+    props: { image: addImage(diagram, picture.uri) },
+  };
+  await addElement("image", drop, { bypassGuard, preset });
+}
+
+async function choosePictureAndInsert(drop, options) {
+  const file = await pickFile(PICTURE_ACCEPT);
+  if (file) await insertPicture(file, drop, options);
+}
+
+function onPastePicture(event) {
+  if (S.screen !== "editor" || !S.diagram || modalStack.length || isEditingTarget(event.target)) return;
+  const file = [...(event.clipboardData?.files || [])].find((item) => item.type.startsWith("image/"));
+  if (!file) return;
+  event.preventDefault();
+  insertPicture(file);
+}
+
+// Runs `change` on the element as one undo step and redraws.
+function changeElement(id, change) {
+  const el = S.diagram && elementById(S.diagram, id);
+  if (!el) return;
+  pushUndo();
+  change(el);
+  markDirty();
+  renderInspector();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+async function replacePicture(id) {
+  const diagram = S.diagram;
+  const file = await pickFile(PICTURE_ACCEPT);
+  if (!file || S.diagram !== diagram) return;
+  const picture = await loadPicture(file);
+  if (!picture || S.diagram !== diagram) return;
+  changeElement(id, (el) => { el.props = { ...el.props, image: addImage(diagram, picture.uri) }; });
+}
+
+function removePicture(id) {
+  changeElement(id, (el) => {
+    el.props = { ...el.props };
+    delete el.props.image;
+  });
+}
+
+// Sets the height so that the picture has its own proportions.
+async function originalProportions(id) {
+  const diagram = S.diagram;
+  const el = elementById(diagram, id);
+  const uri = el && pictureOf(el, diagram);
+  if (!uri) return;
+  const size = await naturalSize(uri).catch(() => null);
+  if (!size || S.diagram !== diagram) return;
+  changeElement(id, (target) => {
+    const caption = figureArea(target).caption.height;
+    target.height = Math.max(24, Math.round((target.width * size.height) / size.width + caption));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Blocks
+// ---------------------------------------------------------------------------
+
+const knownKinds = () => ({ elementSpecs: S.elementSpecs, relSpecs: S.relSpecs });
+const blockCache = new WeakMap();
+
+// The checked form of a stored or catalog block, null when it is not usable.
+function checkedBlock(raw) {
+  if (!blockCache.has(raw)) {
+    let block = null;
+    try {
+      block = validateBlock(raw, knownKinds(), normalizeDiagram);
+      block.diagrams = raw.diagrams || raw.diagramKinds || raw.kinds || null;
+    } catch (error) {
+      console.warn(error.message);
+    }
+    blockCache.set(raw, block);
+  }
+  return blockCache.get(raw);
+}
+
+const blockSource = (key) => (key.startsWith("lib:") ? S.catalog?.blocks || [] : S.store?.blocks || []);
+const blockByKey = (key) => checkedBlock(blockSource(key)[Number(key.slice(4))] || {});
+
+function renderBlocks() {
+  const spec = currentSpec();
+  const list = (raws, prefix) => raws
+    .map((raw, index) => ({ block: checkedBlock(raw), key: `${prefix}:${index}` }))
+    .filter(({ block }) => block && blockFits(block, spec));
+  renderBlockPalette(els.paletteBlocks, {
+    hasLibrary: Boolean(S.catalog?.blocks?.length),
+    library: list(S.catalog?.blocks || [], "lib"),
+    own: list(S.store?.blocks || [], "own"),
+    insert: (key) => insertBlock(key, null),
+    drag: (key) => {
+      const block = key && blockByKey(key);
+      // The drop preview marks the container that would take the block.
+      S.draggingPaletteKind = block ? block.elements[0].kind : null;
+      if (!block) showDropTarget(null);
+    },
+    action: (name, key) => blockAction(name, key),
+  });
+}
+
+// Inserts a block as one undo step, at `drop` or in the middle of the view,
+// then routes its arrows.
+async function insertBlock(key, drop = null, { bypassGuard = false } = {}) {
+  const block = blockByKey(key);
+  const diagram = S.diagram;
+  if (!diagram || !block || !blockFits(block, currentSpec())) return;
+  const extra = Object.values(block.images || {}).join("");
+  if (documentBytes(diagram) + extra.length * 0.75 > MAX_DOCUMENT_BYTES) {
+    toast("The document can hold 24 MB of pictures at most", "error");
+    return;
+  }
+  const bounds = blockBounds(block);
+  const { w, h } = canvasSize();
+  const centre = drop || { x: S.view.x + w / (2 * S.view.zoom), y: S.view.y + h / (2 * S.view.zoom) };
+  let x = centre.x - bounds.width / 2;
+  let y = centre.y - bounds.height / 2;
+  const roots = block.elements.filter((el) => !el.parent);
+  const host = drop && roots.length ? paletteHost(roots[0].kind, drop) : null;
+  const node = block.elements.find((el) => !isBackKind(el.kind));
+  if (!host && !bypassGuard && node && diagram.kind !== "sequence" && diagram.kind !== "timing") {
+    try {
+      const free = await api.findFreePosition(diagram, node.kind, bounds.width, bounds.height, Math.round(x), Math.round(y), layoutOptions());
+      ({ x, y } = free);
+    } catch (error) {
+      toast(String(error), "error");
+    }
+    if (S.diagram !== diagram) return;
+  }
+  const snapshot = snapshotDiagram();
+  const added = placeBlock(block, diagram, x, y, uniqueId);
+  pushUndo(snapshot);
+  if (host) {
+    for (const el of added.elements) {
+      if (!el.parent && canContain(host.kind, el.kind, isBackKind)) el.parent = host.id;
+    }
+  }
+  diagram.elements.push(...added.elements);
+  diagram.relationships.push(...added.relationships);
+  setElementSelection(added.elements.map((el) => el.id));
+  markDirty();
+  renderInspector();
+  updateStatus();
+  renderCanvas();
+  scheduleMdRefresh();
+  if (host) {
+    for (const el of added.elements) if (el.parent === host.id) await growContainers(diagram, el.id);
+    if (S.diagram !== diagram) return;
+  }
+  // Arrows saved with bends keep them.
+  const open = added.relationships.filter((rel) => !rel.waypoints.length);
+  if (!open.length || !smartLayoutOn()) return;
+  const edits = editSeq;
+  try {
+    const settled = await api.settleMove(diagram, added.elements.map((el) => el.id), true, layoutOptions(), null);
+    if (S.diagram !== diagram || editSeq !== edits) return;
+    const routed = new Map(settled.diagram.relationships.map((rel) => [rel.id, rel.waypoints]));
+    for (const rel of open) {
+      const waypoints = routed.get(rel.id);
+      if (waypoints) rel.waypoints = waypoints.map((p) => ({ x: p.x, y: p.y }));
+    }
+  } catch (error) {
+    toast(String(error), "error");
+    return;
+  }
+  markDirty();
+  renderCanvas();
+  scheduleMdRefresh();
+}
+
+function setOwnBlocks(blocks) {
+  if (!S.store) return;
+  S.store.blocks = blocks;
+  if (!storeLoaded) toast("The settings could not be read: blocks are kept until the app closes", "error");
+  else {
+    clearTimeout(storeTimer);
+    flushStore().then((saved) => { if (!saved) toast("The blocks could not be saved", "error"); });
+  }
+  renderBlocks();
+}
+
+// Asks for the name and group of a block. Resolves to null when cancelled.
+function askBlockName(title, label = "", group = "") {
+  return new Promise((resolve) => {
+    let result = null;
+    const modal = openModal(`
+      <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="block-title">
+        <div class="modal-head"><div><h2 id="block-title">${esc(title)}</h2></div></div>
+        <form class="modal-body" id="block-form">
+          <div class="field"><label for="block-name">Name</label><input id="block-name" class="input" maxlength="80" required value="${esc(label)}" /></div>
+          <div class="field"><label for="block-group">Group (optional)</label><input id="block-group" class="input" maxlength="80" value="${esc(group)}" /></div>
+          <div class="insp-actions">
+            <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
+            <button type="submit" class="btn btn-primary">Save</button>
+          </div>
+        </form>
+      </div>`, { onClose: () => resolve(result) });
+    modal.backdrop.querySelector("[data-cancel]").addEventListener("click", () => modal.close("cancel"));
+    modal.backdrop.querySelector("#block-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const name = modal.backdrop.querySelector("#block-name").value.trim();
+      if (!name) return;
+      result = { label: name, group: modal.backdrop.querySelector("#block-group").value.trim() };
+      modal.close("save");
+    });
+    modal.backdrop.querySelector("#block-name").focus();
+  });
+}
+
+async function saveSelectionAsBlock() {
+  const diagram = S.diagram;
+  const ids = selectedIds();
+  if (!diagram || !ids.length) return;
+  const named = await askBlockName("Save as block", ids.length === 1 ? elementById(diagram, ids[0]).name : "");
+  if (!named || S.diagram !== diagram) return;
+  const block = blockFromSelection(diagram, ids, named.label, named.group);
+  block.id = `block-${Date.now().toString(36)}`;
+  setOwnBlocks([...(S.store?.blocks || []), block]);
+  toast(`Block «${named.label}» saved`, "success");
+}
+
+async function blockAction(action, key) {
+  const own = S.store?.blocks || [];
+  const index = key ? Number(key.slice(4)) : -1;
+  const block = own[index];
+  if (action === "rename" && block) {
+    const named = await askBlockName("Rename block", block.label, block.group);
+    if (named) setOwnBlocks(S.store.blocks.map((item) => (item === block ? { ...item, ...named } : item)));
+  } else if (action === "delete" && block) {
+    if (window.confirm(`Delete the block «${block.label}»?`)) setOwnBlocks(S.store.blocks.filter((item) => item !== block));
+  } else if (action === "export" && block) {
+    await exportBlocks([block], `${slugify(block.label) || "block"}.blocks.json`);
+  } else if (action === "export-all" && own.length) {
+    await exportBlocks(own, "flexuml-blocks.json");
+  } else if (action === "import") {
+    await importBlocks();
+  }
+}
+
+async function exportBlocks(blocks, name) {
+  const contents = blocksFile(blocks);
+  if (runtime.isTauri) {
+    try {
+      const path = await chooseSavePath(name, "blocks");
+      if (!path) return;
+      await api.saveBlocksFile(path, contents);
+      toast(`Blocks exported to ${fileNameOf(path)}`, "success");
+    } catch (error) {
+      toast(String(error), "error");
+    }
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function importBlocks() {
+  const file = await pickFile(".json,application/json");
+  if (file) await importBlocksFile(file);
+}
+
+async function importBlocksFile(file) {
+  try {
+    if (file.size > 40 * 1024 * 1024) throw new Error("The file is too large");
+    const { blocks, errors } = parseBlocksFile(await file.text(), knownKinds(), normalizeDiagram);
+    if (blocks.length) {
+      blocks.forEach((block, i) => { block.id = `block-${Date.now().toString(36)}-${i}`; });
+      setOwnBlocks([...(S.store?.blocks || []), ...blocks]);
+    }
+    if (errors.length) toast(`${blocks.length} blocks imported, ${errors.length} refused: ${errors[0]}`, "error");
+    else toast(`${blocks.length} blocks imported`, "success");
+  } catch (error) {
+    toast(error.message || String(error), "error");
+  }
+}
+
+// The Style and Layer sections of the inspector (see style-panel.js).
+function mountSections(panel, type, items) {
+  return mountStylePanel(panel, {
+    type,
+    items,
+    primaryId: S.selection.id,
+    pushUndo,
+    bindLive,
+    changed: () => {
+      markDirty();
+      renderCanvas();
+      scheduleMdRefresh();
+      updateStatus();
+    },
+    rerender: renderInspector,
+    notify: (message) => toast(message, "info"),
+  });
 }
 
 function renderInspector() {
@@ -4051,6 +4460,8 @@ function renderMultiInspector(panel, ids) {
     ${canDistribute ? "" : `<p class="hint" style="margin:6px 0 0;color:var(--text-muted);font-size:11.5px">Distribute needs at least three elements.</p>`}
     <div class="section-sep"></div>
     ${lockSwitchMarkup(lockedCount === group.length)}
+    <div data-slot="style"></div>
+    <div class="insp-actions block-save"><button type="button" class="btn btn-outline btn-small" id="f-save-block">Save as block</button></div>
     <div class="insp-actions">
       <button class="btn btn-outline btn-small" id="f-duplicate">${icon("copy", 15)}<span>Duplicate</span></button>
       <button class="btn btn-outline btn-small danger" id="f-delete">${icon("trash", 15)}<span>Delete</span></button>
@@ -4061,6 +4472,8 @@ function renderMultiInspector(panel, ids) {
         .catch((error) => toast(String(error), "error"));
     });
   });
+  mountSections(panel, "element", group);
+  panel.querySelector("#f-save-block")?.addEventListener("click", () => saveSelectionAsBlock());
   panel.querySelector("#f-locked")?.addEventListener("change", () => toggleLockSelected());
   panel.querySelector("#f-duplicate")?.addEventListener("click", () => duplicateSelected());
   panel.querySelector("#f-delete")?.addEventListener("click", () => deleteSelected());
@@ -4086,9 +4499,19 @@ function renderElementInspector(panel, el) {
       fields.push(`<div class="field"><label for="f-name">Name (identifier)</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="Note name" /></div>`);
       fields.push(`<div class="field"><label for="f-text">Note text</label><textarea id="f-text" class="textarea" rows="5" placeholder="Write a note (several lines allowed)…">${esc(el.text || "")}</textarea><span class="hint">Shown in the note; when empty the name is shown. The note grows to fit the text.</span></div>`);
     } else {
-      fields.push(`<div class="field"><label for="f-name">Name</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="${esc(isFragment ? "Guard (e.g. [payment succeeded])" : "Element name")}" /></div>`);
+      const placeholder = isFragment ? "Guard (e.g. [payment succeeded])" : el.kind === "nn_op" ? "Shows the operator symbol" : "Element name";
+      fields.push(`<div class="field"><label for="f-name">Name</label><input id="f-name" class="input" type="text" value="${esc(el.name || "")}" placeholder="${esc(placeholder)}" /><span class="hint">Math: <code>d_{model}</code>, <code>x^{2}</code>, <code>\\alpha</code></span></div>`);
     }
   }
+  if (el.kind === "image" || el.kind === "nn_tensor") {
+    const has = Boolean(pictureOf(el, S.diagram));
+    fields.push(`<div class="field insp-actions">
+      <button type="button" class="btn btn-outline btn-small" id="f-picture">${has ? "Replace picture" : "Add picture"}</button>
+      ${el.kind === "image" ? `<button type="button" class="btn btn-outline btn-small" id="f-proportions"${has ? "" : " disabled"}>Original proportions</button>`
+        : has ? `<button type="button" class="btn btn-outline btn-small" id="f-picture-remove">Remove picture</button>` : ""}
+    </div>`);
+  }
+  fields.push(`<div data-slot="layer"></div>`);
   if (isFragment) {
     const op = el.props?.operator || "alt";
     fields.push(`<div class="field"><label for="f-operator">Fragment operator</label>
@@ -4120,6 +4543,8 @@ function renderElementInspector(panel, el) {
     }
   }
   fields.push(colorPickerMarkup(el.color, { inherited: effectiveElementColor(S.diagram, { ...el, color: null }) }));
+  fields.push(`<div data-slot="style"></div>`);
+  fields.push(`<div class="insp-actions block-save"><button type="button" class="btn btn-outline btn-small" id="f-save-block">Save as block</button></div>`);
   fields.push(`<div class="field"><label for="f-props">Properties</label>
       <textarea id="f-props" class="textarea" rows="3" placeholder="key: value">${esc(propsTextareaValue(el.props))}</textarea>
       <span class="hint">One <code>key: value</code> per line.</span></div>`);
@@ -4214,8 +4639,14 @@ function renderElementInspector(panel, el) {
     renderCanvas();
     scheduleMdRefresh();
   });
+  const redrawSections = mountSections(panel, "element", [el]);
+  panel.querySelector("#f-save-block")?.addEventListener("click", () => saveSelectionAsBlock());
+  panel.querySelector("#f-picture")?.addEventListener("click", () => replacePicture(el.id));
+  panel.querySelector("#f-proportions")?.addEventListener("click", () => originalProportions(el.id));
+  panel.querySelector("#f-picture-remove")?.addEventListener("click", () => removePicture(el.id));
   bindLive(panel.querySelector("#f-props"), (input) => {
     el.props = propsFromText(input.value);
+    redrawSections();
   });
   bindLive(panel.querySelector("#f-stereotype"), (input) => {
     el.stereotype = input.value.trim() || null;
@@ -4317,6 +4748,7 @@ function renderRelationshipInspector(panel, rel) {
     inherited: effectiveRelationshipColor(S.diagram, { ...rel, color: null }),
   }));
   fields.push(lineWeightFieldMarkup(rel));
+  fields.push(`<div data-slot="layer"></div><div data-slot="style"></div>`);
   const routable = isRoutableRelationship(rel);
   if (routable) {
     fields.push(lockSwitchMarkup(!!rel.locked, "f-rel-locked", "Keeps this route as it is: moves, re-routing and auto layout leave it alone"));
@@ -4367,8 +4799,10 @@ function renderRelationshipInspector(panel, rel) {
   bindLive(panel.querySelector("#f-rel-weight"), (select) => {
     rel.lineWeight = select.value === "auto" ? null : select.value;
   }, { event: "change", coalesce: false });
+  const redrawSections = mountSections(panel, "relationship", [rel]);
   bindLive(panel.querySelector("#f-rel-props"), (input) => {
     rel.props = propsFromText(input.value);
+    redrawSections();
   });
   bindLive(panel.querySelector("#f-rel-from"), (select) => {
     if (select.value === rel.to && !rs.allowSelf) {
@@ -4417,7 +4851,7 @@ async function regenerateMarkdownQuietly() {
   if (!S.diagram) return;
   const token = ++mdToken;
   try {
-    const md = await api.encodeMarkdown(S.diagram);
+    const md = await api.encodeMarkdownForEditor(S.diagram);
     if (token !== mdToken) return;
     S.lastMarkdown = md;
     if (!S.mdDirty) els.mdEditor.value = md;
@@ -4428,7 +4862,7 @@ async function refreshMarkdownFromDiagram({ force = true } = {}) {
   if (!S.diagram) return;
   const token = ++mdToken;
   try {
-    const md = await api.encodeMarkdown(S.diagram);
+    const md = await api.encodeMarkdownForEditor(S.diagram);
     if (token !== mdToken) return;
     S.lastMarkdown = md;
     if (force || !S.mdDirty) {
@@ -4454,6 +4888,8 @@ async function applyMarkdownFromEditor() {
     }
     const current = S.diagram;
     if (!parsed.id) parsed.id = current.id;
+    // The editor text does not show the pictures.
+    parsed.images = { ...current.images, ...parsed.images };
     pushUndo();
     S.diagram = parsed;
     S.lastMarkdown = text;
@@ -4552,8 +4988,8 @@ function openProfileModal() {
 // Export modal
 // ---------------------------------------------------------------------------
 
-const EXPORT_EXTENSIONS = { mermaid: "mmd", plantuml: "puml", svg: "svg", png: "png" };
-const EXPORT_BYTE_FORMATS = new Set(["svg", "png"]);
+const EXPORT_EXTENSIONS = { mermaid: "mmd", plantuml: "puml", svg: "svg", png: "png", pdf: "pdf" };
+const EXPORT_BYTE_FORMATS = new Set(["svg", "png", "pdf"]);
 
 function exportDefaultName(format) {
   const base = S.filePath ? baseNameOf(S.filePath) : slugify(S.diagram?.title || "diagram");
@@ -4596,13 +5032,13 @@ function openExportModal() {
       <div class="modal-head">
         <div>
           <h2 id="export-title">Export diagram</h2>
-          <p>Generate Mermaid or PlantUML code, or render the diagram as SVG or PNG, from the current model.</p>
+          <p>Generate Mermaid or PlantUML code, or render the diagram as SVG, PNG or PDF, from the current model.</p>
         </div>
         <button class="icon-btn" data-modal-close title="Close">${icon("close", 18)}</button>
       </div>
       <div class="modal-body">
         <div class="export-tabs" role="tablist">
-          ${["mermaid", "plantuml", "svg", "png"].map((id) => `<button class="export-tab${id === format ? " active" : ""}" data-format="${id}">${icon("code", 15)}<span>${{ mermaid: "Mermaid", plantuml: "PlantUML", svg: "SVG", png: "PNG" }[id]}</span></button>`).join("")}
+          ${["mermaid", "plantuml", "svg", "png", "pdf"].map((id) => `<button class="export-tab${id === format ? " active" : ""}" data-format="${id}">${icon("code", 15)}<span>${{ mermaid: "Mermaid", plantuml: "PlantUML", svg: "SVG", png: "PNG", pdf: "PDF" }[id]}</span></button>`).join("")}
         </div>
         <div class="export-decor${EXPORT_BYTE_FORMATS.has(format) ? "" : " hidden"}" id="export-decor">
           <label class="check-row"><input type="checkbox" data-decor="frame" ${decor.frame ? "checked" : ""} /> Frame</label>
@@ -4650,19 +5086,24 @@ function openExportModal() {
     try {
       // A PNG preview is drawn small. The saved file keeps the chosen scale.
       const options = format === "png" ? { ...exportOptions(), scale: 1 } : exportOptions();
-      const bytes = await api.exportDiagramBytes(S.diagram, format, options);
+      // A PDF cannot be shown here, so its preview is the SVG of the same drawing.
+      const bytes = await api.exportDiagramBytes(S.diagram, format === "pdf" ? "svg" : format, options);
       if (request !== latestRequest) return;
       imageBox.innerHTML = `<img alt="${esc(S.diagram.title)} (${format.toUpperCase()})" src="data:${esc(bytes.mimeType)};base64,${bytes.base64}" />`;
       imageBox.classList.remove("hidden");
       bytesInfo.textContent = format === "png"
         ? bytes.mimeType
-        : `${bytes.mimeType} · ${formatByteSize(bytes.byteLength)}`;
+        : format === "pdf"
+          ? "application/pdf"
+          : `${bytes.mimeType} · ${formatByteSize(bytes.byteLength)}`;
       bytesInfo.classList.remove("hidden");
       lastText = format === "svg" ? base64ToText(bytes.base64) : "";
       hasContent = true;
       note.textContent = format === "svg"
         ? "SVG keeps the FlexUML layout as vector graphics: open it in any browser or vector editor."
-        : "PNG is a raster image of the same layout.";
+        : format === "pdf"
+          ? "PDF is a one page vector drawing with selectable text. The preview shows the same drawing as SVG."
+          : "PNG is a raster image of the same layout.";
     } catch (error) {
       if (request !== latestRequest) return;
       imageBox.innerHTML = "";
@@ -4732,7 +5173,8 @@ function openExportModal() {
   modal.backdrop.querySelectorAll("[data-modal-close]").forEach((btn) => btn.addEventListener("click", () => modal.close()));
   modal.backdrop.querySelector("#export-copy").addEventListener("click", async () => {
     if (!lastText) {
-      toast(format === "png" ? "PNG is a binary image: save it to a file" : "Nothing to copy", "error");
+      const binary = { png: "PNG is a binary image", pdf: "PDF is a binary file" }[format];
+      toast(binary ? `${binary}: save it to a file` : "Nothing to copy", "error");
       return;
     }
     const ok = await copyToClipboard(lastText);
@@ -5054,7 +5496,7 @@ function applyLiveDocument(payload) {
     pushUndo();
   }
   S.diagram = incoming;
-  S.lastMarkdown = String(payload.markdown ?? "");
+  S.lastMarkdown = hidePictures(payload.markdown);
   const livePath = livePathFor(S.filePath, payload);
   if (livePath !== S.filePath) {
     S.filePath = livePath;
@@ -5209,8 +5651,11 @@ function wireEvents() {
   // Palette
   els.paletteElements.addEventListener("click", (event) => {
     const item = event.target.closest("[data-add-kind]");
-    if (item) addElement(item.dataset.addKind, null);
+    if (!item) return;
+    if (item.dataset.addKind === "image") choosePictureAndInsert(null);
+    else addElement(item.dataset.addKind, null);
   });
+  document.addEventListener("paste", onPastePicture);
   els.paletteElements.addEventListener("dragstart", (event) => {
     const item = event.target.closest("[data-add-kind]");
     if (!item) return;
@@ -5279,7 +5724,12 @@ function wireEvents() {
   els.mdApply.addEventListener("click", () => applyMarkdownFromEditor());
   els.mdRefresh.addEventListener("click", () => refreshMarkdownFromDiagram({ force: true }).then(() => toast("Markdown regenerated from the diagram", "info")));
   els.mdCopy.addEventListener("click", async () => {
-    const ok = await copyToClipboard(els.mdEditor.value);
+    let text = els.mdEditor.value;
+    // The copy carries the pictures the editor leaves out.
+    if (S.diagram && !S.mdDirty && Object.keys(usedImages(S.diagram)).length) {
+      try { text = await api.encodeMarkdown(S.diagram); } catch { /* keep the shown text */ }
+    }
+    const ok = await copyToClipboard(text);
     toast(ok ? "Markdown copied to clipboard" : "Unable to copy to clipboard", ok ? "success" : "error");
   });
 
@@ -5369,6 +5819,8 @@ async function boot() {
     select: (id) => selectElement(id),
     setTab: (tab) => setActiveTab(tab),
     openExport: () => openExportModal(),
+    importBlocks: (file) => importBlocksFile(file),
+    insertPicture: (file, drop) => insertPicture(file, drop),
     save: () => saveFileFlow(false),
     layout: () => runAutoLayout(),
     toggleLock: () => toggleLockSelected(),

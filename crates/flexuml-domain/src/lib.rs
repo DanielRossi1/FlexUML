@@ -3,10 +3,14 @@
 //! Hexagonal rule: this crate has zero dependencies and knows nothing about
 //! Markdown, files, Tauri, SVG or any other adapter technology.
 
+pub mod blocks;
 pub mod catalog;
+pub mod images;
 pub mod layout;
 pub mod model;
+pub mod neural;
 pub mod palette;
+pub mod style;
 pub mod text;
 
 pub use catalog::{
@@ -14,6 +18,7 @@ pub use catalog::{
     relationship_allowed, DiagramKind, DiagramSpec, ElementSpec, RelationshipSpec, DIAGRAM_SPECS,
     ELEMENT_SPECS, RELATIONSHIP_SPECS,
 };
+pub use images::Images;
 pub use layout::{
     auto_layout, auto_size, check_layout, check_layout_all_pairs, check_margin, clamp_margin,
     find_free_position, fit_container, isolated_elements, node_spacing_issues, place_new_elements,
